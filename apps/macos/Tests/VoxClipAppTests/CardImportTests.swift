@@ -578,5 +578,50 @@ private actor CardPreviewTranscriber: Transcriber {
         for _ in 0..<200 where importer.scanRunning { try await Task.sleep(for: .milliseconds(25)) }
         #expect(importer.files.count == 2 && importer.newFiles.isEmpty)
     }
+
+    /// Dismissing a finished card closes and lets go of its saved, idle projects and its combined project (memory
+    /// Finding 5); a project open in the window is never closed.
+    @Test(.timeLimit(.minutes(3))) func dismissingTheCardLetsGoOfItsProjects() async throws {
+        let (app, importer, _) = try await openThreeRecordings(connector: false)
+        defer { cleanUp(app, importer) }
+        importer.start(app, mode: .combinedProject)
+        try await waitUntil { !importer.running }
+        try #require(importer.rows.count == 3 && importer.rows.allSatisfy { $0.model != nil && $0.url != nil && !$0.saveFailed })
+        weak var first = importer.rows[0].model
+        weak var combined = importer.combinedEditor
+        try #require(combined != nil)
+        // The second recording's project is open in the window: an editor there holds its key.
+        let openID = try #require(importer.rows[1].model?.project.id)
+        app.openProjectKeys[openID] = "open in the window"
+
+        importer.dismiss()
+        #expect(importer.combinedEditor == nil && importer.rows.isEmpty)
+        #expect(app.openProjectKeys[openID] == "open in the window", "the window's project is never closed")
+        try await waitUntil { first == nil && combined == nil }
+        app.openProjectKeys[openID] = nil
+    }
+
+    @Test func aCardProjectClosesOnlyWhenSavedIdleAndNotInTheWindow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-close-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let project = try JSONProjectStore.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: false), app: app, preview: nil)
+        defer { model.close() }
+        #expect(CardImport.canLetGo(model, saved: true))
+        #expect(!CardImport.canLetGo(model, saved: false), "a project whose last save failed keeps its editor")
+        model.exporting = true
+        #expect(!CardImport.canLetGo(model, saved: true), "running work keeps it")
+        model.exporting = false
+        app.openProjectKeys[project.id] = project.media.source.contentKey
+        #expect(!CardImport.canLetGo(model, saved: true), "never the project open in the window")
+    }
+
+    @Test func previewsTranscribeOneAtATimeOnMacsWith16GBOrLess() {
+        #expect(CardImport.previewLanes(physicalMemory: 8 << 30) == 1)
+        #expect(CardImport.previewLanes(physicalMemory: 16 << 30) == 1)
+        #expect(CardImport.previewLanes(physicalMemory: 18 << 30) == 2)
+        #expect(CardImport.previewLanes(physicalMemory: 64 << 30) == 2)
+    }
 }
 #endif

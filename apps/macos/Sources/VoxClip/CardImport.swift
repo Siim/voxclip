@@ -86,6 +86,8 @@ private extension URL {
     private(set) var mode = Mode.batch
     private(set) var combinedURL: URL?
     private(set) var combinedEditor: EditorModel?
+    /// The combined project's last save failed: its editor is kept open when the card lets go.
+    @ObservationIgnored private var combinedSaveFailed = false
     private(set) var folder: URL?
     private(set) var files: [FolderRecording] = []
     private(set) var rows: [Recording] = []
@@ -212,7 +214,8 @@ private extension URL {
         guard !running, !exporting else { return }
         scan?.cancel()
         mountedSelection = mounted; folder = url; files = []; chosen = []; stage = .offer; notice = nil; exports = nil; importName = nil
-        combinedURL = nil; combinedEditor = nil
+        letGo([], combined: combinedEditor)
+        combinedURL = nil; combinedEditor = nil; combinedSaveFailed = false
         picking = false; scanRunning = true
         let library = self.library
         let onListing: @Sendable ([FolderRecording]) async -> Void = { [weak self] records in
@@ -243,7 +246,9 @@ private extension URL {
 
     func dismiss() {
         guard !running, !exporting else { return }
+        letGo(rows, combined: combinedEditor)
         scan?.cancel(); scanRunning = false; folder = nil; files = []; rows = []; moments = []; retakes = []; chosen = []; stage = .offer
+        combinedEditor = nil; combinedSaveFailed = false
     }
 
     func toggle(_ id: String) { if !chosen.insert(id).inserted { chosen.remove(id) } }
@@ -298,8 +303,9 @@ private extension URL {
         let destination = library.appendingPathComponent(destinationName, isDirectory: true)
         let provider = mode == .batch || mode == .bestVersions ? provider(app) : nil
         let route = provider.map { CardPlanConnector.Route(app: app, provider: $0) }
+        letGo(rows, combined: combinedEditor)
         rows = selected.map(Recording.init)
-        combinedURL = nil; combinedEditor = nil
+        combinedURL = nil; combinedEditor = nil; combinedSaveFailed = false
         moments = []; retakes = []; copied = 0; transcribed = 0; notice = nil; stage = .copying
         let started = Date()
         elapsed = nil
@@ -340,9 +346,39 @@ private extension URL {
         }
     }
 
+    /// How many card previews transcribe at once: one on a Mac with 16 GB or less, so two speech models are never loaded
+    /// together there (memory Finding 5); two on larger Macs.
+    nonisolated static func previewLanes(physicalMemory: UInt64) -> Int { physicalMemory <= 16 << 30 ? 1 : 2 }
+
+    /// Whether letting go of the card may close `model`: its project is saved, nothing of its work runs, and no started
+    /// editor shows its project. Card editors are never started, so a key in `openProjectKeys` is a window's editor, and
+    /// `close` would clear that key. The work checked is the window's leave check (`WorkspaceShell.projectLeaveBlocker`),
+    /// plus finding clips and transcribing.
+    static func canLetGo(_ model: EditorModel, saved: Bool) -> Bool {
+        guard saved, model.app.openProjectKeys[model.project.id] == nil else { return false }
+        if let chat = model.existingAgentChat {
+            if chat.isRunning { return false }
+            if case .approvalRequired = chat.status { return false }
+        }
+        if model.claudeMode.running || model.makeIt.active != nil || !model.makeIt.queue.isEmpty { return false }
+        if model.pendingVideoVoiceMatches > 0 || model.openRewrite?.workInProgress == true { return false }
+        if model.exporting || model.finding || model.transcription.isRunning || model.musicPanel.isUsing { return false }
+        if let voice = model.voiceChange, voice.busy || !voice.canClose { return false }
+        return true
+    }
+
+    /// Closes each of the card's editors that `canLetGo` allows; the card drops its references to all of them after.
+    private func letGo(_ recordings: [Recording], combined: EditorModel?) {
+        for recording in recordings {
+            guard let model = recording.model, Self.canLetGo(model, saved: recording.url != nil && !recording.saveFailed) else { continue }
+            model.close()
+        }
+        if let combined, Self.canLetGo(combined, saved: !combinedSaveFailed) { combined.close() }
+    }
+
     private func previewTasks(app: AppModel) -> [String: Task<Transcript?, Never>] {
         var tasks: [String: Task<Transcript?, Never>] = [:]
-        var lanes: [Task<Transcript?, Never>?] = [nil, nil]
+        var lanes = [Task<Transcript?, Never>?](repeating: nil, count: Self.previewLanes(physicalMemory: ProcessInfo.processInfo.physicalMemory))
         for (index, recording) in rows.enumerated() {
             let file = recording.file
             guard let sidecar = file.sidecar else { continue }
@@ -646,8 +682,9 @@ private extension URL {
                 let bytes = try JSONProjectStore.encodeForSave(project)
                 try bytes.write(to: url, options: .atomic)
                 receipt.didSave(bytes)
+                self?.combinedSaveFailed = false
             }
-            catch { self?.notice = "Couldn't save the combined project." }
+            catch { self?.combinedSaveFailed = true; self?.notice = "Couldn't save the combined project." }
         }
         document.editorModel = editor
         _ = try await editor.resolveMediaIdentity()
