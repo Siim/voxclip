@@ -19,6 +19,35 @@ public enum MusicBedLayout {
         return max(referenceEnd, segmentEnd)
     }
 
+    /// The most loop pieces a bed may make (about 8 MB of pieces): a one-second track loops 2 400 times under 30 minutes.
+    public static let maximumLoopPieces = 200_000
+
+    /// An upper bound on the loop pieces a bed would make, counted before any is made: the whole bed's, or every looping
+    /// segment's together. After the first piece each one adds the track's length less its crossfade.
+    public static func loopPieceCount(_ entry: ProjectMusic, trackFrames: Int, outputFrames: Int, rate: Double) -> Int {
+        func count(trackFrames: Int, offset: Int, frames: Int, crossfadeFrames: Int) -> Int {
+            guard trackFrames >= 4, frames > 0, offset >= 0, offset < trackFrames else { return 0 }
+            let first = min(trackFrames - offset, frames)
+            guard first < frames else { return 1 }
+            let crossfade = max(1, min(crossfadeFrames, trackFrames / 4))
+            return 2 + (frames - first) / (trackFrames - crossfade)
+        }
+        if let segments = entry.segments {
+            let frames = min(Int((entry.asset.durationSeconds * rate).rounded()), trackFrames)
+            let horizon = Double(outputFrames) / rate + 2
+            let crossfade = Int((MusicMix.loopCrossfadeSeconds * rate).rounded())
+            var total = 0
+            for segment in segments where segment.loop {
+                let offset = Int((segment.songFromSeconds * rate).rounded())
+                let length = Int((min(segment.lengthSeconds, horizon) * rate).rounded())
+                total += count(trackFrames: frames, offset: offset, frames: length, crossfadeFrames: crossfade)
+            }
+            return total
+        }
+        return count(trackFrames: trackFrames, offset: firstFrame(entry, trackFrames: trackFrames, rate: rate), frames: outputFrames,
+                     crossfadeFrames: Int(MusicMix.loopCrossfadeSeconds * rate))
+    }
+
     /// The frame of the track a whole bed starts on: its start offset, inside the decoded track.
     public static func firstFrame(_ entry: ProjectMusic, trackFrames: Int, rate: Double) -> Int {
         let offsetFrames = Int((entry.startOffsetSeconds * rate).rounded())
@@ -35,6 +64,7 @@ public enum MusicBedLayout {
     /// `mapTime` takes a segment's anchor (source seconds) to the bed's seconds.
     public static func pieces(_ entry: ProjectMusic, trackFrames: Int, outputFrames: Int, rate: Double,
                               mapTime: (Double) -> Double) -> Pieces? {
+        guard loopPieceCount(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate) <= maximumLoopPieces else { return nil }
         if let segments = entry.segments {
             guard trackFrames >= 4 else { return nil }
             let assetFrames = Int((entry.asset.durationSeconds * rate).rounded())
