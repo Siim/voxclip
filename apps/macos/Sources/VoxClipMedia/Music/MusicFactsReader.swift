@@ -24,11 +24,18 @@ package enum MusicFactsReader {
         package let declaredSeconds: Double?
     }
 
-    /// The facts of a track the app holds: kept ones when they can be used, else measured from the asset's file and kept
-    /// beside it (`MusicFactsStore`).
+    /// The facts of a track the app holds: kept ones when they can be used and the file is still the one the project
+    /// names (checked with the same stoppable digest pass, in a measuring slot), else measured from the asset's file and
+    /// kept beside it (`MusicFactsStore`). A missing or changed file is refused either way.
     package static func facts(for asset: MusicAsset, in locations: DataLocations) async throws -> MusicFacts {
-        if let kept = MusicFactsStore.kept(for: asset, in: locations) { return kept }
-        let facts = try await facts(of: MusicRenderInput.url(for: asset, dataRoot: locations.root), sha256: asset.sha256)
+        let url = MusicRenderInput.url(for: asset, dataRoot: locations.root)
+        if let kept = MusicFactsStore.kept(for: asset, in: locations) {
+            let lease = try await slot(for: url, sha256: asset.sha256)
+            defer { lease.end() }
+            _ = try await check(url, sha256: asset.sha256, lease: lease)
+            return kept
+        }
+        let facts = try await facts(of: url, sha256: asset.sha256)
         try MusicFactsStore.keep(facts, for: asset, in: locations)
         return facts
     }
@@ -41,13 +48,9 @@ package enum MusicFactsReader {
 
     /// Throws `MusicFactsError` (`notTheGivenFile`, `tooLong`, `unreadable`, `invalidFormat`) or `CancellationError`.
     package static func features(of url: URL, sha256: String) async throws -> Measured {
-        guard MusicFacts.isDigest(sha256) else { throw MusicFactsError.invalidFormat("the digest is not 64 lowercase hex digits") }
-        guard url.isFileURL else { throw MusicFactsError.unreadable("not a local file") }
-        try Task.checkCancellation()
-        let lease = try await MusicFactsSlots.shared.lease()
+        let lease = try await slot(for: url, sha256: sha256)
         defer { lease.end() }
-        let before = try await check(url, lease: lease)
-        guard before.digest == sha256 else { throw MusicFactsError.notTheGivenFile }
+        let before = try await check(url, sha256: sha256, lease: lease)
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .audio) } catch {
@@ -65,7 +68,7 @@ package enum MusicFactsReader {
         }, whenDone: { lease.end() })
         try Task.checkCancellation()
         guard features.sampleFrames > 0 else { throw MusicFactsError.unreadable("the file holds no audio") }
-        guard try await check(url, lease: lease).digest == sha256 else { throw MusicFactsError.notTheGivenFile }
+        _ = try await check(url, sha256: sha256, lease: lease)
         var cutOff: MusicFacts.CutOff?
         switch before.header {
         case .cutOff(let promised, _):
@@ -85,10 +88,20 @@ package enum MusicFactsReader {
         let header: ContainerLength.Status
     }
 
-    /// One digest pass, with the header's promise, on the read queue.
-    static func check(_ url: URL, lease: MusicFactsSlots.Lease) async throws -> Checked {
+    /// A measuring slot for the file `sha256` names, after the two are checked; the caller ends it.
+    static func slot(for url: URL, sha256: String) async throws -> MusicFactsSlots.Lease {
+        guard MusicFacts.isDigest(sha256) else { throw MusicFactsError.invalidFormat("the digest is not 64 lowercase hex digits") }
+        guard url.isFileURL else { throw MusicFactsError.unreadable("not a local file") }
+        try Task.checkCancellation()
+        return try await MusicFactsSlots.shared.lease()
+    }
+
+    /// One digest pass, with the header's promise, on the read queue: the file must be the one `sha256` names.
+    static func check(_ url: URL, sha256: String, lease: MusicFactsSlots.Lease) async throws -> Checked {
         lease.begin()
-        return try await MediaReadQueue.runStoppable({ stop in try check(url, stop: stop) }, whenDone: { lease.end() })
+        let checked = try await MediaReadQueue.runStoppable({ stop in try check(url, stop: stop) }, whenDone: { lease.end() })
+        guard checked.digest == sha256 else { throw MusicFactsError.notTheGivenFile }
+        return checked
     }
 
     /// SHA-256 of a regular file in 1 MiB reads, stopping between two reads; the header read from the same descriptor.

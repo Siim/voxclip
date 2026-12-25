@@ -291,7 +291,8 @@ most two files are measured at the same time (`MusicFactsSlots`); a file keeps i
 `MusicFactsReader.facts(for:in:)` keeps facts beside the asset's file under `DataLocations.root`/Music/<project>/, named
 `<file>.<sha256>.music-facts-4.json`. Kept facts are used only when they decode, are of that digest and method, and their
 numbers make sense (`MusicFacts.problem`: lengths, sections, bars and their section numbers, beats, silent frames that
-fit the track and a silence list that is exactly theirs, moments); otherwise the track is measured again. Facts kept by
+fit the track and a silence list that is exactly theirs, moments), and the file at the asset's path is still the one the project names: a hit runs the same stoppable digest
+pass, in a measuring slot, and a missing or changed file is refused. Otherwise the track is measured again. Facts kept by
 `music-facts-3` (a list cut to 400 silences, no silent frames) are never used.
 
 ### 9.4 Placing a moment
