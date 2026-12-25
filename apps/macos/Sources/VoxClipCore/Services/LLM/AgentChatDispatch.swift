@@ -379,6 +379,8 @@ extension AgentChatSession {
                     address = nil
                     fields["url"] = nil
                     fields["addressLeftOut"] = .string("That address isn't in any message the creator wrote in this chat, so Context demo opens without it. Ask the creator to paste it there.")
+                } else if address != nil {
+                    fields["pageScripts"] = .string("Page JavaScript stays off until the creator allows it in the panel. Charts are often drawn by it.")
                 }
                 let start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
                 // The range is on the open clip's clock unless the call names a clip.

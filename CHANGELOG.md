@@ -8,6 +8,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Chat links to Context demo with the page address you wrote and the time range filled in, for a web page, an app window or your own picture. Nothing records until you press Start.
 - Chat answers a request to put a page or picture over your video in one sentence with that link, instead of file steps the app doesn't have.
 - Chat keeps a page address you pasted earlier in the conversation when it opens Context demo, even in a long chat.
+- When Chat opens Context demo with a page address, the page JavaScript switch is in view with a note that charts often need it.
 
 ## 0.1.0-beta.1 - 2026-12-23
 

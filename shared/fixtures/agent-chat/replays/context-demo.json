@@ -43,7 +43,7 @@
         {
           "message": "I think we had some kind of URL place to put this to the timeline",
           "args": {"panel": "contextDemo", "url": "https://example.com/startups/revenue", "source": "webPage"},
-          "say": "Yes: Open Context Demo has your address filled in.",
+          "say": "Yes: Open Context Demo has your address filled in, and charts often need its page JavaScript turned on.",
           "link": {"panel": "contextDemo", "label": "Open Context Demo", "url": "https://example.com/startups/revenue", "source": "webPage"}
         },
         {

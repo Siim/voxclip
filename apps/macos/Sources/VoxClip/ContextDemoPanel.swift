@@ -44,8 +44,12 @@ import VoxClipMedia
         .onDisappear { if session.busy { session.cancel() } }
     }
 
+    static let pageScriptsID = "voxclip.demo.pageScripts"
+    static let pageScriptsHintID = "voxclip.demo.pageScripts.hint"
+
     private var panelContent: some View {
         VStack(spacing: 0) {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -95,6 +99,16 @@ import VoxClipMedia
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .columnLayoutEvidence("demo.scroll")
+            .onChange(of: session.chatFills, initial: true) { _, _ in
+                // Opened from the chat with a web address: the page JavaScript control and its chart line are in view.
+                guard session.suggestsPageScripts else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(Self.pageScriptsHintID, anchor: .bottom)
+                }
+            }
             }
             footer
         }

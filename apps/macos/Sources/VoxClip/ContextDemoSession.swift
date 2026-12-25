@@ -105,6 +105,11 @@ enum ContextDemoUIError: Error {
     /// The range the chat's Open Context Demo link filled in, on its clip's clock: where the capture or picture goes in the
     /// narration, and, until the creator changes the duration, how long it shows.
     private(set) var chatRange: ChatRange?
+    /// The web address the chat's link filled in. While it is still the address in the field, the panel says beside the page
+    /// JavaScript control that charts often need it; the control itself stays off until the creator turns it on.
+    private(set) var chatAddress: String?
+    /// Counts the times the chat's link filled the panel, so the panel can bring that control into view each time.
+    private(set) var chatFills = 0
     private(set) var urlText = ""
     private(set) var projectURL: URL?
     let projectLaunch: ContextDemoProjectLaunchSession
@@ -169,6 +174,8 @@ enum ContextDemoUIError: Error {
     /// The result or placement on show is the creator's own picture.
     var showsPicture: Bool { selectedAsset.map { ContextDemoOwnPicture.isPicture($0.target) } ?? usesPicture }
     var canChoosePicture: Bool { usesPicture && !busy && phase != .closed && unavailableReason == nil }
+    /// The chat filled in this page's address: charts on it are often drawn by its JavaScript.
+    var suggestsPageScripts: Bool { !usesPicture && targetKind == .webPage && chatAddress != nil && chatAddress == urlText }
     var canReview: Bool {
         showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
             && (1...30).contains(captureSeconds) && (try? target()) != nil
@@ -357,6 +364,8 @@ enum ContextDemoUIError: Error {
     /// Fills in what the chat's link carries. Like typing into the panel, it only changes the draft: nothing loads or records.
     func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, picture: Bool = false) {
         guard !busy, phase != .closed else { return }
+        chatFills += 1
+        chatAddress = picture ? nil : address
         if picture { chooseStartingPoint(.picture) }
         else if let address {
             chooseStartingPoint(.webPage)
