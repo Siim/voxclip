@@ -155,11 +155,12 @@ public struct AgentTurn: Codable, Sendable, Equatable {
 
         var hasContextDemoFields: Bool { url != nil || start != nil || end != nil || source != nil }
 
-        /// Context demo fields only on contextDemo: an address of 1 to 2,048 characters (never with a picture), both ends of a
-        /// range of at most 30 seconds from 0 or neither, and a webPage or picture starting point.
+        /// Context demo fields only on contextDemo: an address of 1 to 2,048 Unicode scalars, as Windows and the schema count
+        /// them (never with a picture), both ends of a range of at most 30 seconds from 0 or neither, and a webPage or picture
+        /// starting point.
         var isValid: Bool {
             guard hasContextDemoFields else { return true }
-            guard panel == "contextDemo", url.map({ (1...2048).contains($0.count) }) ?? true, (start == nil) == (end == nil),
+            guard panel == "contextDemo", url.map({ (1...2048).contains($0.unicodeScalars.count) }) ?? true, (start == nil) == (end == nil),
                   source.map({ ["webPage", "picture"].contains($0) }) ?? true, source != "picture" || url == nil else { return false }
             guard let start, let end else { return true }
             return start.isFinite && end.isFinite && start >= 0 && end > start && end - start <= ContextDemoChatLink.maximumSeconds

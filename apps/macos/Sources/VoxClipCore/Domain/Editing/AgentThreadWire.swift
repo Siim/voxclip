@@ -48,7 +48,13 @@ enum AgentThreadWire {
             }
             for step in try ProjectValidation.array(turn["steps"]) { _ = try fields(step, "tool ok digest ms") }
             if let links = turn["links"] {
-                for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target" + (agentFields ? " url start end source" : "")) }
+                for link in try ProjectValidation.array(links) {
+                    let entry = try fields(link, "panel label", "target" + (agentFields ? " url start end source" : ""))
+                    // An explicit null is not an absent field: decoding would drop it and the next save lose it in silence.
+                    if ["url", "start", "end", "source"].contains(where: { entry[$0] == .null }) {
+                        try ProjectValidation.fail("A link field is null", at: "agentThread/links")
+                    }
+                }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
                 let change = try fields(item, "id label undoName state patch",

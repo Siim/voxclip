@@ -136,4 +136,16 @@ public sealed class AgentChatContextDemoTests
         var reopened = new AgentChatSession(reloaded, FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>()), "fixture");
         Assert.Equal(window, reopened.History("current").Count);
     }
+
+    [Fact]
+    public void ASavedMacLinkSaysItNeedsTheMacInsteadOfADeadButton()
+    {
+        // Review 2c, finding 8: Windows can't follow Open Context Demo, so the chat shows the existing words in its place.
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/v10-project.voxclip"));
+        var links = project.AgentThread!.Turns[0].Links!;
+        Assert.Equal(HarnessChatTools.ContextDemoNeedsMac, HarnessChatTools.NeedsMac(links[1]));
+        Assert.Null(HarnessChatTools.NeedsMac(links[0]));
+        // The Mac's link stays in the file as it was.
+        Assert.Equal(links[1], ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).AgentThread!.Turns[0].Links![1]);
+    }
 }

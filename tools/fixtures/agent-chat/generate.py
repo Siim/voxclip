@@ -141,6 +141,14 @@ v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/me
                   paidChange="/agentThread/turns/0/changes/1",
                   offerMusicShape="/agentThread/turns/0/offers/0/musicShape",
                   queuedTurn="/agentThread/turns/1", contextDemoLink="/agentThread/turns/0/links/1", notes="/notes")
+# Address lengths count Unicode scalars in both readers and in the schema: the longest address ends in an emoji, so it is 2,048
+# scalars but 2,049 UTF-16 units; one more letter is too long.
+longest_address = "https://example.org/" + "a" * 2027 + "\U0001F4C8"
+too_long_address = "https://example.org/" + "a" * 2029
+# 2,049 scalars that read as 2,048 characters: the last letter carries a combining accent.
+too_long_accented = "https://example.org/" + "a" * 2027 + "e" + chr(0x301)
+assert len(longest_address) == 2048 and len(longest_address.encode("utf-16-le")) // 2 == 2049 and len(too_long_address) == 2049
+assert len(too_long_accented) == 2049
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -188,7 +196,16 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         dict(name="a link range without its end", remove=["/agentThread/turns/0/links/1/end"], set={}),
         dict(name="a link address on another panel", remove=[], set={"/agentThread/turns/0/links/1/panel": "captions"}),
         dict(name="a picture link with an address", remove=[], set={"/agentThread/turns/0/links/1/source": "picture"}),
+        # An explicit null is not an absent field: optional decoding would drop it and the next save lose it in silence.
+        dict(name="an explicit null range start on another link", remove=[], set={"/agentThread/turns/0/links/0/start": None}),
+        dict(name="an explicit null address", remove=[], set={"/agentThread/turns/0/links/1/url": None}),
+        dict(name="an explicit null starting point", remove=[], set={"/agentThread/turns/0/links/1/source": None}),
+        dict(name="an address of 2,049 Unicode scalars", remove=[], set={"/agentThread/turns/0/links/1/url": too_long_address}),
+        dict(name="an address of 2,049 Unicode scalars in 2,048 characters", remove=[],
+             set={"/agentThread/turns/0/links/1/url": too_long_accented}),
     ]),
+    # The longest address both readers keep: 2,048 Unicode scalars, though 2,049 UTF-16 units.
+    longestAddress=dict(pointer="/agentThread/turns/0/links/1/url", value=longest_address),
 ))
 
 write(ROOT / "agent-chat/review-wire-cases.json", [

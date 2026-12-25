@@ -324,6 +324,35 @@ private actor SettingsDebounceClock {
         }
     }
 
+    /// Review 2c, finding 9: the longest address is 2,048 Unicode scalars, ending in an emoji (2,049 UTF-16 units, fewer
+    /// grapheme clusters); both readers and the schema count scalars, so a file one opens the other opens too.
+    @Test func theLongestAddressCountsUnicodeScalars() throws {
+        let vectors = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/agent-chat/v10-cases.json")) as? [String: Any])
+        let longest = try #require(vectors["longestAddress"] as? [String: Any])
+        let address = try #require(longest["value"] as? String)
+        #expect(address.unicodeScalars.count == 2048 && address.utf16.count == 2049)
+        let malformed = try #require(vectors["malformed"] as? [String: Any])
+        let path = try #require(malformed["project"] as? String)
+        var document = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/\(path)")) as? [String: Any])
+        var thread = try #require(document["agentThread"] as? [String: Any])
+        var turns = try #require(thread["turns"] as? [[String: Any]])
+        var links = try #require(turns[0]["links"] as? [[String: Any]])
+        links[1]["url"] = address
+        turns[0]["links"] = links
+        thread["turns"] = turns
+        document["agentThread"] = thread
+        let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: document))
+        #expect(project.agentThread?.turns[0].links?[1].url == address)
+        let saved = try JSONProjectStore.decode(JSONProjectStore.encode(project))
+        #expect(saved.agentThread?.turns[0].links?[1].url == address)
+        // One scalar more is refused, as the malformed vectors say.
+        links[1]["url"] = String(address.dropLast()) + "aa"
+        turns[0]["links"] = links
+        thread["turns"] = turns
+        document["agentThread"] = thread
+        #expect(throws: (any Error).self) { try ProjectJSON.decode(JSONSerialization.data(withJSONObject: document)) }
+    }
+
     struct WriterVersionCase: Decodable, Sendable {
         let runtime: String?
         let writer: String

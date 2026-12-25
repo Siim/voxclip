@@ -124,6 +124,10 @@ internal static class HarnessChatTools
     public const string ContextDemoNeedsMac =
         "This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows.";
 
+    /// <summary>Why Windows can't follow a saved link, or null when it can: a Mac's Open Context Demo link stays in the file unchanged,
+    /// and the chat shows <see cref="ContextDemoNeedsMac"/> in its place instead of a button that does nothing.</summary>
+    public static string? NeedsMac(AgentLink link) => link.Panel == "contextDemo" ? ContextDemoNeedsMac : null;
+
     internal static HarnessResult PointTo(JsonElement fields)
     {
         var panel = Text(fields, "panel", 32);
