@@ -142,8 +142,7 @@ public actor JSONProjectStore: ProjectStore {
         var encoded = try minimumVersion == 1 ? ProjectJSON.encode(snapshot) : ProjectJSON.encodePrepared(snapshot)
         try ProjectValidation.validateModel(snapshot)
         encoded.append(10)
-        // The corrections written are the snapshot's: no migration on the way to the encoder touches them.
-        return try orderCorrections(encoded, corrections: snapshot.edits.corrections, ids: words.map(\.id))
+        return try orderCorrections(encoded, ids: words.map(\.id))
     }
 
     public static func pruneAIResults(_ project: Project) -> Project {
@@ -157,11 +156,15 @@ public actor JSONProjectStore: ProjectStore {
         return snapshot
     }
 
-    /// `data` with its `edits.corrections` (which are `corrections`) in transcript order, the rest sorted after them.
-    static func orderCorrections(_ data: Data, corrections: [String: String], ids: [String]) throws -> Data {
-        if corrections.isEmpty { return data }
+    /// `data` with its `edits.corrections` in transcript order, the rest sorted after them. The corrections are read back
+    /// from `data` as a whole project: on every save (the encoder always writes the key), that typed decode of the very
+    /// bytes refuses a project the app could not open again before anything is written.
+    static func orderCorrections(_ data: Data, ids: [String]) throws -> Data {
         guard let text = String(data: data, encoding: .utf8), let edits = text.range(of: "\n  \"edits\" : {"),
               let key = text[edits.upperBound...].range(of: "\n    \"corrections\" : {") else { return data }
+        let corrections = try ProjectJSON.decoder().decode(Project.self, from: data).edits.corrections
+        ProjectJSONCounters.count(\.projectDecodes)
+        if corrections.isEmpty { return data }
         let end = text[key.upperBound...].range(of: "\n    }")
         guard let end else { return data }
         let encoder = JSONEncoder()

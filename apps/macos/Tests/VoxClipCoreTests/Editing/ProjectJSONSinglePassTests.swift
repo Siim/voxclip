@@ -245,7 +245,8 @@ struct ProjectJSONSinglePassTests {
             let (saved, saveCounts) = try ProjectJSONCounters.measure {
                 try minimumVersion == 1 ? JSONProjectStore.encode(project) : JSONProjectStore.encodeForSave(project)
             }
-            #expect(saveCounts == .init(parses: 1, rawValidations: 1, projectDecodes: 0), "saving at v\(minimumVersion)+: \(saveCounts)")
+            // The written bytes are decoded once as a project, as before (review 2b B2): a save never writes what can't open.
+            #expect(saveCounts == .init(parses: 1, rawValidations: 1, projectDecodes: 1), "saving at v\(minimumVersion)+: \(saveCounts)")
             #expect(saved == (try Self.referenceEncode(project, minimumVersion: minimumVersion)))
             let text = String(decoding: saved, as: UTF8.self)
             let first = try #require(text.range(of: "\"\(ids[1])\" : \"earlier"))

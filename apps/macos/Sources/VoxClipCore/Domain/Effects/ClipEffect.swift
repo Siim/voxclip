@@ -416,7 +416,8 @@ public enum ClipEffects {
         if kind.isTracked {
             let track = effect.track ?? []
             try require(track.count <= ClipEffect.maximumTrackSamples, "track length")
-            try require(effect.tracking != ClipEffect.Tracking.none || track.isEmpty, "untracked samples")
+            // A missing mode is written as `none` (`encode(to:)`), which carries no samples.
+            try require((effect.tracking ?? ClipEffect.Tracking.none) != ClipEffect.Tracking.none || track.isEmpty, "untracked samples")
             var previous = -Double.infinity
             for sample in track {
                 try require(sample.t.isFinite && sample.t > previous && sample.rect.isValid, "track sample")
