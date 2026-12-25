@@ -15,12 +15,13 @@ Provenance: Superscribe's `apps/macos/bundle.sh`, `apps/windows/build-windows.sh
 | Thing | Value |
 |---|---|
 | Product | VoxClip |
-| Version | `0.1.0` (semver). macOS: `CFBundleShortVersionString` in `apps/macos/Sources/VoxClip/Info.plist`. Windows: `<Version>` in `apps/windows/Directory.Build.props`. Nowhere else |
+| Version | `0.1.0` (semver). macOS: `CFBundleShortVersionString` in `apps/macos/Sources/VoxClip/Info.plist`. Windows: `<Version>` in `apps/windows/Directory.Build.props`. Nowhere else, apart from the scene helper's copy (next rows) |
 | Build number (macOS) | `CFBundleVersion`, a positive integer that increases with every release (0.1.0-beta.1 = `2`); `set-version.sh` raises it only when the version changes |
 | Tag | `v<version>`, annotated, on the release commit |
 | Bundle ID | `com.voxconvo.voxclip` |
 | CLI signing identifier | `com.voxconvo.voxclip.cli`; its designated requirement must differ from the app's |
 | Scene helper | `Contents/Helpers/voxclip-scene`, signing identifier `com.voxconvo.voxclip.scene`, exactly the App Sandbox and `network.client` (`apps/macos/voxclip-scene.entitlements`; scenes spec section 12) |
+| Scene helper version | `apps/macos/Sources/voxclip-scene/Info.plist`, linked into the executable, carries the app's `CFBundleShortVersionString` and `CFBundleVersion`: the drawn scene frames' cache key holds them (scenes spec section 18). `version.py set` writes both files; `version.py check` refuses a helper whose version or build differs |
 | Apple signing identity | `Developer ID Application: Haugas Development OU (5ZJ9N8WURW)` |
 | Apple team | `5ZJ9N8WURW` |
 | Notary keychain profile | `superscribe-notarize-2` (per Apple ID and team, not per app, so it is shared with Superscribe) |

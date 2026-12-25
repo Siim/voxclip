@@ -54,6 +54,8 @@ max_lanes=4
 # The scene client's tests without a web view run with the core tests; every other scene suite draws pages in
 # swift-scene. Both run one test at a time (doc/spec/scenes.md section 16).
 scene_fast='VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+# The drawn-frame cache (VoxClipScenesTests): its files, keys and folders without a page; SceneDrawTests draws pages.
+scenes_fast='VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests)'
 
 while IFS= read -r name; do
   case "$name" in VOXCLIP_*) [[ $name == VOXCLIP_CI_PYTHON ]] || unset "$name" ;; esac
@@ -90,7 +92,7 @@ swift_tests() (
   if [[ $target == VoxClipCoreTests || $target == VoxClipAppTests ]]; then
     export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-4}
   fi
-  if [[ $target == VoxClipSceneClientTests ]]; then
+  if [[ $target == VoxClipSceneClientTests || $target == VoxClipScenesTests ]]; then
     export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 VOXCLIP_REQUIRE_SCENE_PAGES=1
   fi
   cd "$mac"
@@ -293,8 +295,12 @@ run_lane() {
     swift-core)
       swift_tests debug VoxClipCoreTests VoxClipCoreTests
       swift_tests debug VoxClipSceneClientTests "$scene_fast"
+      swift_tests debug VoxClipScenesTests "$scenes_fast"
       ;;
-    swift-scene) swift_tests debug VoxClipSceneClientTests VoxClipSceneClientTests "$scene_fast" ;;
+    swift-scene)
+      swift_tests debug VoxClipSceneClientTests VoxClipSceneClientTests "$scene_fast"
+      swift_tests debug VoxClipScenesTests VoxClipScenesTests "$scenes_fast"
+      ;;
     swift-media) swift_tests debug VoxClipMediaTests VoxClipMediaTests 'CaptionParityTests|PersonMask' ;;
     swift-caption)
       swift_tests debug VoxClipMediaTests CaptionParityTests

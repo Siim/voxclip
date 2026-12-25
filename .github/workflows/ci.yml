@@ -168,7 +168,7 @@ jobs:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
         run: >-
           python3 scripts/test-watchdog.py --label scene-client -- swift test --jobs 2 --no-parallel
-          --filter 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+          --filter 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)|VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests)'
 
       # The pages: sealed helpers with WebKit, so they need the runner's login session (a missing window server fails
       # here instead of skipping). 72 tests ran 17 min at load 77 to 245 on a 14-core Mac, two thirds of it the checker
@@ -184,8 +184,8 @@ jobs:
           VOXCLIP_REQUIRE_SCENE_PAGES: "1"
         run: >-
           python3 scripts/test-watchdog.py --label scene-pages -- swift test --jobs 2 --no-parallel
-          --filter VoxClipSceneClientTests
-          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+          --filter 'VoxClipSceneClientTests|VoxClipScenesTests'
+          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)|VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests)'
 
       - name: Swift test (headless Voice Lab app model)
         if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}

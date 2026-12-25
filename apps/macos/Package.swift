@@ -22,7 +22,7 @@ let package = Package(
         ),
         .target(name: "VoxClipCore", swiftSettings: [.swiftLanguageMode(.v6)]),
         // The clip grade's kernel source is built into ClipGradeKernelLibrary.swift by tools/looks/build_mac_kernels.py.
-        .target(name: "VoxClipMedia", dependencies: ["VoxClipCore", "whisper", .product(name: "onnxruntime", package: "onnxruntime-swift-package-manager")],
+        .target(name: "VoxClipMedia", dependencies: ["VoxClipCore", "VoxClipSceneClient", "whisper", .product(name: "onnxruntime", package: "onnxruntime-swift-package-manager")],
                 exclude: ["Pipeline/ClipGradeKernels.ci.metal"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .executableTarget(
             name: "VoxClip", dependencies: ["VoxClipCore", "VoxClipMedia"], exclude: ["Info.plist"],
@@ -61,5 +61,7 @@ let package = Package(
         // The page fixtures are in shared/fixtures/scenes; no SwiftPM resources (architecture.md section 2.2).
         .testTarget(name: "VoxClipSceneClientTests", dependencies: ["VoxClipSceneClient"], exclude: ["sandbox-no-network.entitlements"],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
+        // The drawn scene frames (VoxClipMedia/Scenes): the cache's files and keys, the scenes' folders, and drawing pages.
+        .testTarget(name: "VoxClipScenesTests", dependencies: ["VoxClipMedia", "VoxClipSceneClient"], swiftSettings: [.swiftLanguageMode(.v6)]),
     ]
 )
