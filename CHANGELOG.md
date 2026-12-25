@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- A clip whose speed you changed keeps the end of its last word, and sounds the same every time you play or export it.
 - Saving several voice takes at once into a new data folder no longer fails for one of them.
 - Context demo can place your own picture, such as a chart screenshot, over your narration, shown whole in 16:9, 9:16 and 1:1.
 - Chat links to Context demo with the page address you wrote and the time range filled in, for a web page, an app window or your own picture. Nothing records until you press Start.
