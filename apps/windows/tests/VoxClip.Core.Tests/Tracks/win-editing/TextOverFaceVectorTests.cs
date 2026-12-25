@@ -61,11 +61,17 @@ public sealed class TextOverFaceVectorTests
         using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/text-over-face-cases.json");
         foreach (var vector in fixture.RootElement.GetProperty("cases").EnumerateArray())
         {
-            var items = vector.GetProperty("items").EnumerateArray().Select(item => new TextOverFace.Item(item.GetProperty("id").GetString()!,
-                Kind(item.GetProperty("kind").GetString()!), item.TryGetProperty("text", out var text) ? text.GetString() : null)).ToArray();
+            var items = vector.GetProperty("items").EnumerateArray().Select(item =>
+            {
+                var kind = Kind(item.GetProperty("kind").GetString()!);
+                var key = kind == TextOverFace.Kind.Captions ? TextOverFace.Key.Captions : new TextOverFace.Key(item.GetProperty("id").GetString()!);
+                return new TextOverFace.Item(key, kind, item.TryGetProperty("text", out var text) ? text.GetString() : null);
+            }).ToArray();
             var samples = vector.GetProperty("samples").EnumerateArray().Select(sample => new TextOverFace.Sample(sample.GetProperty("time").GetDouble(),
                 sample.GetProperty("face").ValueKind == JsonValueKind.Null ? null : Rect(sample.GetProperty("face")),
-                sample.GetProperty("boxes").EnumerateArray().Select(box => new TextOverFace.Box(box.GetProperty("item").GetString()!, Rect(box.GetProperty("rect")),
+                sample.GetProperty("boxes").EnumerateArray().Select(box => new TextOverFace.Box(
+                    box.TryGetProperty("captions", out var captions) && captions.GetBoolean() ? TextOverFace.Key.Captions : new TextOverFace.Key(box.GetProperty("item").GetString()!),
+                    Rect(box.GetProperty("rect")),
                     box.TryGetProperty("moves", out var moves)
                         ? moves.EnumerateObject().ToDictionary(move => Move(move.Name), move => Rect(move.Value)) : null)).ToArray())).ToArray();
             var expected = vector.GetProperty("lines").EnumerateArray().Select(line => new TimelineCheck.Line(line.GetProperty("rule").GetString()!,

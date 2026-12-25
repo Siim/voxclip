@@ -69,25 +69,30 @@ enum TextOverFaceCheck {
         let timeline = request.timeline
         let timing = request.speedTiming
         var items: [TextOverFace.Item] = []
-        var spans: [(start: Double, end: Double)] = []
+        var visible: [[Range<Double>]] = []
         for effect in request.effects?.effects ?? [] {
             guard let kind = kind(of: effect) else { continue }
             let start = timing.rendered(timeline.mapTime(effect.start)), end = timing.rendered(timeline.mapEndTime(effect.end))
             guard end > start else { continue }
             let text: String? = kind == .graphic ? effect.template.flatMap(Self.text) : effect.text
             items.append(.init(id: effect.id, kind: kind, text: text))
-            spans.append((start, end))
+            visible.append([start..<end])
         }
-        let pages = request.captionLayout?.track.pages ?? request.captions.pages
-        if let first = pages.first, let last = pages.last, last.end > first.start {
-            items.append(.init(id: "captions", kind: .captions))
-            spans.append((timing.rendered(first.start), timing.rendered(last.end)))
+        // The captions show only while a page does: pages can have gaps between them.
+        let pages = (request.captionLayout?.track.pages ?? request.captions.pages).compactMap { page -> Range<Double>? in
+            let start = timing.rendered(page.start), end = timing.rendered(page.end)
+            return end > start ? start..<end : nil
+        }
+        if !pages.isEmpty {
+            items.append(.captions)
+            visible.append(pages)
         }
         guard !items.isEmpty else { return [] }
-        let times = sampleTimes(spans)
+        let times = sampleTimes(visible)
         let graph = try await CompositionBuilder().build(request)
         let capturer = try ClipStillCapturer(graph)
-        let kinds = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.kind) })
+        // Two items never share a key: an effect is its id and the captions their own case, so no id can collide with them.
+        let kinds = Dictionary(items.map { ($0.key, $0.kind) }, uniquingKeysWith: { first, _ in first })
         var samples: [TextOverFace.Sample] = []
         for time in times {
             try Task.checkCancellation()
@@ -102,14 +107,30 @@ enum TextOverFaceCheck {
         return withExtendedLifetime(graph) { TextOverFace.lines(items, samples: samples) }
     }
 
-    /// `samplesPerText` times evenly inside each span, at most `samplesPerCheck` in all, evenly chosen, in order.
-    static func sampleTimes(_ spans: [(start: Double, end: Double)]) -> [Double] {
+    /// `samplesPerText` times spread evenly over the time each text is really on screen (the union of its intervals, so
+    /// caption pages with gaps between them are sampled where a page shows), at most `samplesPerCheck` in all, evenly
+    /// chosen, in order.
+    static func sampleTimes(_ visible: [[Range<Double>]]) -> [Double] {
         var times: Set<Double> = []
-        for span in spans {
+        for intervals in visible {
+            var union: [Range<Double>] = []
+            for interval in intervals.filter({ !$0.isEmpty }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                if let last = union.last, interval.lowerBound <= last.upperBound {
+                    union[union.count - 1] = last.lowerBound..<max(last.upperBound, interval.upperBound)
+                } else { union.append(interval) }
+            }
+            let total = union.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+            guard total > 0 else { continue }
             for index in 0..<samplesPerText {
-                let fraction = (Double(index) + 0.5) / Double(samplesPerText)
-                let time: Double = span.start + (span.end - span.start) * fraction
-                times.insert((time * 1000).rounded() / 1000)
+                var offset = total * (Double(index) + 0.5) / Double(samplesPerText)
+                for interval in union {
+                    let length = interval.upperBound - interval.lowerBound
+                    if offset < length {
+                        times.insert(((interval.lowerBound + offset) * 1000).rounded() / 1000)
+                        break
+                    }
+                    offset -= length
+                }
             }
         }
         let all = times.sorted()

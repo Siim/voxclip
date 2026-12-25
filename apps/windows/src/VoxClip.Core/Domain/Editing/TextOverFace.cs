@@ -22,11 +22,23 @@ public static class TextOverFace
     /// <summary>A way the tools can place the text elsewhere, tried in this order.</summary>
     public enum Move { Down, Up, OtherSide, OtherCorner }
 
+    /// <summary>Which text a box is: an effect by its id, or the captions, their own case and never an id, so an effect may be
+    /// called anything, <c>captions</c> too.</summary>
+    public readonly record struct Key(string? Effect)
+    {
+        /// <summary>The captions.</summary>
+        public static Key Captions => new(null);
+    }
+
     /// <summary>Text that can be on screen in the clip.</summary>
-    public sealed record Item(string Id, Kind Kind, string? Text = null);
+    public sealed record Item(Key Key, Kind Kind, string? Text = null)
+    {
+        /// <summary>The captions.</summary>
+        public static Item Captions => new(Key.Captions, Kind.Captions);
+    }
 
     /// <summary>One text box as drawn in a sampled frame, and where each possible move would draw it.</summary>
-    public sealed record Box(string Item, ClipEffectRect Rect, IReadOnlyDictionary<Move, ClipEffectRect>? Moves = null);
+    public sealed record Box(Key Key, ClipEffectRect Rect, IReadOnlyDictionary<Move, ClipEffectRect>? Moves = null);
 
     /// <summary>One sampled frame: seconds into the clip, the eyes and mouth when a face shows, and the text boxes on screen.</summary>
     public sealed record Sample(double Time, ClipEffectRect? Face, IReadOnlyList<Box> Boxes);
@@ -48,20 +60,22 @@ public static class TextOverFace
     private static bool Covers(ClipEffectRect box, ClipEffectRect face) => Cover(box, face) >= CoverLimit;
 
     /// <summary>One note per item that covers the face in at least <see cref="TimeLimit"/> of its samples, at the first such
-    /// time, with the first move that clears the face in every one of them.</summary>
+    /// time. The fix is the first move that clears the face in every sample where the text and a face show, and only one a
+    /// tool can make: none for a sticker.</summary>
     public static IReadOnlyList<TimelineCheck.Line> Lines(IReadOnlyList<Item> items, IReadOnlyList<Sample> samples)
     {
         List<TimelineCheck.Line> lines = [];
         foreach (var item in items)
         {
-            var shown = samples.SelectMany(sample => sample.Boxes.Where(box => box.Item == item.Id).Take(1).Select(box => (sample, box))).ToArray();
+            var shown = samples.SelectMany(sample => sample.Boxes.Where(box => box.Key == item.Key).Take(1).Select(box => (sample, box))).ToArray();
             var covered = shown.Where(pair => pair.sample.Face is { } face && Covers(pair.box.Rect, face)).ToArray();
             if (covered.Length == 0 || covered.Length < TimeLimit * shown.Length) continue;
             Move? move = null;
-            foreach (var candidate in Enum.GetValues<Move>())
+            var faced = shown.Where(pair => pair.sample.Face is not null).ToArray();
+            foreach (var candidate in item.Kind == Kind.Sticker ? [] : Enum.GetValues<Move>())
             {
-                if (covered.All(pair => pair.box.Moves?.TryGetValue(candidate, out var moved) == true && pair.sample.Face is { } face
-                                        && !Covers(moved, face)))
+                if (faced.All(pair => pair.box.Moves?.TryGetValue(candidate, out var moved) == true && pair.sample.Face is { } face
+                                      && !Covers(moved, face)))
                 {
                     move = candidate;
                     break;

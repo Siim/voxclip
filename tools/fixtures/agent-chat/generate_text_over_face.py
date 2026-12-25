@@ -5,9 +5,13 @@ F = {"x": 0.42, "y": 0.30, "width": 0.16, "height": 0.22}
 def r(x, y, w, h): return {"x": x, "y": y, "width": w, "height": h}
 def s(t, face, boxes): return {"time": t, "face": face, "boxes": boxes}
 def b(item, rect, moves=None):
-    d = {"item": item, "rect": rect}
+    # The captions are their own case, never an id: their box says "captions": true.
+    d = {"captions": True} if item is CAPTIONS else {"item": item}
+    d["rect"] = rect
     if moves is not None: d["moves"] = moves
     return d
+CAPTIONS = object()
+captions = {"kind": "captions"}
 over_eyes = r(0.2, 0.25, 0.6, 0.136)
 at_chin = r(0.2, 0.50, 0.6, 0.136)
 bottom = r(0.2, 0.69, 0.6, 0.136)
@@ -29,17 +33,27 @@ cases = [
   {"name": "aMoveThatStillCoversIsSkipped", "items": [title],
    "samples": [s(t, r(0.42, 0.40, 0.16, 0.30), [b("title-1", r(0.2, 0.45, 0.6, 0.136), {"down": r(0.2, 0.62, 0.6, 0.136), "up": top})]) for t in times],
    "lines": [{"rule": "text_over_face", "severity": "note", "text": "The title “A faster edit” covers the face at 0:01.", "fix": "Move the title up"}]},
-  {"name": "captionsOverTheMouthHaveNoMove", "items": [{"id": "captions", "kind": "captions"}],
-   "samples": [s(t, F, [b("captions", r(0.1, 0.45, 0.8, 0.1))]) for t in [0.5, 2.5, 4.5, 6.5]],
+  {"name": "captionsOverTheMouthHaveNoMove", "items": [captions],
+   "samples": [s(t, F, [b(CAPTIONS, r(0.1, 0.45, 0.8, 0.1))]) for t in [0.5, 2.5, 4.5, 6.5]],
    "lines": [{"rule": "text_over_face", "severity": "note", "text": "The captions cover the face at 0:00.", "fix": None}]},
-  {"name": "noFaceNoLine", "items": [title, {"id": "captions", "kind": "captions"}],
-   "samples": [s(t, None, [b("title-1", over_eyes), b("captions", r(0.1, 0.45, 0.8, 0.1))]) for t in times], "lines": []},
+  {"name": "noFaceNoLine", "items": [title, captions],
+   "samples": [s(t, None, [b("title-1", over_eyes), b(CAPTIONS, r(0.1, 0.45, 0.8, 0.1))]) for t in times], "lines": []},
+  # An effect may be called "captions": it is still the title, apart from the captions below the face.
+  {"name": "aTitleCalledCaptionsIsNotTheCaptions", "items": [{"id": "captions", "kind": "title", "text": "Captions"}, captions],
+   "samples": [s(t, F, [b("captions", over_eyes, {"down": bottom}), b(CAPTIONS, r(0.1, 0.85, 0.8, 0.1))]) for t in times],
+   "lines": [{"rule": "text_over_face", "severity": "note", "text": "The title “Captions” covers the face at 0:01.", "fix": "Move the title down"}]},
+  # The speaker is high in two frames and low in three: the title at the top covers two, and moving it down would cover
+  # the other three, so no move is offered.
+  {"name": "aMoveMustClearEveryFrameWithAFace", "items": [title],
+   "samples": [s(t, F if i < 2 else r(0.42, 0.62, 0.16, 0.22), [b("title-1", over_eyes, {"down": bottom})]) for i, t in enumerate(times)],
+   "lines": [{"rule": "text_over_face", "severity": "note", "text": "The title “A faster edit” covers the face at 0:01.", "fix": None}]},
   {"name": "lowerThirdToTheOtherSide", "items": [{"id": "name", "kind": "lowerThird", "text": "Ada Example"}],
    "samples": [s(t, r(0.10, 0.60, 0.16, 0.20), [b("name", r(0.05, 0.66, 0.40, 0.10), {"otherSide": r(0.55, 0.66, 0.40, 0.10)})]) for t in [62.0, 63.0, 64.0]],
    "lines": [{"rule": "text_over_face", "severity": "note", "text": "The lower third “Ada Example” covers the face at 1:02.", "fix": "Move the lower third to the other side"}]},
-  {"name": "stickerToAnotherCorner", "items": [{"id": "pop", "kind": "sticker", "text": "🙂"}],
+  # The timeline tool can't put a sticker in another corner, so no move is offered, even where one would clear the face.
+  {"name": "stickerHasNoMove", "items": [{"id": "pop", "kind": "sticker", "text": "🙂"}],
    "samples": [s(t, r(0.75, 0.10, 0.12, 0.18), [b("pop", r(0.74, 0.08, 0.16, 0.2), {"otherCorner": r(0.06, 0.08, 0.16, 0.2)})]) for t in [3.0, 3.5]],
-   "lines": [{"rule": "text_over_face", "severity": "note", "text": "The sticker “🙂” covers the face at 0:03.", "fix": "Move the sticker to another corner"}]},
+   "lines": [{"rule": "text_over_face", "severity": "note", "text": "The sticker “🙂” covers the face at 0:03.", "fix": None}]},
   {"name": "graphicWithNoClearMove", "items": [{"id": "count", "kind": "graphic", "text": "+40%"}],
    "samples": [s(t, r(0.3, 0.2, 0.4, 0.6), [b("count", r(0.2, 0.4, 0.6, 0.136), {"down": r(0.2, 0.7, 0.6, 0.136), "up": r(0.2, 0.18, 0.6, 0.136)})]) for t in times],
    "lines": [{"rule": "text_over_face", "severity": "note", "text": "The graphic “+40%” covers the face at 0:01.", "fix": None}]},

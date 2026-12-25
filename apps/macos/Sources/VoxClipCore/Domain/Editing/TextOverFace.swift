@@ -22,21 +22,65 @@ public enum TextOverFace {
     /// A way the tools can place the text elsewhere, tried in this order.
     public enum Move: String, Codable, CodingKeyRepresentable, Sendable, CaseIterable { case down, up, otherSide, otherCorner }
 
-    /// Text that can be on screen in the clip.
+    /// Which text a box is: an effect by its id, or the captions, which are their own case and never an id, so an effect
+    /// may be called anything, `captions` too.
+    public enum Key: Hashable, Sendable { case effect(String), captions }
+
+    /// Text that can be on screen in the clip. In JSON an effect has its `id`; the captions have none.
     public struct Item: Codable, Sendable, Equatable {
-        public var id: String
+        public var key: Key
         public var kind: Kind
         public var text: String?
-        public init(id: String, kind: Kind, text: String? = nil) { self.id = id; self.kind = kind; self.text = text }
+        public init(key: Key, kind: Kind, text: String? = nil) { self.key = key; self.kind = kind; self.text = text }
+        /// An effect's text.
+        public init(id: String, kind: Kind, text: String? = nil) { self.init(key: .effect(id), kind: kind, text: text) }
+        /// The captions.
+        public static let captions = Item(key: .captions, kind: .captions)
+
+        private enum CodingKeys: String, CodingKey { case id, kind, text }
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try fields.decode(Kind.self, forKey: .kind)
+            key = kind == .captions ? .captions : .effect(try fields.decode(String.self, forKey: .id))
+            text = try fields.decodeIfPresent(String.self, forKey: .text)
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            if case .effect(let id) = key { try fields.encode(id, forKey: .id) }
+            try fields.encode(kind, forKey: .kind)
+            try fields.encodeIfPresent(text, forKey: .text)
+        }
     }
 
-    /// One text box as drawn in a sampled frame, and where each possible move would draw it.
+    /// One text box as drawn in a sampled frame, and where each possible move would draw it. In JSON an effect's box names
+    /// it in `item`; the captions' box has `"captions": true`.
     public struct Box: Codable, Sendable, Equatable {
-        public var item: String
+        public var key: Key
         public var rect: ClipEffect.Rect
         public var moves: [Move: ClipEffect.Rect]?
+        public init(key: Key, rect: ClipEffect.Rect, moves: [Move: ClipEffect.Rect]? = nil) {
+            self.key = key; self.rect = rect; self.moves = moves
+        }
+        /// An effect's box.
         public init(item: String, rect: ClipEffect.Rect, moves: [Move: ClipEffect.Rect]? = nil) {
-            self.item = item; self.rect = rect; self.moves = moves
+            self.init(key: .effect(item), rect: rect, moves: moves)
+        }
+
+        private enum CodingKeys: String, CodingKey { case item, captions, rect, moves }
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            key = try fields.decodeIfPresent(Bool.self, forKey: .captions) == true ? .captions : .effect(try fields.decode(String.self, forKey: .item))
+            rect = try fields.decode(ClipEffect.Rect.self, forKey: .rect)
+            moves = try fields.decodeIfPresent([Move: ClipEffect.Rect].self, forKey: .moves)
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            switch key {
+            case .effect(let id): try fields.encode(id, forKey: .item)
+            case .captions: try fields.encode(true, forKey: .captions)
+            }
+            try fields.encode(rect, forKey: .rect)
+            try fields.encodeIfPresent(moves, forKey: .moves)
         }
     }
 
@@ -65,15 +109,18 @@ public enum TextOverFace {
 
     public static func covers(_ box: ClipEffect.Rect, face: ClipEffect.Rect) -> Bool { cover(box, face: face) >= coverLimit }
 
-    /// One note per item that covers the face in at least `timeLimit` of its samples, at the first such time, with the
-    /// first move that clears the face in every one of them. No face in a sample, or no samples, means no note.
+    /// One note per item that covers the face in at least `timeLimit` of its samples, at the first such time. The fix is
+    /// the first move that clears the face in every sample where the text and a face show, not only where it covers now, so
+    /// a move never trades one covered moment for another; and only a move a tool can make: none for a sticker, whose
+    /// corner the timeline tool can't change. No face in a sample, or no samples, means no note.
     public static func lines(_ items: [Item], samples: [Sample]) -> [TimelineCheck.Line] {
         items.compactMap { item in
-            let shown = samples.compactMap { sample in sample.boxes.first { $0.item == item.id }.map { (sample, $0) } }
+            let shown = samples.compactMap { sample in sample.boxes.first { $0.key == item.key }.map { (sample, $0) } }
             let covered = shown.filter { sample, box in sample.face.map { covers(box.rect, face: $0) } ?? false }
             guard let first = covered.first, Double(covered.count) >= timeLimit * Double(shown.count) else { return nil }
-            let move = Move.allCases.first { move in
-                covered.allSatisfy { sample, box in
+            let faced = shown.filter { $0.0.face != nil }
+            let move = item.kind == .sticker ? nil : Move.allCases.first { move in
+                faced.allSatisfy { sample, box in
                     guard let moved = box.moves?[move], let face = sample.face else { return false }
                     return !covers(moved, face: face)
                 }

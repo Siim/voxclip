@@ -93,6 +93,49 @@ extension HeavyMediaTests {
         #expect(rendered.withLock { $0 } == 1)
     }
 
+    /// The note measures the compositor's own picture before text (review cause 5): in a video stack the speaker sits in the
+    /// top half and is measured there; a cutaway over the speaker hides the face, so no face is measured under it.
+    @Test(.timeLimit(.minutes(3)))
+    func theFaceIsMeasuredOnThePictureAsComposedBeforeText() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await Self.photoMovie("face-a.jpg", in: directory)
+        let companion = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 96_000, kept: [MediaInterval(startSample: 0, endSample: 96_000)])
+        func face(_ footage: ClipFootage?) async throws -> ClipEffect.Rect? {
+            var request = RenderRequest(sourceURL: source, plan: plan, output: OutputSpec(size: PixelSize(width: 960, height: 540), fps: 30, videoBitrate: 8_000_000))
+            request.effects = ClipEffectsRenderInput(effects: [
+                ClipEffect(id: "fx-title-1", clipId: "a", kind: .title, start: 0, end: 2, text: "A title", position: .top)], soundURLs: [:])
+            if let footage { request.footage = [ClipFootageRenderInput(entry: footage, url: companion)] }
+            let graph = try await CompositionBuilder().build(request)
+            let still = try await ClipStillCapturer(graph).frame(at: 1)
+            let geometry = try withExtendedLifetime(graph) { try still.textGeometry(kinds: [.effect("fx-title-1"): .title], faceEdge: 640) }
+            #expect(geometry.boxes.map(\.key) == [.effect("fx-title-1")])
+            guard let camera = geometry.camera else { return nil }
+            return try await VisionQueue.run(camera) { try AppleFrameVision.faceFeatures($0) }
+        }
+        let alone = try #require(try await face(nil))
+        let stacked = try #require(try await face(ClipFootage(id: "stack", clipID: "a", kind: .videoStack, start: 0, end: 2,
+                                                              footage: .init(sourceKey: "companion", start: 0))))
+        #expect(stacked.y + stacked.height <= 0.51, "\(stacked)")
+        #expect(stacked.height < alone.height)
+        let region = ClipEffect.Rect(x: max(0, alone.x - 0.1), y: max(0, alone.y - 0.1),
+                                     width: min(1 - max(0, alone.x - 0.1), alone.width + 0.2), height: min(1 - max(0, alone.y - 0.1), alone.height + 0.2))
+        let covered = try await face(ClipFootage(id: "cutaway", clipID: "a", kind: .bRoll, start: 0, end: 2,
+                                                 footage: .init(sourceKey: "companion", start: 0), region: region))
+        #expect(covered == nil, "\(String(describing: covered))")
+    }
+
+    /// The samples are spread over the time a text really shows: caption pages at 0–1 s and 9–10 s are sampled inside the
+    /// pages, never in the silence between them.
+    @Test func samplesFallWhereTheTextShows() {
+        let times = TextOverFaceCheck.sampleTimes([[0..<1, 9..<10]])
+        #expect(times.count == TextOverFaceCheck.samplesPerText)
+        #expect(times.allSatisfy { (0..<1).contains($0) || (9..<10).contains($0) }, "\(times)")
+        #expect(times.contains { $0 < 1 } && times.contains { $0 >= 9 })
+        #expect(TextOverFaceCheck.sampleTimes([[0..<4]]) == [0.5, 1.5, 2.5, 3.5])
+    }
+
     /// A small project with clip "a" over seven words, for the check's project-level rules.
     static func checkProject() throws -> Project {
         let words = (0..<7).map { TimedWord(id: "w\($0)", text: "word", start: 0.1 + Double($0) * 0.25, end: 0.3 + Double($0) * 0.25) }

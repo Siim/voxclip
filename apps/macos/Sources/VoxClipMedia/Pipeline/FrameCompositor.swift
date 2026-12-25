@@ -206,9 +206,10 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
     }
 
     /// The whole picture before captions and the disclosure: the framed picture, the grade, Ask Claude's picture effects,
-    /// the motion crop, companion footage, the finish (vignette and grain), the creator's own picture and the frame effects
-    /// (titles and stickers).
-    static func compose(_ request: any CompositorFrame, instruction: RenderInstruction) throws -> CIImage {
+    /// the motion crop, companion footage, the finish (vignette and grain), the creator's own picture and, with `text`, the
+    /// frame effects (titles and stickers). Without them it is the picture the text is drawn over, the one `check`'s
+    /// text-over-face note measures: a stacked speaker in the top half, a cutaway over the speaker, fades as they are.
+    static func compose(_ request: any CompositorFrame, instruction: RenderInstruction, text: Bool = true) throws -> CIImage {
         let size = request.renderSize
         let framed = try framedPicture(request, instruction: instruction)
         var image = framed.image
@@ -280,7 +281,7 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
             }
             image = CompositionFrameGeometry.whole(CIImage(cvPixelBuffer: demo).oriented(layer.orientation), output: size)
         }
-        if let effects = instruction.effects {
+        if text, let effects = instruction.effects {
             let timeline = instruction.request.timeline
             // A title, lower third or sticker that can't be drawn is left out of the frame; preview says so.
             image = effects.frame(image, output: size, time: sourceTime, outputTime: editedTime, mapTime: timeline.mapTime,
