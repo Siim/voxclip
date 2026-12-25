@@ -39,6 +39,21 @@ private struct GreyReader: FrameReading {
     }
 }
 
+/// A decoder whose reads wait until their task is cancelled (60 s at most), counting the reads begun and cancelled.
+private final class HeldDecoder: FrameDecoding {
+    let starts = Mutex(0), cancellations = Mutex(0)
+    func reader(source: URL, maximumEdge: Int, tolerance: Double) -> any FrameReading { HeldReader(owner: self) }
+}
+
+private struct HeldReader: FrameReading {
+    let owner: HeldDecoder
+    func image(at time: Double) async throws -> (image: CGImage, time: Double) {
+        owner.starts.withLock { $0 += 1 }
+        do { try await Task.sleep(for: .seconds(60)) } catch { owner.cancellations.withLock { $0 += 1 }; throw error }
+        throw VoxClipError.decodeFailed("held")
+    }
+}
+
 final class Lines: Sendable {
     private let value = Mutex<[String]>([])
     var all: [String] { value.withLock { $0 } }
@@ -83,7 +98,7 @@ final class SentFrames: Sendable {
     }
 
     func fixture(plan: ClipAutopilotPlan = Self.plan(), ai: MakeItFrameAI? = MakeItFrameAI(name: "Claude", images: true, billing: .plan("Claude")),
-                 failing: Bool = false, color: [Double] = [], lines: Lines = Lines(),
+                 failing: Bool = false, color: [Double] = [], decoder: (any FrameDecoding)? = nil, lines: Lines = Lines(),
                  transcript: ((inout [TimedWord]) -> Void)? = nil) throws -> Fixture {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-make-it-frames-" + UUID().uuidString, isDirectory: true)
@@ -99,7 +114,7 @@ final class SentFrames: Sendable {
         let undo = UndoManager(); undo.groupsByEvent = false; editor.undoManager = undo
         let sent = SentFrames()
         let fixture = Fixture(root: root, editor: editor, undo: undo, sent: sent)
-        let analyzer = FrameAnalyzer(vision: TimedVision(Self.look), decoder: GreyDecoder(failing: failing, color: color), cache: FrameAnalysisCache(locations: locations))
+        let analyzer = FrameAnalyzer(vision: TimedVision(Self.look), decoder: decoder ?? GreyDecoder(failing: failing, color: color), cache: FrameAnalysisCache(locations: locations))
         let words = project.transcript?.words ?? []
         let source = URL(fileURLWithPath: project.media.source.absolutePath), key = project.media.source.contentKey
         editor.makeIt.services = MakeItServices(
@@ -125,6 +140,32 @@ final class SentFrames: Sendable {
     func step(_ undo: UndoManager, _ action: () -> Void) { undo.beginUndoGrouping(); action(); undo.endUndoGrouping() }
 
     func close(_ fixture: Fixture) { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+
+    /// Memory audit Finding 6: closing the project stops its whole-video frame pass, so no decode or Vision work outlives
+    /// it. Every sentence ends a sentence here, so the pass has more frames than lanes; each lane holds at its first read.
+    @Test(.timeLimit(.minutes(1))) func closingTheProjectStopsItsFramePass() async throws {
+        let decoder = HeldDecoder()
+        let fixture = try fixture(decoder: decoder, transcript: { words in
+            for index in words.indices where words[index].kind == .word && !words[index].text.hasSuffix(".") { words[index].text += "." }
+        })
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let editor = fixture.editor
+        let pass = try #require(editor.startFramePass())
+        try #require(pass.frameCount > FrameAnalyzer.lanes, "more frames than lanes (\(pass.frameCount))")
+        // The analyzer gives each lane a contiguous run of frames: this many runs start, each held at its first read.
+        let size = (pass.frameCount + FrameAnalyzer.lanes - 1) / FrameAnalyzer.lanes
+        let lanes = (pass.frameCount + size - 1) / size
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { decoder.starts.withLock { $0 } == lanes },
+                     "every lane holds at a read")
+
+        editor.close()
+        let atClose = decoder.starts.withLock { $0 }
+        #expect(editor.makeIt.framePass == nil && editor.makeIt.framePassKey == nil)
+        #expect(await TestDeadline.until(timeout: .seconds(30)) { decoder.cancellations.withLock { $0 } == atClose },
+                "every read in flight is cancelled")
+        #expect(await pass.finish() == false, "the pass ends without frames")
+        #expect(decoder.starts.withLock { $0 } == atClose, "no read starts after the close")
+    }
 
     @Test func theFourRowsApplyInTheMockupsOrderAndTheSendLineSaysWhatWent() async throws {
         let fixture = try fixture()

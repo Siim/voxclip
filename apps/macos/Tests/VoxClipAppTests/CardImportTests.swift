@@ -578,5 +578,43 @@ private actor CardPreviewTranscriber: Transcriber {
         for _ in 0..<200 where importer.scanRunning { try await Task.sleep(for: .milliseconds(25)) }
         #expect(importer.files.count == 2 && importer.newFiles.isEmpty)
     }
+
+    @Test func previewsTranscribeOneAtATimeOnMacsWith16GBOrLess() {
+        #expect(CardImport.previewLanes(physicalMemory: 8 << 30) == 1)
+        #expect(CardImport.previewLanes(physicalMemory: 16 << 30) == 1)
+        #expect(CardImport.previewLanes(physicalMemory: 18 << 30) == 2)
+        #expect(CardImport.previewLanes(physicalMemory: 64 << 30) == 2)
+    }
+
+    /// The real preview loop: with the first preview held, at most one runs at once on a 16 GB Mac and two on a larger
+    /// one, whatever the mix of recordings with and without proxies; when it is let go, the rest run and finish.
+    @Test(arguments: [(UInt64(16) << 30, 1), (UInt64(32) << 30, 2)])
+    func previewsRunOneLaneAtATime(_ memory: UInt64, _ lanes: Int) async throws {
+        @MainActor final class Counts { var running = 0, peak = 0, started = 0, finished = 0; var hold: CheckedContinuation<Void, Never>?; var held = false }
+        let counts = Counts()
+        func job(_ first: Bool) -> @MainActor @Sendable () async -> Transcript? {
+            {
+                counts.started += 1; counts.running += 1; counts.peak = max(counts.peak, counts.running)
+                if first { await withCheckedContinuation { counts.hold = $0; counts.held = true } } else { await Task.yield() }
+                counts.running -= 1; counts.finished += 1
+                return nil
+            }
+        }
+        // Recordings 1 and 4 have no proxy, so no preview.
+        let jobs: [(@MainActor @Sendable () async -> Transcript?)?] = [job(true), nil, job(false), job(false), nil, job(false), job(false)]
+        let tasks = CardImport.schedulePreviews(jobs, physicalMemory: memory)
+        #expect(tasks.keys.sorted() == [0, 2, 3, 5, 6])
+        // Every preview task was queued on the main actor before the first job ran, so before the test sees that job held
+        // each of them has run up to its wait. With two lanes the other lane's two previews finish meanwhile.
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { counts.held })
+        if lanes == 2 { try #require(await TestDeadline.until(timeout: .seconds(50)) { counts.finished == 2 }) }
+        #expect(counts.peak == lanes, "\(counts.peak) previews at once with \(lanes) lane(s)")
+        #expect(counts.started == (lanes == 1 ? 1 : 3), "while the first is held only the other lane moves: \(counts.started) started")
+        counts.hold?.resume()
+        for (index, task) in tasks.sorted(by: { $0.key < $1.key }) {
+            _ = try await TestDeadline.value(task, "preview \(index)", timeout: .seconds(50))
+        }
+        #expect(counts.finished == 5 && counts.peak == lanes)
+    }
 }
 #endif

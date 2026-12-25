@@ -415,6 +415,7 @@ extension ProviderChoice {
     let locations: DataLocations
     private var settingsTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressure: (any DispatchSourceMemoryPressure)?
     private var voiceRecoveryTask: Task<Void, Never>?
     private var rateCalibrationTask: Task<Void, Never>?
     /// Each voice's speaking-rate calibration across projects (ADR-R43), by consent record ID, as loaded at launch and
@@ -483,8 +484,28 @@ extension ProviderChoice {
         learnings.attach(self)
     }
 
+    /// Clears, under memory pressure, only what can be rebuilt: decoded frames, waveforms and the idle speaker model.
+    static func relieveMemoryPressure(thumbnails: ThumbnailCache, waveforms: WaveformCache, speakerModels: SpeakerModelLibrary?) async {
+        speakerModels?.forgetLoadedModel()
+        await thumbnails.removeAll()
+        await waveforms.removeAll()
+    }
+
+    /// The app's one memory-pressure source (memory Finding 7), from launch on.
+    private func watchMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                await Self.relieveMemoryPressure(thumbnails: .shared, waveforms: .shared, speakerModels: self?.speakerModelLibrary)
+            }
+        }
+        source.resume()
+        memoryPressure = source
+    }
+
     func launch() {
         guard startupTask == nil else { return }
+        watchMemoryPressure()
         startupTask = Task { await loadStartup() }
     }
     func start() async {
@@ -492,27 +513,14 @@ extension ProviderChoice {
         await startupTask?.value
     }
     private func loadStartup() async {
+        // The saved job states (a failed export, a failed transcription) are in before Home lists a project to open:
+        // opening one records its summary, and without them it would record no failure over the saved one.
         if var saved = try? await summaryFile?.load() {
             for summary in projectSummaries.projects.values { saved.recordSave(summary); if let date = summary.lastOpenedAt { saved.recordOpen(summary, at: date) } }
             projectSummaries = saved
         }
-        let paidRoot = locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
-        let scratchRoot = locations.root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
-        do {
-            let swept = try await Task.detached(priority: .utility) {
-                // Saved Rewrite proposals 60 days unused go at launch too, not only when one is read (voice-lab §3.5).
-                RewriteSavedProposalStore.sweepStale(paidRoot: paidRoot)
-                _ = try VoiceLabAssetStore.recoverStalePartials(paidRoot: paidRoot)
-                try VoiceLabAssetRetention.discoverUnlisted(paidRoot: paidRoot)
-                // Scratch copies of takes that a quit, crash or relaunch left behind (their owner is gone); paid files stay.
-                return Result { try VoiceLabAssetStore.sweepVoiceLabScratch(root: scratchRoot) }
-            }.value
-            if case .failure = swept {
-                await log.write(LogEntry(level: .warn, category: "voice-lab", message: "Voice Lab scratch cleanup could not finish; it runs again at the next launch."))
-            }
-        }
-        catch { await log.write(LogEntry(level: .warn, category: "voice-lab", message: "Voice Lab partial-file recovery could not finish; paid assets were kept.")) }
         recent = Self.isTestSession ? [] : NSDocumentController.shared.recentDocumentURLs
+        let loadedSettings: Bool
         do {
             var loaded = try await settingsStore.load()
             loaded.values.merge(pendingSettings) { _, new in new }
@@ -526,11 +534,29 @@ extension ProviderChoice {
             pendingSettings.removeAll()
             // A project opened from Finder can be here before its groups are.
             shell.followOpenProject()
+            loadedSettings = true
         } catch {
             loadingSettings = false
             notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
-            return
+            loadedSettings = false
         }
+        let paidRoot = locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
+        let scratchRoot = locations.root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
+        do {
+            let swept = try await Task.detached(priority: .utility) {
+                // Saved Rewrite proposals' temporary files a crash left; never a record (voice-lab §3.5).
+                RewriteSavedProposalStore.sweepStale(paidRoot: paidRoot)
+                _ = try VoiceLabAssetStore.recoverStalePartials(paidRoot: paidRoot)
+                try VoiceLabAssetRetention.discoverUnlisted(paidRoot: paidRoot)
+                // Scratch copies of takes that a quit, crash or relaunch left behind (their owner is gone); paid files stay.
+                return Result { try VoiceLabAssetStore.sweepVoiceLabScratch(root: scratchRoot) }
+            }.value
+            if case .failure = swept {
+                await log.write(LogEntry(level: .warn, category: "voice-lab", message: "Voice Lab scratch cleanup could not finish; it runs again at the next launch."))
+            }
+        }
+        catch { await log.write(LogEntry(level: .warn, category: "voice-lab", message: "Voice Lab partial-file recovery could not finish; paid assets were kept.")) }
+        guard loadedSettings else { return }
         if !Self.isTestSession {
             let registry = locations.root.appendingPathComponent("Scratch", isDirectory: true)
             let cache = locations.cache

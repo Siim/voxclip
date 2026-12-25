@@ -189,8 +189,9 @@ extension EditorModel {
     /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
     /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
     /// A story's Edited time has no word clamp, so every seek there is exact, and a time on its Source axis, with the
-    /// parts in play order, plays in the part shown there, so the axis ends where the output ends.
-    func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
+    /// parts in play order, plays in the part shown there, so the axis ends where the output ends. `scrub` makes it a
+    /// step of a ruler or overview scrub (`scrubPreview`).
+    func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false, scrub: PreviewScrub? = nil) {
         let exact = exact || storyTimeline != nil
         let sourceEdited = axis == .source ? storyTimeline.flatMap { storyEditedTime(time, layout: $0) } : nil
         let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
@@ -199,8 +200,8 @@ extension EditorModel {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source) }
-        else { seek(source: source) }
+        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source, scrub: scrub) }
+        else { seek(source: source, scrub: scrub) }
     }
 
     /// Where `time` on a story's Source axis plays on the output: in the part shown there (the last one at or past the
@@ -234,8 +235,9 @@ extension EditorModel {
     }
 
     /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
-    private func seek(edited: Double, source: Double) {
-        seekPreview(edited: edited.clamped(to: 0...max(0, duration)), source: source)
+    private func seek(edited: Double, source: Double, scrub: PreviewScrub?) {
+        let edited = edited.clamped(to: 0...max(0, duration))
+        if let scrub { scrubPreview(edited: edited, source: source, scrub) } else { seekPreview(edited: edited, source: source) }
     }
 
     /// Shared word selection with the transcript. Edited endpoints map through the render
@@ -262,9 +264,16 @@ extension EditorModel {
         if snap {
             first = timelineSelectionBoundary(source: sourceLower, start: true, on: axis)
             last = timelineSelectionBoundary(source: sourceUpper, start: false, on: axis)
-        } else {
+        } else if !timelineWordsInOrder {
             first = words.firstIndex { $0.end > sourceLower }
             last = words.lastIndex { $0.start < sourceUpper }
+        } else {
+            // The first word ending past the drag's start and the last starting before its end.
+            let words = words
+            let pastLower = firstTimelineWord(in: 0..<words.count) { words[$0].end > sourceLower }
+            let pastUpper = firstTimelineWord(in: 0..<words.count) { words[$0].start >= sourceUpper }
+            first = pastLower < words.count ? pastLower : nil
+            last = pastUpper > 0 ? pastUpper - 1 : nil
         }
         guard let first, let last else {
             selectedWordIDs = []; selectedPauseIDs = []
@@ -305,16 +314,78 @@ extension EditorModel {
         return snap ? timelineSelection(on: axis) : selection
     }
 
+    /// The word nearest `source` by its start (`start`) or end among those the axis shows (on Edited, the uncut ones in the
+    /// scope), the first one on a tie. When starts and ends both run in time order (`timelineWordsInOrder`), a binary
+    /// search finds where `source` falls, and the answer is the nearest shown word on one side or the other.
     private func timelineSelectionBoundary(source: Double, start: Bool, on axis: TimelineAxis) -> Int? {
         // Snapshot once: per-word Observation reads dominate an hour-long drag otherwise.
         let words = words, cuts = cutWordIDs
+        guard !words.isEmpty else { return nil }
         let scope = axis == .edited ? scopeBounds ?? 0...(words.count - 1) : 0...(words.count - 1)
-        var best: Int?, distance = Double.infinity
-        for index in scope where axis == .source || !cuts.contains(words[index].id) {
-            let candidate = abs((start ? words[index].start : words[index].end) - source)
-            if best == nil || candidate < distance { best = index; distance = candidate }
+        func time(_ index: Int) -> Double { start ? words[index].start : words[index].end }
+        func shown(_ index: Int) -> Bool { axis == .source || !cuts.contains(words[index].id) }
+        guard timelineWordsInOrder else {
+            // Out of order, the full scan answers.
+            var best: Int?, distance = Double.infinity
+            for index in scope where shown(index) {
+                let candidate = abs(time(index) - source)
+                if best == nil || candidate < distance { best = index; distance = candidate }
+            }
+            return best
         }
-        return best
+        let split = firstTimelineWord(in: scope.lowerBound..<(scope.upperBound + 1)) { time($0) >= source }
+        var probes = 0
+        defer {
+            #if DEBUG
+            selectionBoundaryProbesForAudit += probes
+            #endif
+        }
+        // Past `source`, the first shown word is the nearest, and the first among equals.
+        var right: Int? = split
+        while let index = right, index <= scope.upperBound, !shown(index) { probes += 1; right = index + 1 }
+        if let index = right, index > scope.upperBound { right = nil }
+        // Before it, the last shown word is the nearest; on a tie the first shown word with the same time wins.
+        var left: Int? = split - 1
+        while let index = left, index >= scope.lowerBound, !shown(index) { probes += 1; left = index - 1 }
+        if let index = left, index < scope.lowerBound { left = nil }
+        if let found = left {
+            var index = found - 1
+            while index >= scope.lowerBound, time(index) == time(found) {
+                probes += 1
+                if shown(index) { left = index }
+                index -= 1
+            }
+        }
+        switch (left, right) {
+        case let (left?, right?): return source - time(left) <= time(right) - source ? left : right
+        case let (left?, nil): return left
+        case let (nil, right?): return right
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Whether every word starts and ends at or after the one before it, read once per project change. Validation orders
+    /// starts but lets a word end before the one before it ends; the searches here need both in order.
+    private var timelineWordsInOrder: Bool {
+        let words = words
+        if let memo = timelineWordsInOrderMemo, memo.revision == projectRevision, memo.count == words.count { return memo.inOrder }
+        let inOrder = zip(words, words.dropFirst()).allSatisfy { $0.start <= $1.start && $0.end <= $1.end }
+        timelineWordsInOrderMemo = (projectRevision, words.count, inOrder)
+        return inOrder
+    }
+
+    /// The first index in `range` where `isPast` holds, for a test that is false and then true along words in time order;
+    /// `range.upperBound` when it never holds.
+    private func firstTimelineWord(in range: Range<Int>, where isPast: (Int) -> Bool) -> Int {
+        var lower = range.lowerBound, upper = range.upperBound
+        while lower < upper {
+            #if DEBUG
+            selectionBoundaryProbesForAudit += 1
+            #endif
+            let middle = (lower + upper) / 2
+            if isPast(middle) { upper = middle } else { lower = middle + 1 }
+        }
+        return lower
     }
 
     /// Timeline navigation is confined to the active tab's scope. Edited skips folded

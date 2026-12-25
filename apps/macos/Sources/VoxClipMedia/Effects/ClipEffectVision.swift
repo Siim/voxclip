@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
 import Foundation
+import Synchronization
 import Vision
 import VoxClipCore
 
@@ -10,6 +11,20 @@ import VoxClipCore
 public enum ClipEffectVision {
     /// Frames sampled for detections over a selection.
     public static let detectionFrames = 4
+
+    #if DEBUG
+    /// Test seam: each sample's decode ("frame t") and Vision pass ("vision t"), in the order they ran.
+    final class Steps: Sendable {
+        let log = Mutex<[String]>([])
+        func record(_ step: String) { log.withLock { $0.append(step) } }
+    }
+    @TaskLocal static var steps: Steps?
+    #endif
+    @inline(__always) static func trace(_ name: String, _ time: Double) {
+        #if DEBUG
+        steps?.record("\(name) \(time)")
+        #endif
+    }
 
     /// Faces and text boxes seen in source seconds `start..<end`, labelled D1, D2… in the order they appear. A face seen
     /// in several frames is one detection over the frames it was seen in; text with the same words likewise.
@@ -21,8 +36,9 @@ public enum ClipEffectVision {
         var faces: [(rect: ClipEffect.Rect, first: Double, last: Double)] = []
         var texts: [String: (rect: ClipEffect.Rect, first: Double, last: Double)] = [:]
         var order: [String] = []
-        for (time, image) in try await images(source: source, times: times) {
+        try await forEachImage(source: source, times: times) { time, image in
             try Task.checkCancellation()
+            trace("vision", time)
             let found = try await VisionQueue.run(image) { try observe($0, text: true) }
             for face in found.faces {
                 if let index = faces.indices.max(by: { iou(faces[$0].rect, face) < iou(faces[$1].rect, face) }), iou(faces[index].rect, face) > 0.25 {
@@ -49,8 +65,9 @@ public enum ClipEffectVision {
         guard let mode = effect.tracking, mode != .none, var previous = effect.rect else { return [] }
         let times = ClipEffects.trackTimes(start: effect.start, end: effect.end)
         var raw: [ClipEffect.TrackSample] = []
-        for (time, image) in try await images(source: source, times: times) {
+        try await forEachImage(source: source, times: times) { time, image in
             try Task.checkCancellation()
+            trace("vision", time)
             let candidates: [ClipEffect.Rect]
             if mode == .face { candidates = try await VisionQueue.run(image) { try observe($0, text: false) }.faces.map { grown($0, by: 0.25) } }
             else { candidates = try await VisionQueue.run(image) { try salient($0) } }
@@ -62,7 +79,10 @@ public enum ClipEffectVision {
 
     // MARK: Frames and requests
 
-    static func images(source: URL, times: [Double], isolation: isolated (any Actor)? = #isolation) async throws -> [(Double, CGImage)] {
+    /// Decodes the frame at each of `times`, in order, and hands it to `body` before decoding the next: one decoded frame
+    /// (up to 1280 px, about 3.5 MB) is held at a time, not every sample of a selection (2,401 for ten minutes).
+    static func forEachImage(source: URL, times: [Double], isolation: isolated (any Actor)? = #isolation,
+                             _ body: (Double, CGImage) async throws -> Void) async throws {
         let asset = AVURLAsset(url: source)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -70,13 +90,12 @@ public enum ClipEffectVision {
         let tolerance = CMTime(value: 1, timescale: 60)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
-        var result: [(Double, CGImage)] = []
         for time in times {
             try Task.checkCancellation()
             let image = try await generator.image(at: CMTime(seconds: max(0, time), preferredTimescale: 600)).image
-            result.append((time, image))
+            trace("frame", time)
+            try await body(time, image)
         }
-        return result
     }
 
     /// Synchronous Vision: call it only through `VisionQueue.run`.
