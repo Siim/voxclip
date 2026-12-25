@@ -27,14 +27,15 @@
   "pointToMisplacedSeed": {"arguments": {"panel": "captions", "url": "https://example.com/chart"}},
   "readFramesFinished": {
     "arguments": {"times": [10.5], "picture": "finished", "clipId": "clip-2f1c"},
-    "description": "Decode one to four JPEG frames at project seconds: unedited source thumbnails, or with picture finished and a clipId, the clip as its export draws it (crop, look, captions, titles, stickers, B-roll).",
+    "description": "Decode one to four JPEG frames at project seconds: unedited source thumbnails, or with picture finished and a clipId, the clip as its export draws it (crop, look, captions, titles, stickers, B-roll), also with a proposal before anyone keeps it.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "times": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "number", "minimum": 0}},
         "picture": {"type": "string", "enum": ["source", "finished"], "description": "source (the default): the recording as filmed. finished: the clip's finished frames."},
-        "clipId": {"type": "string", "description": "The clip to draw; only and always with picture finished."}
+        "clipId": {"type": "string", "description": "With picture finished, the clip to draw; it may be left out for a proposal of one clip."},
+        "proposal": {"type": "string", "description": "With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id."}
       },
       "required": ["times"]
     },

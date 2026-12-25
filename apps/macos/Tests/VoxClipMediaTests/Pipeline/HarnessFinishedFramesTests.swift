@@ -104,6 +104,37 @@ extension HeavyMediaTests {
         #expect(!FileManager.default.fileExists(atPath: HarnessInbox.url(for: input).path))
     }
 
+    /// Through the MCP server: a proposal staged by one session is drawn by the next before anyone keeps it, and the look
+    /// writes nothing: the project and its sidecar stay byte for byte.
+    @Test(.timeLimit(.minutes(4)))
+    func aStagedProposalIsDrawnThroughTheMCPServerWithoutWritingAnything() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = try await Self.finishedProject(in: directory)
+        let look: JSONValue = .object(["times": .array([.number(1.45)]), "picture": .string("finished"), "clipId": .string("a")])
+        let before = try Self.mcpCall(input, arguments: look, directory: directory)
+        let timeline: JSONValue = .object(["clipId": .string("a"), "reason": .string("Name the speaker."), "effects": .array([
+            .object(["kind": .string("lowerThird"), "startWord": .number(4), "endWord": .number(6), "text": .string("Ada Example"),
+                     "reason": .string("Name the speaker.")])])])
+        let staged = try Self.mcpCall(input, tool: "propose_timeline", arguments: timeline, directory: directory)
+        try #require(staged.error == nil, "\(staged.error ?? "")")
+        let proposal = try JSONDecoder().decode(HarnessProposal.self, from: Data(contentsOf: HarnessInbox.url(for: input)))
+        let projectBytes = try Data(contentsOf: input), sidecarBytes = try Data(contentsOf: HarnessInbox.url(for: input))
+        guard case .object(var fields) = look else { return }
+        fields["proposal"] = .string(proposal.id.uuidString)
+        let after = try Self.mcpCall(input, arguments: .object(fields), directory: directory)
+        try #require(after.error == nil, "\(after.error ?? "")")
+        #expect(after.fields[ai: "proposal"] == .string(proposal.id.uuidString))
+        try #require(before.images.count == 1 && after.images.count == 1)
+        #expect(before.images[0] != after.images[0])
+        #expect(try Data(contentsOf: input) == projectBytes)
+        #expect(try Data(contentsOf: HarnessInbox.url(for: input)) == sidecarBytes)
+        // Another proposal id is refused with the reason.
+        fields["proposal"] = .string(UUID().uuidString)
+        let other = try Self.mcpCall(input, arguments: .object(fields), directory: directory)
+        #expect(other.error?.contains("isn't the one waiting for review") == true)
+    }
+
     // MARK: Helpers
 
     /// The finished-picture project: bars and tone, clip "a" over seven words in 9:16, vox-bold captions, a title over the

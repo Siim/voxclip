@@ -22,9 +22,12 @@ import Testing
         let contextDemo: Set<Int>
         let failure: (any Error & Sendable)?
         init(contextDemo: Set<Int> = [], failure: (any Error & Sendable)? = nil) { self.contextDemo = contextDemo; self.failure = failure }
+        /// The projects it was given to draw.
+        let projects = Mutex<[Project]>([])
         var draw: HarnessFinishedDraw {
-            { [self] _, clip, times in
+            { [self] project, clip, times in
                 calls.withLock { $0.append((clip, times)) }
+                projects.withLock { $0.append(project) }
                 if let failure { throw failure }
                 return times.enumerated().map { index, time in
                     .init(renderedSeconds: time, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsContextDemo: contextDemo.contains(index))
@@ -103,7 +106,7 @@ import Testing
         #expect(await Self.refusal(["times": times, "picture": .string("finished"), "clipId": .string("gone")], project: project, host: Host()) == "Choose a clip id from read_clips.")
         #expect(await Self.refusal(["times": times, "picture": .string("finished"), "clipId": .string(vector.clipId)], project: project, host: nil) == "The finished picture isn’t available in this host.")
         #expect(await Self.refusal(["times": times, "picture": .string("export"), "clipId": .string(vector.clipId)], project: project, host: Host()) == "Choose source or finished for picture.")
-        #expect(await Self.refusal(["times": times, "clipId": .string(vector.clipId)], project: project, host: Host()) == "Give clipId only with picture finished.")
+        #expect(await Self.refusal(["times": times, "clipId": .string(vector.clipId)], project: project, host: Host()) == "Give clipId and proposal only with picture finished.")
     }
 
     /// Everything that worked before answers the same: the source thumbnails, with and without an explicit `source`.
@@ -146,5 +149,81 @@ import Testing
         #expect(result.images.map(\.requested) == [9])
         #expect(result.fields["frames"]?.aiArray.map { $0[ai: "shown"] } == [.bool(false), .null])
         #expect(result.fields["notShown"] == .string("The creator's own Context demo picture or recording is on screen at 8, and the chat doesn't look at it, so that frame isn't shown."))
+    }
+
+    // MARK: The command line's staged proposal
+
+    /// The CLI host: a saved copy of the long-take project and its staged proposal adding a title to clip-2f1c.
+    private static func staged(_ directory: URL, generateMusic: Bool = false) async throws -> (project: Project, url: URL, proposal: HarnessProposal) {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let url = directory.appendingPathComponent("Talk.voxclip")
+        try await JSONProjectStore().save(project, to: url)
+        let saved = try JSONProjectStore.decode(Data(contentsOf: url))
+        var timeline: [String: JSONValue] = [
+            "clipId": .string("clip-2f1c"), "reason": .string("Name the point."),
+            "effects": .array([.object(["kind": .string("motionTitle"), "startWord": .number(9), "endWord": .number(12),
+                                        "text": .string("The main point"), "reason": .string("Name the point.")])])]
+        if generateMusic { timeline["generateMusic"] = .string("A restrained piano bed") }
+        let result = try await HarnessTools.call(.proposeTimeline, arguments: .object(timeline), project: saved, shared: SharedResources.locate(),
+                                                 projectURL: url, chat: false)
+        let proposal = try #require(result.proposal)
+        try HarnessInbox.stage(proposal, for: url)
+        return (saved, url, proposal)
+    }
+
+    private static func look(_ proposal: String, clip: String? = "clip-2f1c", project: Project, url: URL, host: Host) async throws -> HarnessResult {
+        var arguments: [String: JSONValue] = ["times": .array([.number(6.5)]), "picture": .string("finished"), "proposal": .string(proposal)]
+        if let clip { arguments["clipId"] = .string(clip) }
+        return try await HarnessTools.call(.readFrames, arguments: .object(arguments), project: project, shared: SharedResources.locate(),
+                                           projectURL: url, finishedFrames: host.draw, chat: false)
+    }
+
+    private static func lookRefusal(_ proposal: String, clip: String? = "clip-2f1c", project: Project, url: URL, host: Host) async -> String? {
+        do { _ = try await look(proposal, clip: clip, project: project, url: url, host: host); return nil }
+        catch let error as HarnessError { return error.localizedDescription }
+        catch { return "unexpected \(error)" }
+    }
+
+    /// The staged proposal is drawn as Keep would apply it, in memory: the project file and the sidecar stay byte for byte.
+    @Test func theStagedProposalIsDrawnWithoutWritingAnything() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-finished-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (project, url, proposal) = try await Self.staged(directory, generateMusic: true)
+        let projectBytes = try Data(contentsOf: url), sidecarBytes = try Data(contentsOf: HarnessInbox.url(for: url))
+        let recording = Host()
+        let host = Host()
+        let result = try await Self.look(proposal.id.uuidString, project: project, url: url, host: recording)
+        let drawn = try #require(recording.projects.withLock { $0.first })
+        #expect(drawn.clipEffects.contains { $0.clipId == "clip-2f1c" && $0.text == "The main point" })
+        #expect(!project.clipEffects.contains { $0.text == "The main point" })
+        #expect(result.fields["proposal"] == .string(proposal.id.uuidString))
+        #expect(result.fields["notInPicture"] == .string("Not in the picture: the generated music, which isn't bought yet."))
+        #expect(try Data(contentsOf: url) == projectBytes)
+        #expect(try Data(contentsOf: HarnessInbox.url(for: url)) == sidecarBytes)
+        // A proposal of one clip names its clip itself.
+        _ = try await Self.look(proposal.id.uuidString, clip: nil, project: project, url: url, host: host)
+        #expect(host.calls.withLock { $0.map(\.clip) } == ["clip-2f1c"])
+    }
+
+    @Test func aReplacedDismissedOrStaleProposalIsRefused() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-finished-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (project, url, proposal) = try await Self.staged(directory)
+        let host = Host()
+        let other = UUID().uuidString
+        #expect(await Self.lookRefusal(other, project: project, url: url, host: host)
+                == "Proposal \(other) isn't the one waiting for review: it was replaced, kept or undone in VoxClip.")
+        #expect(await Self.lookRefusal(proposal.id.uuidString, clip: "clip-9a0b", project: project, url: url, host: host)
+                == "Proposal \(proposal.id.uuidString) doesn't change clip clip-9a0b. Choose one of its clips: clip-2f1c.")
+        var edited = project
+        edited.edits.cutWordIds.append("w12")
+        #expect(await Self.lookRefusal(proposal.id.uuidString, project: edited, url: url, host: host)
+                == "The project changed. Ask for a new timeline proposal.")
+        try HarnessInbox.dismiss(proposal, for: url)
+        #expect(await Self.lookRefusal(proposal.id.uuidString, project: project, url: url, host: host)
+                == "No proposal is waiting for review, so there's none to show. Propose the timeline again.")
+        #expect(host.calls.withLock { $0.isEmpty })
     }
 }

@@ -95,8 +95,72 @@ public enum HarnessFinishedPicture {
         return text
     }
 
-    static func read(_ fields: [String: JSONValue], times: [Double], project: Project, draw: HarnessFinishedDraw?) async throws -> HarnessResult {
-        guard case .string(let clipID)? = fields["clipId"], project.edits.clips.contains(where: { $0.id == clipID }) else {
+    /// What `read` draws: the project, and the paid things a proposal asks for that aren't bought, which stay out of it.
+    struct Basis {
+        var project: Project
+        var clipID: String?
+        var unbought: [AgentTurn.Offer.Kind] = []
+    }
+
+    /// The staged proposal `id` applied for one look (the command line and its MCP server): the review Keep would make, in
+    /// memory only. A proposal that was replaced, kept or dismissed in VoxClip, or that the project moved past, is refused.
+    static func staged(_ id: String, clipID: String?, project: Project, projectURL: URL?, shared: SharedResources?, cache: URL?) throws -> Basis {
+        guard let projectURL, let proposal = try HarnessInbox.read(for: projectURL) else {
+            throw HarnessError.invalid("No proposal is waiting for review, so there's none to show. Propose the timeline again.")
+        }
+        guard proposal.id.uuidString.lowercased() == id.lowercased() else {
+            throw HarnessError.invalid("Proposal \(id) isn't the one waiting for review: it was replaced, kept or undone in VoxClip.")
+        }
+        try proposal.validateRevision(of: project)
+        let clips = try proposal.timelines.indices.map { try proposal.clipID(at: $0) }
+        let index: Int
+        if let clipID {
+            guard let found = clips.firstIndex(of: clipID) else {
+                throw HarnessError.invalid("Proposal \(id) doesn't change clip \(clipID). Choose one of its clips: \(clips.joined(separator: ", ")).")
+            }
+            index = found
+        } else {
+            guard clips.count == 1 else { throw HarnessError.invalid("Choose one of the proposal's clips: \(clips.joined(separator: ", ")).") }
+            index = 0
+        }
+        let transcript = proposal.timelines[index].recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: cache ?? DataLocations().cache) }
+        let review = try proposal.review(project, shared: shared ?? SharedResources.locate(), at: index, recordingTranscript: transcript, preview: true)
+        let unbought: [AgentTurn.Offer.Kind] = review.pending.compactMap { operation in
+            switch operation.action {
+            case .music: .generateMusic
+            case .rewrite: .revoice
+            case .asset(let asset) where asset.kind == .illustration: .illustration
+            default: nil
+            }
+        }
+        return Basis(project: review.project, clipID: clips[index], unbought: unbought)
+    }
+
+    /// The sentence that says which paid things the picture leaves out because nobody bought them yet; nil when none.
+    public static func notInPicture(_ kinds: [AgentTurn.Offer.Kind]) -> String? {
+        let order: [(AgentTurn.Offer.Kind, String)] = [(.revoice, "the voice rewrite"), (.lipSync, "the lip sync"),
+                                                       (.illustration, "the illustration"), (.generateMusic, "the generated music")]
+        let names = order.filter { kinds.contains($0.0) }.map(\.1)
+        guard let last = names.last else { return nil }
+        let list = names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
+        return "Not in the picture: \(list), which \(names.count == 1 ? "isn't" : "aren't") bought yet."
+    }
+
+    static func read(_ fields: [String: JSONValue], times: [Double], project: Project, chat: Bool, projectURL: URL?,
+                     shared: SharedResources?, cache: URL?, draw: HarnessFinishedDraw?) async throws -> HarnessResult {
+        var basis = Basis(project: project, clipID: fields["clipId"]?.aiString)
+        if let named = fields["clipId"], named.aiString == nil { throw HarnessError.invalid("Choose a clip id from read_clips.") }
+        var proposalID: String?
+        if let value = fields["proposal"] {
+            guard case .string(let id) = value, !id.isEmpty, id.count <= 200 else {
+                throw HarnessError.invalid("Name a proposal that propose_timeline returned.")
+            }
+            proposalID = id
+            // The in-app chat's project already holds its proposals; its dispatch checked this one belongs to the turn.
+            if !chat { basis = try staged(id, clipID: basis.clipID, project: project, projectURL: projectURL, shared: shared, cache: cache) }
+        }
+        let project = basis.project
+        guard let clipID = basis.clipID, project.edits.clips.contains(where: { $0.id == clipID }) else {
             throw HarnessError.invalid("Choose a clip id from read_clips.")
         }
         let (targets, timeline, timing) = try targets(times, clipID: clipID, project: project)
@@ -122,6 +186,8 @@ public enum HarnessFinishedPicture {
             entries.append(.object(entry))
         }
         var result: [String: JSONValue] = ["picture": .string("finished"), "clipId": .string(clipID), "frames": .array(entries)]
+        if let proposalID { result["proposal"] = .string(proposalID) }
+        if let unbought = notInPicture(basis.unbought) { result["notInPicture"] = .string(unbought) }
         if !withheld.isEmpty {
             let list = withheld.joined(separator: ", ")
             result["notShown"] = .string("The creator's own Context demo picture or recording is on screen at \(list), and the chat doesn't look at it, so \(withheld.count == 1 ? "that frame isn't" : "those frames aren't") shown.")

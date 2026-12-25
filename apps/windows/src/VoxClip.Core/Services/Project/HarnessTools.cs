@@ -117,9 +117,10 @@ public static class HarnessTools
                 HarnessTimeline.RequireObject(arguments, ["clipId"]);
                 return Decisions(project, arguments.TryGetProperty("clipId", out var clip) && clip.ValueKind == JsonValueKind.String ? clip.GetString() : null);
             case HarnessTool.ReadFrames:
-                HarnessTimeline.RequireObject(arguments, ["times", "picture", "clipId"]);
+                HarnessTimeline.RequireObject(arguments, ["times", "picture", "clipId", "proposal"]);
                 if (FinishedPicture(arguments)) return FinishedNeedsMac(project, arguments);
-                if (arguments.TryGetProperty("clipId", out _)) throw new HarnessException("Give clipId only with picture finished.");
+                if (arguments.TryGetProperty("clipId", out _) || arguments.TryGetProperty("proposal", out _))
+                    throw new HarnessException("Give clipId and proposal only with picture finished.");
                 return await FramesAsync(project, arguments, projectPath, decodeFrames, ct).ConfigureAwait(false);
             case HarnessTool.ProposeTimeline:
                 string? revises = null;
@@ -398,11 +399,13 @@ public static class HarnessTools
             requested.GetArrayLength() is < 1 or > 4 ||
             requested.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Number || !double.IsFinite(item.GetDouble()) || item.GetDouble() < 0))
             throw new HarnessException("Give one to four project times inside a recording.");
-        if (!arguments.TryGetProperty("clipId", out var clip) || clip.ValueKind != JsonValueKind.String ||
-            project.Edits.Clips.All(item => item.Id != clip.GetString()))
+        var named = arguments.TryGetProperty("clipId", out var clip);
+        if (named ? clip.ValueKind != JsonValueKind.String || project.Edits.Clips.All(item => item.Id != clip.GetString())
+                  : !arguments.TryGetProperty("proposal", out _))
             throw new HarnessException("Choose a clip id from read_clips.");
-        return new(new() { ["picture"] = "finished", ["clipId"] = clip.GetString(), ["frames"] = new JsonArray(),
-            ["needsMac"] = FinishedNeedsMacText });
+        var result = new JsonObject { ["picture"] = "finished", ["frames"] = new JsonArray(), ["needsMac"] = FinishedNeedsMacText };
+        if (named) result["clipId"] = clip.GetString();
+        return new(result);
     }
 
     private static async Task<HarnessResult> FramesAsync(ClipProject project, JsonElement arguments, string? projectPath,

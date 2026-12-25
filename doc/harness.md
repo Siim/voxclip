@@ -98,6 +98,8 @@ Timeline fields mirror the [shared clip proposal vocabulary](../shared/schemas/c
  "frames": [{"requested": 12.4, "actual": 12.4, "clipSeconds": 3.2}, {"requested": 14.0, "actual": 14.0, "clipSeconds": 4.8}]}
 ```
 
+With `proposal` it draws a proposal nobody has kept yet, so the agent can propose, look, correct and only then answer. In the app's chat, name a change id from this turn's `propose_timeline` reply (`changes`); its clip is the default `clipId`. On the command line and MCP server, name the staged proposal's `id`; a proposal of one clip needs no `clipId`. The proposal is applied in memory as **Keep** would apply it, and nothing is written to the project or its sidecar, no undo step appears and nothing is bought. A change that was undone, replaced by a later change of the turn or made by another turn, and a staged proposal that was replaced, kept, dismissed or left behind by a project change, is refused with the reason, never drawn as the present state. Paid steps that aren't bought (a voice rewrite, lip sync, an illustration, generated music) aren't in the picture, and `notInPicture` says which.
+
 The agent never sees the creator's own Context demo picture or recording in a finished frame: the chat doesn't read the creator's files, and only the creator's own Send shares an edited frame with a mark. A frame where one is on screen is listed with `"shown": false`, without its picture, and `notShown` says so. A missing recording, a caption style that can't load or a frame that can't be drawn is refused in the app's words. Windows has no route to draw a finished frame yet: there the call answers `needsMac`, “This step needs VoxClip for Mac: the finished picture of a clip isn't available on Windows.”
 
 ### Make a story from two recordings

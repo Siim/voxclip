@@ -17,7 +17,7 @@ public enum HarnessTool: String, CaseIterable, Sendable {
         case .readTranscript: ["offset", "limit", "recordingKey"]
         case .readClips, .readTakes: []
         case .readDecisions: ["clipId"]
-        case .readFrames: ["times", "picture", "clipId"]
+        case .readFrames: ["times", "picture", "clipId", "proposal"]
         case .proposeTimeline: HarnessTimeline.keys.union(["timelines"])
         case .check: ["clipId", "targets"]
         case .findMusic: ["mood", "lengthSeconds"]
@@ -116,11 +116,13 @@ public enum HarnessTools {
         case .readFrames:
             switch fields["picture"] {
             case nil, .string("source")?:
-                guard fields["clipId"] == nil else { throw HarnessError.invalid("Give clipId only with picture finished.") }
+                guard fields["clipId"] == nil, fields["proposal"] == nil else {
+                    throw HarnessError.invalid("Give clipId and proposal only with picture finished.")
+                }
                 return try await readFrames(fields["times"], project: project, projectURL: projectURL, decodeFrames: decodeFrames)
             case .string("finished")?:
-                return try await HarnessFinishedPicture.read(fields, times: try frameTimes(fields["times"]), project: project,
-                                                             draw: finishedFrames)
+                return try await HarnessFinishedPicture.read(fields, times: try frameTimes(fields["times"]), project: project, chat: chat,
+                                                             projectURL: projectURL, shared: shared, cache: cache, draw: finishedFrames)
             default: throw HarnessError.invalid("Choose source or finished for picture.")
             }
         case .proposeTimeline:

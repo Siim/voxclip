@@ -46,8 +46,14 @@ public sealed class HarnessChatToolsTests
         var withoutClip = JsonElement.Parse("""{"times":[10.5],"picture":"finished"}""");
         Assert.Equal("Choose a clip id from read_clips.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
             HarnessTool.ReadFrames, withoutClip, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken))).Message);
+        var proposal = JsonElement.Parse("""{"times":[10.5],"picture":"finished","proposal":"t1-c1"}""");
+        Assert.Equal(vector.GetProperty("windows").GetString(), (await HarnessTools.Call(HarnessTool.ReadFrames, proposal, project,
+            FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken)).Fields["needsMac"]!.GetValue<string>());
+        var sourceWithProposal = JsonElement.Parse("""{"times":[10.5],"proposal":"t1-c1"}""");
+        Assert.Equal("Give clipId and proposal only with picture finished.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
+            HarnessTool.ReadFrames, sourceWithProposal, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken))).Message);
         var sourceWithClip = JsonElement.Parse("""{"times":[10.5],"clipId":"clip-2f1c"}""");
-        Assert.Equal("Give clipId only with picture finished.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
+        Assert.Equal("Give clipId and proposal only with picture finished.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
             HarnessTool.ReadFrames, sourceWithClip, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken))).Message);
     }
 

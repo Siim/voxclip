@@ -234,6 +234,26 @@ extension AgentChatSession {
 
     static let proposalNotSaved = "This change couldn't be saved, so it wasn't made."
 
+    /// The change `id` that read_frames may show as applied: one this turn proposed, not undone and not replaced by a later
+    /// change of the turn on the same items. Anything else is refused with the reason, never drawn as the present state.
+    static func lookableChange(_ id: String, turn: AgentTurn, thread: AgentThread?) throws -> AgentChange {
+        guard let index = turn.changes.firstIndex(where: { $0.id == id }) else {
+            if thread?.turns.contains(where: { $0.id != turn.id && $0.changes.contains { $0.id == id } }) == true {
+                throw HarnessError.invalid("Change \(id) belongs to another turn. Look at a change from this turn, or without proposal at the clip as it is now.")
+            }
+            throw HarnessError.invalid("There is no change \(id) in this turn. Use an id from propose_timeline's changes.")
+        }
+        let change = turn.changes[index]
+        guard change.state != .undone, change.review != .undone else {
+            throw HarnessError.invalid("Change \(id) was undone, so the picture can't show it.")
+        }
+        let paths = Set(change.patch.map(\.path))
+        if let later = turn.changes[(index + 1)...].first(where: { $0.state != .undone && !paths.isDisjoint(with: $0.patch.map(\.path)) }) {
+            throw HarnessError.invalid("Change \(id) was replaced by \(later.id) in this turn. Look at \(later.id) instead.")
+        }
+        return change
+    }
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
         var bounded = toolBounds(run)
@@ -313,7 +333,24 @@ extension AgentChatSession {
                 return AgentChangeContext.revisionIDs(original, basis: basis, applied: applied)
             }
             let toolBasis = try revisionBasis(snapshot)
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: toolBasis, shared: shared,
+            var arguments = call.args
+            var unbought: [AgentTurn.Offer.Kind] = []
+            if tool == .readFrames, call.args[ai: "picture"] == .string("finished") {
+                // The live project already holds this turn's proposals; a named one must be this turn's, and still in it.
+                if case .string(let id)? = call.args.aiObject?["proposal"] {
+                    let change = try Self.lookableChange(id, turn: turn, thread: snapshot.agentThread)
+                    if call.args.aiObject?["clipId"] == nil, let clipID = change.clipId, case .object(var fields) = arguments {
+                        fields["clipId"] = .string(clipID)
+                        arguments = .object(fields)
+                    }
+                }
+                let clipID = arguments[ai: "clipId"].aiString
+                unbought = turn.offers.filter { offer in
+                    offer.state != .bought && (offer.target == nil || offer.target == clipID)
+                        && [.generateMusic, .revoice, .illustration, .lipSync].contains(offer.kind)
+                }.map(\.kind)
+            }
+            let result = try await HarnessTools.call(tool, arguments: arguments, project: toolBasis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      finishedFrames: finishedFrames, music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
@@ -415,6 +452,7 @@ extension AgentChatSession {
                         targets: call.args[ai: "targets"].aiArray.compactMap(\.aiString), turnID: turn.id)
                 }
             }
+            if tool == .readFrames, let text = HarnessFinishedPicture.notInPicture(unbought) { fields["notInPicture"] = .string(text) }
             if tool == .readFrames {
                 let finished = result.fields["picture"] == .string("finished")
                 let clipTimes = result.fields["frames"]?.aiArray.filter { $0[ai: "shown"] != .bool(false) }.map { $0[ai: "clipSeconds"] } ?? []
