@@ -580,6 +580,8 @@ public enum BillingRecency {
         /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
         /// undone since then is stale (#114 T4).
         var aimedChange: AgentChange?
+        /// The proposals this run may look at, by the id it was given (`LookHandle`).
+        var looks: [String: LookHandle] = [:]
     }
 
     nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
@@ -495,5 +496,55 @@ import VoxClipTestSupport
         #expect(await refused(base.merging(["source": .string("picture"), "url": .string("https://example.com/chart")]) { $1 }))
         #expect(await refused(base.merging(["target": .string("clip-missing")]) { $1 }))
         #expect(!(await refused(base.merging(["source": .string("picture"), "start": .number(8), "end": .number(13)]) { $1 })))
+    }
+
+    /// Review cause 2: a still on an existing clip changes only its footage, which no change row records. The result still
+    /// hands out a handle in `changes`, a look with it is accepted while the still is as proposed, and refused once it moved.
+    @Test func aStillWithoutAChangeRowHandsOutALookHandle() async throws {
+        struct Placed: Decodable { let recordingHash: String; let companion: MediaReference }
+        struct Mark: Decodable { let placed: Placed }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/context-demo.json")
+        let mark = try FixtureLoader.decode(Mark.self, at: "fixtures/\(replay.still.companionFrom)")
+        var project = try ContextDemoProject.upgradeToV4(project(selecting: replay.shortClipId, from: replay.shortProject))
+        project.media.source.recordingHash = mark.placed.recordingHash
+        project.media.additionalSources = [mark.placed.companion]
+        let drawn = Mutex<[String]>([])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
+                                           model: "fixture", finishedFrames: { _, clip, times in
+            drawn.withLock { $0.append(clip) }
+            return times.map { .init(renderedSeconds: $0, jpeg: "AA==") }
+        })
+        var run = AgentChatSession.Run(turn: AgentTurn(id: "t1", createdAt: Date(), request: .init(text: replay.still.message, writtenByCreator: true),
+                                                       connector: "fixture", model: "fixture"))
+        let call = AgentChatReply.Call(tool: try #require(replay.still.call[ai: "tool"].aiString), args: replay.still.call[ai: "args"])
+        _ = try await session.perform(call, run: &run, expectedProposalInputs: session.project)
+        let proposed = try #require(run.results.last)
+        try #require(proposed[ai: "ok"].aiBool == true, "\(proposed)")
+        try #require(session.project.media.footage.contains { $0.kind == .screenshot }, "\(proposed)")
+        #expect(run.turn.changes.isEmpty, "\(run.turn.changes.map { $0.patch.map(\.path) })")
+        let handle = try #require(proposed[ai: "result"][ai: "changes"].aiArray.first?[ai: "id"].aiString, "\(proposed)")
+        let time = try RenderCallerInputs.timeline(project: session.project, clipID: replay.shortClipId).sourceTime(0.5)
+        func look() async throws -> JSONValue {
+            _ = try await session.perform(.init(tool: "read_frames", args: .object([
+                "times": .array([.number(time)]), "picture": .string("finished"), "proposal": .string(handle)])),
+                run: &run, expectedProposalInputs: session.project)
+            return try #require(run.results.last)
+        }
+        let looked = try await look()
+        #expect(looked[ai: "ok"].aiBool == true, "\(looked)")
+        #expect(looked[ai: "result"][ai: "clipId"] == .string(replay.shortClipId))
+        #expect(drawn.withLock { $0 } == [replay.shortClipId])
+        var moved = session.project
+        moved.media.footage = moved.media.footage.map { entry in
+            var copy = entry
+            copy.end = entry.start + (entry.end - entry.start) / 2
+            return copy
+        }
+        session.updateProject(moved)
+        let refused = try await look()
+        #expect(refused[ai: "ok"].aiBool == false)
+        #expect(refused[ai: "result"][ai: "refusal"]
+                == .string("Change \(handle) changed after propose_timeline returned it. Look without proposal at the clip as it is now."))
+        #expect(drawn.withLock { $0.count } == 1)
     }
 }

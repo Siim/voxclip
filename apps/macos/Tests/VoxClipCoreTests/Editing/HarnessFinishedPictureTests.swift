@@ -227,4 +227,45 @@ import Testing
                 == "No proposal is waiting for review, so there's none to show. Propose the timeline again.")
         #expect(host.calls.withLock { $0.isEmpty })
     }
+
+    /// Review cause 2: two timelines of one staged proposal can change the same clip, each its own Keep row. Each is its own
+    /// look, named by its timeline index; the proposal's id alone is refused with both names, never one picked silently.
+    @Test func twoTimelinesForOneClipAreLookedAtOneByOne() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-finished-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let url = directory.appendingPathComponent("Talk.voxclip")
+        try await JSONProjectStore().save(project, to: url)
+        let saved = try JSONProjectStore.decode(Data(contentsOf: url))
+        func timeline(_ text: String, _ start: Int, _ end: Int) -> JSONValue {
+            .object(["clipId": .string("clip-2f1c"), "reason": .string("Name it."), "effects": .array([.object([
+                "kind": .string("motionTitle"), "startWord": .number(Double(start)), "endWord": .number(Double(end)),
+                "text": .string(text), "reason": .string("Name it.")])])])
+        }
+        let result = try await HarnessTools.call(.proposeTimeline, arguments: .object(["timelines": .array([
+            timeline("The main point", 9, 11), timeline("What comes next", 13, 16)])]), project: saved, shared: SharedResources.locate(),
+            projectURL: url, chat: false)
+        let proposal = try #require(result.proposal)
+        try HarnessInbox.stage(proposal, for: url)
+        let id = proposal.id.uuidString
+        let host = Host()
+        #expect(await Self.lookRefusal(id, project: saved, url: url, host: host)
+                == "Proposal \(id) changes clip clip-2f1c in more than one timeline. Name one: \(id)#0, \(id)#1.")
+        #expect(await Self.lookRefusal(id, clip: nil, project: saved, url: url, host: host)
+                == "Name one of the proposal's timelines: \(id)#0, \(id)#1.")
+        #expect(await Self.lookRefusal("\(id)#2", project: saved, url: url, host: host)
+                == "Proposal \(id) has no timeline 2. Name one: \(id)#0, \(id)#1.")
+        #expect(await Self.lookRefusal("\(id)#1", clip: "clip-9a0b", project: saved, url: url, host: host)
+                == "Timeline 1 of proposal \(id) changes clip clip-2f1c, not clip-9a0b.")
+        #expect(host.calls.withLock { $0.isEmpty })
+        for (index, text, other) in [(0, "The main point", "What comes next"), (1, "What comes next", "The main point")] {
+            let looked = try await Self.look("\(id)#\(index)", clip: nil, project: saved, url: url, host: host)
+            #expect(looked.fields["proposal"] == .string("\(id)#\(index)"))
+            #expect(looked.fields["clipId"] == .string("clip-2f1c"))
+            let drawn = try #require(host.projects.withLock { $0.last })
+            #expect(drawn.clipEffects.contains { $0.text == text }, "\(index)")
+            #expect(!drawn.clipEffects.contains { $0.text == other }, "\(index)")
+        }
+    }
 }

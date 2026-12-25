@@ -104,7 +104,7 @@ extension HarnessTool {
                              "picture": .object(["type": .string("string"), "enum": .array([.string("source"), .string("finished")]),
                                                  "description": .string("source (the default): the recording as filmed. finished: the clip's finished frames.")]),
                              "clipId": .object(["type": .string("string"), "description": .string("With picture finished, the clip to draw; it may be left out for a proposal of one clip.")]),
-                             "proposal": .object(["type": .string("string"), "description": .string("With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id.")])],
+                             "proposal": .object(["type": .string("string"), "description": .string("With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id (id#index for one of several timelines on one clip).")])],
                             required: ["times"])
         case .proposeTimeline:
             description = "Stage one timeline, or up to six in timelines, for individual Keep or Undo. Use newClip and ordered parts to make a story. A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Never sends, spends or captures consent."

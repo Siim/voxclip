@@ -35,7 +35,7 @@
         "times": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "number", "minimum": 0}},
         "picture": {"type": "string", "enum": ["source", "finished"], "description": "source (the default): the recording as filmed. finished: the clip's finished frames."},
         "clipId": {"type": "string", "description": "With picture finished, the clip to draw; it may be left out for a proposal of one clip."},
-        "proposal": {"type": "string", "description": "With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id."}
+        "proposal": {"type": "string", "description": "With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id (id#index for one of several timelines on one clip)."}
       },
       "required": ["times"]
     },

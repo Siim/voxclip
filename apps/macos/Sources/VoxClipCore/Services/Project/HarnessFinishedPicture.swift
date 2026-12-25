@@ -108,23 +108,45 @@ public enum HarnessFinishedPicture {
 
     /// The staged proposal `id` applied for one look (the command line and its MCP server): the review Keep would make, in
     /// memory only. A proposal that was replaced, kept or dismissed in VoxClip, or that the project moved past, is refused.
+    /// Each timeline is its own Keep row and its own look: the proposal's id names a clip's only timeline, and `id#index`
+    /// one of several timelines on one clip. One of several is never picked silently.
     static func staged(_ id: String, clipID: String?, project: Project, projectURL: URL?, shared: SharedResources?, cache: URL?) throws -> Basis {
         guard let projectURL, let proposal = try HarnessInbox.read(for: projectURL) else {
             throw HarnessError.invalid("No proposal is waiting for review, so there's none to show. Propose the timeline again.")
         }
-        guard proposal.id.uuidString.lowercased() == id.lowercased() else {
-            throw HarnessError.invalid("Proposal \(id) isn't the one waiting for review: it was replaced, kept or undone in VoxClip.")
+        let parts = id.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let base = parts[0]
+        guard proposal.id.uuidString.lowercased() == base.lowercased() else {
+            throw HarnessError.invalid("Proposal \(base) isn't the one waiting for review: it was replaced, kept or undone in VoxClip.")
         }
         try proposal.validateRevision(of: project)
         let clips = try proposal.timelines.indices.map { try proposal.clipID(at: $0) }
+        func names(_ indices: [Int]) -> String { indices.map { "\(base)#\($0)" }.joined(separator: ", ") }
         let index: Int
-        if let clipID {
-            guard let found = clips.firstIndex(of: clipID) else {
-                throw HarnessError.invalid("Proposal \(id) doesn't change clip \(clipID). Choose one of its clips: \(clips.joined(separator: ", ")).")
+        if parts.count == 2 {
+            guard let number = Int(parts[1]), String(number) == parts[1], clips.indices.contains(number) else {
+                throw HarnessError.invalid("Proposal \(base) has no timeline \(parts[1]). Name one: \(names(Array(clips.indices))).")
+            }
+            if let clipID, clips[number] != clipID {
+                throw HarnessError.invalid("Timeline \(number) of proposal \(base) changes clip \(clips[number]), not \(clipID).")
+            }
+            index = number
+        } else if let clipID {
+            let matching = clips.indices.filter { clips[$0] == clipID }
+            guard let found = matching.first else {
+                let unique = clips.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                throw HarnessError.invalid("Proposal \(id) doesn't change clip \(clipID). Choose one of its clips: \(unique.joined(separator: ", ")).")
+            }
+            guard matching.count == 1 else {
+                throw HarnessError.invalid("Proposal \(id) changes clip \(clipID) in more than one timeline. Name one: \(names(matching)).")
             }
             index = found
         } else {
-            guard clips.count == 1 else { throw HarnessError.invalid("Choose one of the proposal's clips: \(clips.joined(separator: ", ")).") }
+            guard clips.count == 1 else {
+                throw HarnessError.invalid(Set(clips).count == clips.count
+                    ? "Choose one of the proposal's clips: \(clips.joined(separator: ", "))."
+                    : "Name one of the proposal's timelines: \(names(Array(clips.indices))).")
+            }
             index = 0
         }
         let transcript = proposal.timelines[index].recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: cache ?? DataLocations().cache) }

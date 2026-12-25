@@ -183,7 +183,8 @@ struct HarnessFrames: AsyncParsableCommand {
     @Option(help: "source (the default): the recording as filmed. finished: the clip's finished frames.") var picture: String?
     @Option(name: .customLong("clip"), help: "With --picture finished, the clip to draw; it may be left out for a proposal of one clip.")
     var clipID: String?
-    @Option(help: "With --picture finished, the staged proposal's id, drawn before anyone keeps it.") var proposal: String?
+    @Option(help: "With --picture finished, the staged proposal's id, drawn before anyone keeps it; id#index for one of several timelines on one clip.")
+    var proposal: String?
     func run() async throws {
         var fields: [String: JSONValue] = ["times": .array(times.map(JSONValue.number))]
         fields["picture"] = picture.map(JSONValue.string)
