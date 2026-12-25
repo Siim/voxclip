@@ -1864,8 +1864,12 @@ import VoxClipMedia
                     let request = try await editor.finishedRenderRequest(project: project, clipID: clipID)
                     return try await HarnessFinishedFrames.draw(request, renderedSeconds: times)
                 },
-                check: { project, clipID, names in
-                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
+                check: { [weak editor] project, clipID, names in
+                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL,
+                                                 render: { [weak editor] project, clipID in
+                                                     guard let editor else { throw CancellationError() }
+                                                     return try await editor.finishedRenderRequest(project: project, clipID: clipID)
+                                                 })
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.readReviewLevel = { [weak self] in self?.editor.app.agentReviewLevel ?? .balanced }
             session.beginStatusProbe = { [weak self] in self?.editor.app.beginChatProbe($0) }

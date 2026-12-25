@@ -1,0 +1,1644 @@
+{
+ "version": "voxclip-text-over-face-cases/1",
+ "note": "Made-up geometry for TextOverFace (scene plan package 2, item 3). Rects are normalized to the output frame, top-left origin; times are seconds into the finished clip.",
+ "coverLimit": 0.15,
+ "timeLimit": 0.4,
+ "featureBand": {
+  "left": 0.25,
+  "right": 0.77,
+  "top": 0.24,
+  "bottom": 0.79
+ },
+ "featureCases": [
+  {
+   "face": {
+    "x": 0.4,
+    "y": 0.2,
+    "width": 0.2,
+    "height": 0.4
+   },
+   "features": {
+    "x": 0.45,
+    "y": 0.296,
+    "width": 0.104,
+    "height": 0.22
+   }
+  }
+ ],
+ "covers": [
+  {
+   "box": {
+    "x": 0.2,
+    "y": 0.25,
+    "width": 0.6,
+    "height": 0.136
+   },
+   "face": {
+    "x": 0.42,
+    "y": 0.3,
+    "width": 0.16,
+    "height": 0.22
+   },
+   "cover": 0.3909090909090909
+  },
+  {
+   "box": {
+    "x": 0.2,
+    "y": 0.5,
+    "width": 0.6,
+    "height": 0.136
+   },
+   "face": {
+    "x": 0.42,
+    "y": 0.3,
+    "width": 0.16,
+    "height": 0.22
+   },
+   "cover": 0.09090909090909091
+  },
+  {
+   "box": {
+    "x": 0.2,
+    "y": 0.69,
+    "width": 0.6,
+    "height": 0.136
+   },
+   "face": {
+    "x": 0.42,
+    "y": 0.3,
+    "width": 0.16,
+    "height": 0.22
+   },
+   "cover": 0
+  },
+  {
+   "box": {
+    "x": 0.5,
+    "y": 0.35,
+    "width": 0.2,
+    "height": 0.05
+   },
+   "face": {
+    "x": 0.42,
+    "y": 0.3,
+    "width": 0.16,
+    "height": 0.22
+   },
+   "cover": 0.11363636363636363
+  }
+ ],
+ "cases": [
+  {
+   "name": "titleOverTheEyesMovesDown",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The title “A faster edit” covers the face at 0:01.",
+     "fix": "Move the title down"
+    }
+   ]
+  },
+  {
+   "name": "titleAtTheChinIsFine",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": []
+  },
+  {
+   "name": "oneFrameInFiveIsNotNoticeable",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    }
+   ],
+   "lines": []
+  },
+  {
+   "name": "twoFramesInFiveAre",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.82,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The title “A faster edit” covers the face at 0:01.",
+     "fix": null
+    }
+   ]
+  },
+  {
+   "name": "aMoveThatStillCoversIsSkipped",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.42,
+      "y": 0.4,
+      "width": 0.16,
+      "height": 0.3
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.45,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.62,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.05,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.42,
+      "y": 0.4,
+      "width": 0.16,
+      "height": 0.3
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.45,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.62,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.05,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.42,
+      "y": 0.4,
+      "width": 0.16,
+      "height": 0.3
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.45,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.62,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.05,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.42,
+      "y": 0.4,
+      "width": 0.16,
+      "height": 0.3
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.45,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.62,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.05,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.42,
+      "y": 0.4,
+      "width": 0.16,
+      "height": 0.3
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.45,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.62,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.05,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The title “A faster edit” covers the face at 0:01.",
+     "fix": "Move the title up"
+    }
+   ]
+  },
+  {
+   "name": "captionsOverTheMouthHaveNoMove",
+   "items": [
+    {
+     "id": "captions",
+     "kind": "captions"
+    }
+   ],
+   "samples": [
+    {
+     "time": 0.5,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.5,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 4.5,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 6.5,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The captions cover the face at 0:00.",
+     "fix": null
+    }
+   ]
+  },
+  {
+   "name": "noFaceNoLine",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    },
+    {
+     "id": "captions",
+     "kind": "captions"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": null,
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      },
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": null,
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      },
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": null,
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      },
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": null,
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      },
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": null,
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       }
+      },
+      {
+       "item": "captions",
+       "rect": {
+        "x": 0.1,
+        "y": 0.45,
+        "width": 0.8,
+        "height": 0.1
+       }
+      }
+     ]
+    }
+   ],
+   "lines": []
+  },
+  {
+   "name": "lowerThirdToTheOtherSide",
+   "items": [
+    {
+     "id": "name",
+     "kind": "lowerThird",
+     "text": "Ada Example"
+    }
+   ],
+   "samples": [
+    {
+     "time": 62.0,
+     "face": {
+      "x": 0.1,
+      "y": 0.6,
+      "width": 0.16,
+      "height": 0.2
+     },
+     "boxes": [
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.66,
+        "width": 0.4,
+        "height": 0.1
+       },
+       "moves": {
+        "otherSide": {
+         "x": 0.55,
+         "y": 0.66,
+         "width": 0.4,
+         "height": 0.1
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 63.0,
+     "face": {
+      "x": 0.1,
+      "y": 0.6,
+      "width": 0.16,
+      "height": 0.2
+     },
+     "boxes": [
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.66,
+        "width": 0.4,
+        "height": 0.1
+       },
+       "moves": {
+        "otherSide": {
+         "x": 0.55,
+         "y": 0.66,
+         "width": 0.4,
+         "height": 0.1
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 64.0,
+     "face": {
+      "x": 0.1,
+      "y": 0.6,
+      "width": 0.16,
+      "height": 0.2
+     },
+     "boxes": [
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.66,
+        "width": 0.4,
+        "height": 0.1
+       },
+       "moves": {
+        "otherSide": {
+         "x": 0.55,
+         "y": 0.66,
+         "width": 0.4,
+         "height": 0.1
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The lower third “Ada Example” covers the face at 1:02.",
+     "fix": "Move the lower third to the other side"
+    }
+   ]
+  },
+  {
+   "name": "stickerToAnotherCorner",
+   "items": [
+    {
+     "id": "pop",
+     "kind": "sticker",
+     "text": "🙂"
+    }
+   ],
+   "samples": [
+    {
+     "time": 3.0,
+     "face": {
+      "x": 0.75,
+      "y": 0.1,
+      "width": 0.12,
+      "height": 0.18
+     },
+     "boxes": [
+      {
+       "item": "pop",
+       "rect": {
+        "x": 0.74,
+        "y": 0.08,
+        "width": 0.16,
+        "height": 0.2
+       },
+       "moves": {
+        "otherCorner": {
+         "x": 0.06,
+         "y": 0.08,
+         "width": 0.16,
+         "height": 0.2
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 3.5,
+     "face": {
+      "x": 0.75,
+      "y": 0.1,
+      "width": 0.12,
+      "height": 0.18
+     },
+     "boxes": [
+      {
+       "item": "pop",
+       "rect": {
+        "x": 0.74,
+        "y": 0.08,
+        "width": 0.16,
+        "height": 0.2
+       },
+       "moves": {
+        "otherCorner": {
+         "x": 0.06,
+         "y": 0.08,
+         "width": 0.16,
+         "height": 0.2
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The sticker “🙂” covers the face at 0:03.",
+     "fix": "Move the sticker to another corner"
+    }
+   ]
+  },
+  {
+   "name": "graphicWithNoClearMove",
+   "items": [
+    {
+     "id": "count",
+     "kind": "graphic",
+     "text": "+40%"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.3,
+      "y": 0.2,
+      "width": 0.4,
+      "height": 0.6
+     },
+     "boxes": [
+      {
+       "item": "count",
+       "rect": {
+        "x": 0.2,
+        "y": 0.4,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.7,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.18,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.3,
+      "y": 0.2,
+      "width": 0.4,
+      "height": 0.6
+     },
+     "boxes": [
+      {
+       "item": "count",
+       "rect": {
+        "x": 0.2,
+        "y": 0.4,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.7,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.18,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.3,
+      "y": 0.2,
+      "width": 0.4,
+      "height": 0.6
+     },
+     "boxes": [
+      {
+       "item": "count",
+       "rect": {
+        "x": 0.2,
+        "y": 0.4,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.7,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.18,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.3,
+      "y": 0.2,
+      "width": 0.4,
+      "height": 0.6
+     },
+     "boxes": [
+      {
+       "item": "count",
+       "rect": {
+        "x": 0.2,
+        "y": 0.4,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.7,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.18,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.3,
+      "y": 0.2,
+      "width": 0.4,
+      "height": 0.6
+     },
+     "boxes": [
+      {
+       "item": "count",
+       "rect": {
+        "x": 0.2,
+        "y": 0.4,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.7,
+         "width": 0.6,
+         "height": 0.136
+        },
+        "up": {
+         "x": 0.2,
+         "y": 0.18,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The graphic “+40%” covers the face at 0:01.",
+     "fix": null
+    }
+   ]
+  },
+  {
+   "name": "onlyTheCoveringItemIsNamed",
+   "items": [
+    {
+     "id": "title-1",
+     "kind": "title",
+     "text": "A faster edit"
+    },
+    {
+     "id": "name",
+     "kind": "lowerThird",
+     "text": "Ada Example"
+    }
+   ],
+   "samples": [
+    {
+     "time": 1.2,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      },
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.8,
+        "width": 0.4,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 1.6,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      },
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.8,
+        "width": 0.4,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.0,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      },
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.8,
+        "width": 0.4,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.4,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      },
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.8,
+        "width": 0.4,
+        "height": 0.1
+       }
+      }
+     ]
+    },
+    {
+     "time": 2.8,
+     "face": {
+      "x": 0.42,
+      "y": 0.3,
+      "width": 0.16,
+      "height": 0.22
+     },
+     "boxes": [
+      {
+       "item": "title-1",
+       "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "width": 0.6,
+        "height": 0.136
+       },
+       "moves": {
+        "down": {
+         "x": 0.2,
+         "y": 0.69,
+         "width": 0.6,
+         "height": 0.136
+        }
+       }
+      },
+      {
+       "item": "name",
+       "rect": {
+        "x": 0.05,
+        "y": 0.8,
+        "width": 0.4,
+        "height": 0.1
+       }
+      }
+     ]
+    }
+   ],
+   "lines": [
+    {
+     "rule": "text_over_face",
+     "severity": "note",
+     "text": "The title “A faster edit” covers the face at 0:01.",
+     "fix": "Move the title down"
+    }
+   ]
+  }
+ ]
+}

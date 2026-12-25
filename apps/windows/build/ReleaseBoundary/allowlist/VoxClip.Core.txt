@@ -1292,6 +1292,7 @@ literal "sync_mode"
 literal "tag_audio_events"
 literal "take_reason"
 literal "text_delta"
+literal "text_over_face"
 literal "text_to_speech"
 literal "thinking_delta"
 literal "timestamps_granularity"
@@ -9971,6 +9972,79 @@ member VoxClip.Core.Domain.Editing.TakeMatch+Token :: method public op_Equality(
 member VoxClip.Core.Domain.Editing.TakeMatch+Token :: method public op_Inequality(VoxClip.Core.Domain.Editing.TakeMatch+Token,VoxClip.Core.Domain.Editing.TakeMatch+Token)
 member VoxClip.Core.Domain.Editing.TakeMatch+Token :: method public set_Position(int)
 member VoxClip.Core.Domain.Editing.TakeMatch+Token :: method public set_Text(string)
+member VoxClip.Core.Domain.Editing.TextOverFace :: field public CoverLimit
+member VoxClip.Core.Domain.Editing.TextOverFace :: field public FeatureBand
+member VoxClip.Core.Domain.Editing.TextOverFace :: field public TimeLimit
+member VoxClip.Core.Domain.Editing.TextOverFace :: method private .cctor()
+member VoxClip.Core.Domain.Editing.TextOverFace :: method private Covers(VoxClip.Core.Domain.Effects.ClipEffectRect,VoxClip.Core.Domain.Effects.ClipEffectRect)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method private Fix(VoxClip.Core.Domain.Editing.TextOverFace+Move,VoxClip.Core.Domain.Editing.TextOverFace+Kind)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method private Noun(VoxClip.Core.Domain.Editing.TextOverFace+Kind)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method private Text(VoxClip.Core.Domain.Editing.TextOverFace+Item,double)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method public Cover(VoxClip.Core.Domain.Effects.ClipEffectRect,VoxClip.Core.Domain.Effects.ClipEffectRect)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method public Features(VoxClip.Core.Domain.Effects.ClipEffectRect)
+member VoxClip.Core.Domain.Editing.TextOverFace :: method public Lines(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TextOverFace+Item>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TextOverFace+Sample>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method private .ctor(VoxClip.Core.Domain.Editing.TextOverFace+Box)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public .ctor(string,VoxClip.Core.Domain.Effects.ClipEffectRect,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TextOverFace+Move,VoxClip.Core.Domain.Effects.ClipEffectRect>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public Deconstruct(string&,VoxClip.Core.Domain.Effects.ClipEffectRect&,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TextOverFace+Move,VoxClip.Core.Domain.Effects.ClipEffectRect>&)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public Equals(VoxClip.Core.Domain.Editing.TextOverFace+Box)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public ToString()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public get_Item()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public get_Moves()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public get_Rect()
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public op_Equality(VoxClip.Core.Domain.Editing.TextOverFace+Box,VoxClip.Core.Domain.Editing.TextOverFace+Box)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public op_Inequality(VoxClip.Core.Domain.Editing.TextOverFace+Box,VoxClip.Core.Domain.Editing.TextOverFace+Box)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public set_Item(string)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public set_Moves(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TextOverFace+Move,VoxClip.Core.Domain.Effects.ClipEffectRect>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Box :: method public set_Rect(VoxClip.Core.Domain.Effects.ClipEffectRect)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method private .ctor(VoxClip.Core.Domain.Editing.TextOverFace+Item)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public .ctor(string,VoxClip.Core.Domain.Editing.TextOverFace+Kind,string)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.TextOverFace+Kind&,string&)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public Equals(VoxClip.Core.Domain.Editing.TextOverFace+Item)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public ToString()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public get_Id()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public get_Kind()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public get_Text()
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public op_Equality(VoxClip.Core.Domain.Editing.TextOverFace+Item,VoxClip.Core.Domain.Editing.TextOverFace+Item)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public op_Inequality(VoxClip.Core.Domain.Editing.TextOverFace+Item,VoxClip.Core.Domain.Editing.TextOverFace+Item)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public set_Kind(VoxClip.Core.Domain.Editing.TextOverFace+Kind)
+member VoxClip.Core.Domain.Editing.TextOverFace+Item :: method public set_Text(string)
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public Captions
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public Graphic
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public LowerThird
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public Sticker
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public Title
+member VoxClip.Core.Domain.Editing.TextOverFace+Kind :: field public value__
+member VoxClip.Core.Domain.Editing.TextOverFace+Move :: field public Down
+member VoxClip.Core.Domain.Editing.TextOverFace+Move :: field public OtherCorner
+member VoxClip.Core.Domain.Editing.TextOverFace+Move :: field public OtherSide
+member VoxClip.Core.Domain.Editing.TextOverFace+Move :: field public Up
+member VoxClip.Core.Domain.Editing.TextOverFace+Move :: field public value__
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method private .ctor(VoxClip.Core.Domain.Editing.TextOverFace+Sample)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public .ctor(double,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TextOverFace+Box>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public Deconstruct(double&,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TextOverFace+Box>&)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public Equals(VoxClip.Core.Domain.Editing.TextOverFace+Sample)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public ToString()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public get_Boxes()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public get_Face()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public get_Time()
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public op_Equality(VoxClip.Core.Domain.Editing.TextOverFace+Sample,VoxClip.Core.Domain.Editing.TextOverFace+Sample)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public op_Inequality(VoxClip.Core.Domain.Editing.TextOverFace+Sample,VoxClip.Core.Domain.Editing.TextOverFace+Sample)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public set_Boxes(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TextOverFace+Box>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public set_Face(System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>)
+member VoxClip.Core.Domain.Editing.TextOverFace+Sample :: method public set_Time(double)
 member VoxClip.Core.Domain.Editing.TimelineAxis :: field public Edited
 member VoxClip.Core.Domain.Editing.TimelineAxis :: field public Source
 member VoxClip.Core.Domain.Editing.TimelineAxis :: field public value__
@@ -27539,6 +27613,12 @@ type VoxClip.Core.Domain.Editing.TakeMatch+Sentence
 type VoxClip.Core.Domain.Editing.TakeMatch+SoloRun
 type VoxClip.Core.Domain.Editing.TakeMatch+Take
 type VoxClip.Core.Domain.Editing.TakeMatch+Token
+type VoxClip.Core.Domain.Editing.TextOverFace
+type VoxClip.Core.Domain.Editing.TextOverFace+Box
+type VoxClip.Core.Domain.Editing.TextOverFace+Item
+type VoxClip.Core.Domain.Editing.TextOverFace+Kind
+type VoxClip.Core.Domain.Editing.TextOverFace+Move
+type VoxClip.Core.Domain.Editing.TextOverFace+Sample
 type VoxClip.Core.Domain.Editing.TimelineAxis
 type VoxClip.Core.Domain.Editing.TimelineCaptions
 type VoxClip.Core.Domain.Editing.TimelineCaptions+Page

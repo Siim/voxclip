@@ -69,6 +69,80 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// The creator's own Context demo picture or recording is drawn in this frame.
     public var showsContextDemo: Bool { instruction.demoLayer != nil }
 
+    /// What `check`'s text-over-face note measures in this frame (scene plan, package 2, item 3), on the finished geometry:
+    /// each text box of `kinds` (effect ids, and `captions` for the caption page) as drawn, normalized to the output frame
+    /// from the top left, with the boxes the tools' moves would draw; and the camera's picture without text, the framed
+    /// picture `o` zoomed as this frame zooms it, for the face, scaled to at most `faceEdge` pixels. No camera picture when
+    /// footage over the whole frame or the creator's own picture hides the speaker.
+    func textGeometry(kinds: [String: TextOverFace.Kind], faceEdge: Int) throws -> (boxes: [TextOverFace.Box], camera: CGImage?) {
+        let request = request()
+        let framed: FrameCompositor.FramedPicture
+        do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
+        catch let failure as FrameCompositor.FrameFailure { throw failure.error }
+        let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)
+        let motionCrop = FrameCompositor.motionCrop(FrameCompositor.motionTransform(instruction, sourceTime: framed.sourceTime, crop: window), size: size)
+        let motionWindow = motionCrop.map {
+            ClipEffect.Rect(x: $0.minX / size.width, y: (size.height - $0.maxY) / size.height, width: $0.width / size.width, height: $0.height / size.height)
+        }
+        func normalized(_ extent: CGRect) -> ClipEffect.Rect {
+            ClipEffect.Rect(x: extent.minX / size.width, y: (size.height - extent.maxY) / size.height,
+                            width: extent.width / size.width, height: extent.height / size.height)
+        }
+        var boxes: [TextOverFace.Box] = []
+        let caption = instruction.captionBand(at: framed.editedTime, output: size)
+        if let effects = instruction.effects {
+            let timeline = instruction.request.timeline
+            let controls = instruction.request.clipControls
+            func placed(_ positions: [String: ClipEffect.Position] = [:]) -> [EffectFrames.PlacedOverlay] {
+                effects.placed(output: size, time: framed.sourceTime, outputTime: framed.editedTime, mapTime: timeline.mapTime,
+                               mapEndTime: timeline.mapEndTime, source: framed.sourceExtent, crop: framed.crop, controls: controls,
+                               motionCrop: motionWindow, caption: caption, positions: positions)
+            }
+            for overlay in placed() {
+                let id = overlay.effect.id
+                guard let kind = kinds[id] else { continue }
+                var moves: [TextOverFace.Move: ClipEffect.Rect] = [:]
+                for (move, position) in Self.moves(kind, from: overlay.effect.position) {
+                    if let moved = placed([id: position]).first(where: { $0.effect.id == id }) { moves[move] = normalized(moved.image.extent) }
+                }
+                boxes.append(.init(item: id, rect: normalized(overlay.image.extent), moves: moves.isEmpty ? nil : moves))
+            }
+        }
+        if kinds["captions"] != nil, let caption { boxes.append(.init(item: "captions", rect: caption)) }
+        let hidden = (instruction.footage.map { $0.region == nil } ?? false) || instruction.demoLayer?.whole == true
+        guard !hidden else { return (boxes, nil) }
+        var camera = framed.image
+        if let motionCrop { camera = CompositionFrameGeometry.fill(camera, crop: motionCrop, output: size) }
+        let scale = min(1, Double(faceEdge) / Double(max(size.width, size.height)))
+        let scaled = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        camera = camera.transformed(by: CGAffineTransform(scaleX: scaled.width / size.width, y: scaled.height / size.height))
+        return (boxes, try Self.image(camera, size: scaled))
+    }
+
+    /// The positions the tools can give a text instead of `current`: a title to the bottom or the top (a region picks the
+    /// nearest), a lower third to the other side, a sticker to the corner across from it. Captions and graphics have none.
+    static func moves(_ kind: TextOverFace.Kind, from current: ClipEffect.Position?) -> [(TextOverFace.Move, ClipEffect.Position)] {
+        switch kind {
+        case .title:
+            let position = current ?? .top
+            let row: Int = switch position { case .top, .topLeft, .topRight: 0; case .center: 1; default: 2 }
+            return (row < 2 ? [(.down, .bottom)] : []) + (row > 0 ? [(.up, .top)] : [])
+        case .lowerThird:
+            return [(.otherSide, current == .bottomRight ? .bottomLeft : .bottomRight)]
+        case .sticker:
+            let across: ClipEffect.Position = switch current ?? .topRight {
+            case .topLeft: .bottomRight
+            case .topRight: .bottomLeft
+            case .bottomLeft: .topRight
+            case .bottomRight: .topLeft
+            default: .topLeft
+            }
+            return [(.otherCorner, across)]
+        case .graphic, .captions:
+            return []
+        }
+    }
+
     /// The framed picture `o` just before the grade, at the export's output size (Core Image coordinates from the origin).
     public func stillBeforeGrade() throws -> CIImage {
         do { return try FrameCompositor.framedPicture(request(), instruction: instruction).image }

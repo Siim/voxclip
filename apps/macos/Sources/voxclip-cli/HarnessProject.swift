@@ -33,22 +33,23 @@ struct HarnessProject {
         let result = try await HarnessTools.call(tool, arguments: arguments, project: project, shared: nil, projectURL: url,
                                                decodeFrames: HarnessFrameDecoder.decode,
                                                finishedFrames: { [url] project, clipID, times in
-                                                   try await Self.finishedFrames(project, clipID: clipID, times: times, projectURL: url)
+                                                   try await HarnessFinishedFrames.draw(Self.finishedRender(project, clipID: clipID, projectURL: url),
+                                                                                        renderedSeconds: times)
                                                }, check: { project, clipID, names in
-                                                   await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: nil, projectURL: url)
+                                                   await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: nil, projectURL: url,
+                                                                                render: { try await Self.finishedRender($0, clipID: $1, projectURL: url) })
                                                }, chat: false)
         if let proposal = result.proposal { try HarnessInbox.stage(proposal, for: url) }
         return result
     }
 
-    /// `clipID`'s finished frames, prepared exactly as `voxclip-cli --open PROJECT --clip CLIP --export` prepares its
-    /// render (the clip's own frame, captions and look), then drawn through the export's compositor.
-    static func finishedFrames(_ project: Project, clipID: String, times: [Double], projectURL: URL) async throws -> [HarnessFinishedFrame] {
+    /// `clipID`'s render, prepared exactly as `voxclip-cli --open PROJECT --clip CLIP --export` prepares it (the clip's own
+    /// frame, captions and look), for the finished picture and the check's text-over-face note.
+    static func finishedRender(_ project: Project, clipID: String, projectURL: URL) async throws -> RenderRequest {
         do { _ = try CLIWorkflow.style(project.captionSettings(forClip: clipID).styleId) }
         catch { throw HarnessFinishedPicture.Failure.captionStyle }
         let options = try Export.parse(["--clip", clipID])
-        let prepared = try await CLIWorkflow.prepare(options, input: projectURL.path, checkingOutputs: false, project: project)
-        return try await HarnessFinishedFrames.draw(prepared.render, renderedSeconds: times)
+        return try await CLIWorkflow.prepare(options, input: projectURL.path, checkingOutputs: false, project: project).render
     }
 
     static func apply(path: String, arguments: JSONValue) async throws -> (applied: [JSONValue], refusals: [JSONValue]) {
