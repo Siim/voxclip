@@ -12,8 +12,13 @@ same pages when it gets scenes (plan package 8).
 - `seal`, `seal2`, `link`, `loads`, `lan`: hostile pages that try every way out. Every host name ends in `.invalid` or is
   this Mac's own address; the tests listen on this Mac only.
 
-Fonts are not copied here. `good` and `stamp` use Anton from `shared/fonts/anton/`; the tests copy it into a scratch copy
+Fonts are not copied here. `good`, `stamp` and `graphics` use Anton from `shared/fonts/anton/`; the tests copy it into a scratch copy
 of the page (`Fixture.pageFonts`). `loads/pic.png` is a generated 1 by 1 picture.
 
-The renderer proof's busy page (`graphics`) is not in the repository: it is built from the owner's own recording. The five
-test cases that draw it skip unless `VOXCLIP_SCENE_GRAPHICS_PAGE` names a copy of it.
+- `graphics`: a busy page made up from nothing real, for the drawing tests: invented words and numbers, a head and a
+  hand that move along closed-form curves, a drawn logo of nobody. Words behind the head, a chart that draws itself, a
+  moving camera, blur and glow on many elements in all three layers. It takes about as much drawing as the renderer
+  proof's page built from a real recording, which stays outside the repository: 1.2 times its processor time and twice
+  its wall time per frame (925 and 750 ms, 237 and 117 ms, three layers at 1080x1920, load 111). Its places are fractions
+  of the frame, so the same data fits every size. Its glows are blurred copies and wide see-through strokes, not coloured
+  shadows, which recompose up to 3/255 off (doc/spec/scenes.md section 16).

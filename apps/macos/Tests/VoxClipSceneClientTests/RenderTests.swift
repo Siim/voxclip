@@ -13,7 +13,7 @@ import Testing
     }
 
     /// Same frame, same bytes: reverse order with random frames between, a second view (own web process), after a pause.
-    @Test(.enabled(if: Fixture.hasGraphicsPage, Fixture.noGraphicsPage)) func sameFrameSameBytes() async throws {
+    @Test func sameFrameSameBytes() async throws {
         let a = try await graphics(views: 2)
         func draw(_ n: Int, _ view: Int) async throws -> [UInt8] {
             try await a.render(frame: n, capture: .layers([.behind, .front]), view: view, preview: false) { p in
@@ -78,7 +78,7 @@ import Testing
 
     /// Transparent: each layer matted from its black and white captures, put back over a colour, equals the page drawn
     /// over that colour in one capture: soft shadows, blur glows, thin strokes, dim and shade gradients included.
-    @Test(.enabled(if: Fixture.hasGraphicsPage, Fixture.noGraphicsPage), arguments: [(1080, 1920), (1920, 1080)])
+    @Test(arguments: [(1080, 1920), (1920, 1080)])
     func layersRecomposeExactly(w: Int, h: Int) async throws {
         let s = try await graphics(layers: [.under, .behind, .front], w: w, h: h)
         let bg: (Float, Float, Float) = (0xd5, 0x7b, 0x3a)   // #3a7bd5 as B, G, R

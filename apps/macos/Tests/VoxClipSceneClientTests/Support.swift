@@ -22,12 +22,8 @@ enum Fixture {
     static let pageFonts: [String: [String: String]] = [
         "good": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
         "stamp": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
+        "graphics": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
     ]
-    /// The proof's busy page (`graphics`) is not in the repository: it is built from the owner's own recording (its words,
-    /// face tracks and pictures). The tests that draw it run when VOXCLIP_SCENE_GRAPHICS_PAGE names a copy of it.
-    static let graphicsPage = ProcessInfo.processInfo.environment["VOXCLIP_SCENE_GRAPHICS_PAGE"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
-    static let hasGraphicsPage = graphicsPage.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("index.html").path) } ?? false
-    static let noGraphicsPage: Comment = "draws the graphics page, which stays outside the repository; set VOXCLIP_SCENE_GRAPHICS_PAGE to a copy of it"
     private static let pageCopies = Mutex<[String: URL]>([:])
     private static let pageCopyRoot: URL = {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("vxs-pages-\(getpid())", isDirectory: true)
@@ -37,7 +33,6 @@ enum Fixture {
 
     /// A page from shared/fixtures/scenes/pages. A page with fonts is copied once per test process, with its fonts.
     static func page(_ name: String) -> URL {
-        if name == "graphics", let graphicsPage { return graphicsPage }
         let source = shared.appendingPathComponent("fixtures/scenes/pages/\(name)", isDirectory: true)
         guard let fonts = pageFonts[name] else { return source }
         return pageCopies.withLock { copies in

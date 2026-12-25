@@ -127,7 +127,7 @@ import AppKit
     }
 
     /// The helper crashes in the middle of an export; the next session starts clean.
-    @Test(.enabled(if: Fixture.hasGraphicsPage, Fixture.noGraphicsPage)) func crashInTheMiddleThenACleanStart() async throws {
+    @Test func crashInTheMiddleThenACleanStart() async throws {
         let spec = SceneSpec(folder: Fixture.page("graphics"), width: 1080, height: 1920, frameCount: 844, views: 2)
         let s = try await SceneSession.open(spec, helper: Fixture.helper)
         var got = 0
@@ -260,7 +260,7 @@ import AppKit
         await s.close()
     }
 
-    @Test(.enabled(if: Fixture.hasGraphicsPage, Fixture.noGraphicsPage)) func noWindowNoDockNoFocus() async throws {
+    @Test func noWindowNoDockNoFocus() async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("graphics"), width: 1080, height: 1920, frameCount: 844, views: 2),
                                             helper: Fixture.helper)
         for n in [10, 354, 656] { try await s.render(frame: n, layers: [.behind, .front], into: [makeBuffer(), makeBuffer()]) }
