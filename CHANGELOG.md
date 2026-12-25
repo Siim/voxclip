@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- On Windows, a malformed look at the finished picture is refused as on the Mac, and a new clip of a waiting proposal gets the Mac-only answer instead of "Choose a clip id".
 - The chat's look at the finished picture builds no sound, keeps the editor responsive while it checks files, and stops at once.
 - The check's note about text over a face measures the picture as drawn under the text, a stacked or covered speaker included, never suggests a move that covers the face elsewhere, and no longer stops on a title called "captions".
 - The chat sends the pictures of each look once, sees them before it finishes, keeps your marked picture beside them, and looks at one clip at most twice per request.

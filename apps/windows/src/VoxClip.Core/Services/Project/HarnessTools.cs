@@ -392,7 +392,8 @@ public static class HarnessTools
         } : throw new HarnessException("Choose source or finished for picture.");
     }
 
-    /// <summary>A finished frame is drawn only by the Mac app: the call is checked as there and answers that it needs the Mac.</summary>
+    /// <summary>A finished frame is drawn only by the Mac app: the shape of the arguments is checked first, in the Mac's order
+    /// (<c>shared/fixtures/agent-chat/finished-shape-cases.json</c>), and then the call answers that it needs the Mac.</summary>
     private static HarnessResult FinishedNeedsMac(ClipProject project, JsonElement arguments)
     {
         if (!arguments.TryGetProperty("times", out var requested) || requested.ValueKind != JsonValueKind.Array ||
@@ -400,8 +401,12 @@ public static class HarnessTools
             requested.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Number || !double.IsFinite(item.GetDouble()) || item.GetDouble() < 0))
             throw new HarnessException("Give one to four project times inside a recording.");
         var named = arguments.TryGetProperty("clipId", out var clip);
-        if (named ? clip.ValueKind != JsonValueKind.String || project.Edits.Clips.All(item => item.Id != clip.GetString())
-                  : !arguments.TryGetProperty("proposal", out _))
+        if (named && clip.ValueKind != JsonValueKind.String) throw new HarnessException("Choose a clip id from read_clips.");
+        var proposed = arguments.TryGetProperty("proposal", out var proposal);
+        if (proposed && (proposal.ValueKind != JsonValueKind.String || proposal.GetString() is not { Length: > 0 and <= 200 }))
+            throw new HarnessException("Name a proposal that propose_timeline returned.");
+        // A proposal can name a clip only it adds, so the clip must already be saved only when no proposal comes along.
+        if (!proposed && (!named || project.Edits.Clips.All(item => item.Id != clip.GetString())))
             throw new HarnessException("Choose a clip id from read_clips.");
         var result = new JsonObject { ["picture"] = "finished", ["frames"] = new JsonArray(), ["needsMac"] = FinishedNeedsMacText };
         if (named) result["clipId"] = clip.GetString();
