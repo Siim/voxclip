@@ -3,6 +3,21 @@ import ImageIO
 import VoxClipCore
 
 enum MediaSupport {
+    /// `url` as an asset; `restricted` forbids references to media outside the file (ADR-R52), so a harness read fails
+    /// closed on a movie that points elsewhere, as the source reader does.
+    static func asset(_ url: URL, restricted: Bool) -> AVURLAsset {
+        restricted ? AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+                   : AVURLAsset(url: url)
+    }
+
+    /// A composition reads its tracks' samples wherever they are, past the asset's own ban, so a restricted read also
+    /// refuses a track whose samples live outside its file.
+    static func requireSelfContained(_ tracks: [AVAssetTrack]) async throws {
+        for track in tracks where try await !track.load(.isSelfContained) {
+            throw VoxClipError.decodeFailed("A recording refers to media outside its file")
+        }
+    }
+
     static func audioTrack(in asset: AVAsset, index: Int? = nil) async throws -> AVAssetTrack? {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         if let index {

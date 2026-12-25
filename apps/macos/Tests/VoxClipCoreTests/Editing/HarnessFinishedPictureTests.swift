@@ -30,7 +30,7 @@ import Testing
                 projects.withLock { $0.append(project) }
                 if let failure { throw failure }
                 return times.enumerated().map { index, time in
-                    .init(renderedSeconds: time, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsContextDemo: contextDemo.contains(index))
+                    .init(renderedSeconds: time, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsPrivatePicture: contextDemo.contains(index))
                 }
             }
         }
@@ -130,7 +130,8 @@ import Testing
 
     @Test(arguments: [
         (VoxClipError.mediaMissing("Talk.mp4") as any Error & Sendable, "The project's source video is missing. Relink it in VoxClip."),
-        (VoxClipError.recordingMissing("0010"), "0010 is missing. Locate it to use its words."),
+        // Never the recording's label, which can be its file's name (review cause 1).
+        (VoxClipError.recordingMissing("0010"), "A recording of the clip is missing. Relink it in VoxClip."),
         (HarnessFinishedPicture.Failure.captionStyle, "Captions are not available in this build. Your video and edits are still here."),
         (VoxClipError.decodeFailed("Missing source video frame"), "VoxClip couldn’t draw the finished picture."),
     ])
@@ -145,10 +146,10 @@ import Testing
         let (project, vector) = try Self.speedProject()
         let result = try await Self.call(["times": .array([.number(8), .number(9)]), "picture": .string("finished"),
                                           "clipId": .string(vector.clipId)], project: project, host: Host(contextDemo: [0]))
-        #expect(!HarnessFinishedPicture.showsContextDemo)
+        #expect(!HarnessFinishedPicture.showsPrivatePictures)
         #expect(result.images.map(\.requested) == [9])
         #expect(result.fields["frames"]?.aiArray.map { $0[ai: "shown"] } == [.bool(false), .null])
-        #expect(result.fields["notShown"] == .string("The creator's own Context demo picture or recording is on screen at 8, and the chat doesn't look at it, so that frame isn't shown."))
+        #expect(result.fields["notShown"] == .string("The creator's own picture, or a recording the chat can't read, is on screen at 8, so that frame isn't shown."))
     }
 
     // MARK: The command line's staged proposal

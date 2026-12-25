@@ -6,13 +6,14 @@ public struct HarnessFinishedFrame: Sendable, Equatable {
     public let renderedSeconds: Double
     /// The frame as a base64 JPEG, at most 480 px on its long edge, as the source thumbnails are.
     public let jpeg: String
-    /// The creator's own Context demo picture or recording is on screen in this frame.
-    public let showsContextDemo: Bool
+    /// A picture the chat may not see is on screen in this frame (`HarnessFinishedPicture.showsPrivatePictures`); unless
+    /// that switch is on, the host drew no JPEG for it.
+    public let showsPrivatePicture: Bool
 
-    public init(renderedSeconds: Double, jpeg: String, showsContextDemo: Bool = false) {
+    public init(renderedSeconds: Double, jpeg: String, showsPrivatePicture: Bool = false) {
         self.renderedSeconds = renderedSeconds
         self.jpeg = jpeg
-        self.showsContextDemo = showsContextDemo
+        self.showsPrivatePicture = showsPrivatePicture
     }
 }
 
@@ -24,10 +25,12 @@ public typealias HarnessFinishedDraw = @Sendable (_ project: Project, _ clipID: 
 /// `read_frames` with `picture` finished (scene plan, package 2): the times Claude already knows, on the project clock,
 /// mapped onto one clip's rendered clock through its edit plan and speed, then drawn by the host.
 public enum HarnessFinishedPicture {
-    /// The creator's own Context demo picture or recording never goes to the chat in a finished frame. The spec lets only
-    /// the creator's own Send share an edited frame (a mark, ADR-R48 point 6), and the chat never reads the creator's files
-    /// (agent-chat-proposals.md, "Open Context Demo"), so a frame that shows it is left out and the answer says so.
-    public static let showsContextDemo = false
+    /// Pictures the chat may not see never go to it in a finished frame: the creator's own Context demo picture or
+    /// recording, and footage a source read can't show (a companion recording outside the project clock, such as an
+    /// untranscribed screen recording, and a screenshot or stack made from one). The spec lets only the creator's own Send
+    /// share an edited frame (a mark, ADR-R48 point 6), and the chat never reads the creator's files (agent-chat-proposals.md,
+    /// "Open Context Demo"), so a frame that shows one is left out and the answer says so. This one line turns them on.
+    public static let showsPrivatePictures = false
 
     /// What a host says when it can't draw, beyond the errors the render itself throws.
     public enum Failure: Error, Sendable { case captionStyle }
@@ -39,7 +42,8 @@ public enum HarnessFinishedPicture {
         case Failure.captionStyle: return "Captions are not available in this build. Your video and edits are still here."
         case VoxClipError.mediaMissing: return "The project's source video is missing. Relink it in VoxClip."
         case let error as VoxClipError:
-            if case .recordingMissing = error, let text = error.errorDescription { return text }
+            // Never the recording's label: it can be the file's own name.
+            if case .recordingMissing = error { return "A recording of the clip is missing. Relink it in VoxClip." }
             if case .everythingCut = error { return "The clip has nothing to play." }
             return "VoxClip couldn’t draw the finished picture."
         case let error as HarnessError: return error.localizedDescription
@@ -177,7 +181,7 @@ public enum HarnessFinishedPicture {
             let actual = timeline.sourceTime(timing.edited(frame.renderedSeconds))
             var entry: [String: JSONValue] = ["requested": .number(target.requested), "actual": .number(actual),
                                               "clipSeconds": .number(frame.renderedSeconds)]
-            if frame.showsContextDemo && !showsContextDemo {
+            if frame.showsPrivatePicture && !showsPrivatePictures {
                 entry["shown"] = .bool(false)
                 withheld.append(seconds(target.requested))
             } else {
@@ -190,7 +194,7 @@ public enum HarnessFinishedPicture {
         if let unbought = notInPicture(basis.unbought) { result["notInPicture"] = .string(unbought) }
         if !withheld.isEmpty {
             let list = withheld.joined(separator: ", ")
-            result["notShown"] = .string("The creator's own Context demo picture or recording is on screen at \(list), and the chat doesn't look at it, so \(withheld.count == 1 ? "that frame isn't" : "those frames aren't") shown.")
+            result["notShown"] = .string("The creator's own picture, or a recording the chat can't read, is on screen at \(list), so \(withheld.count == 1 ? "that frame isn't" : "those frames aren't") shown.")
         }
         return .init(result, images: images)
     }

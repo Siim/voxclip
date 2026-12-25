@@ -335,7 +335,9 @@ public enum HarnessTools {
             guard let reference = ([media.source] + media.additionalSources).first(where: { $0.contentKey == key }) else {
                 throw HarnessError.invalid("The project's source video is missing. Relink it in VoxClip.")
             }
-            let source = try sourceURL(reference, projectURL: projectURL)
+            guard let source = HarnessMedia.verified(reference, projectURL: projectURL) else {
+                throw HarnessError.invalid(HarnessMedia.missing(reference, in: project))
+            }
             let decoded = try await decodeFrames(source, group.map { $0.time - $0.offset })
             for (target, frame) in zip(group, decoded) {
                 frames.append((target.index, .init(requested: target.time, actual: target.offset + frame.actual, jpeg: frame.jpeg)))
@@ -346,14 +348,7 @@ public enum HarnessTools {
     }
 
     public static func sourceURL(_ media: MediaReference, projectURL: URL?) throws -> URL {
-        var candidates = [URL(fileURLWithPath: media.absolutePath, isDirectory: false)]
-        if let relative = media.relativePath, let projectURL { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
-        guard let source = candidates.first(where: { candidate in
-            guard ["mp4", "mov", "m4v"].contains(candidate.pathExtension.lowercased()),
-                  let info = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-                  info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size == media.sizeBytes else { return false }
-            return (try? JSONProjectStore.contentKey(for: candidate)) == media.contentKey
-        }) else {
+        guard let source = HarnessMedia.verified(media, projectURL: projectURL) else {
             throw HarnessError.invalid("The project's source video is missing. Relink it in VoxClip.")
         }
         return source

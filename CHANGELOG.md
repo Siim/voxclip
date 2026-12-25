@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- The chat's look at the finished picture opens only the files a look at the recording may open, checked the same way, and never shows a recording it can't read, such as an untranscribed screen recording.
 - Chat answers sooner after adding titles: saying it added them no longer makes it rewrite its summary.
 - Chat's fix to a title moves that title only, and a new title or zoom never overwrites one you already have.
 - Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own Context demo pictures stay out of them.

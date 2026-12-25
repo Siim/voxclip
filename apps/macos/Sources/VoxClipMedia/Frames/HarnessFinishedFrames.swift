@@ -14,11 +14,23 @@ public enum HarnessFinishedFrames {
     /// Renders built by `draw` and not yet let go of; a finished or stopped call leaves none.
     static let openRenders = Mutex(0)
 
-    /// `request`'s frames at `renderedSeconds` (seconds into the finished clip), in order. The render is built once for the
-    /// call and released when it returns; a stopped task ends between or inside frames and draws nothing more.
-    /// `drawn` hears each frame's index once it is encoded (tests).
-    public static func draw(_ request: RenderRequest, renderedSeconds: [Double],
+    /// `request`'s frames at `renderedSeconds` (seconds into the finished clip), in order, for `project` saved at
+    /// `projectURL`. Every recording and footage file the render opens is first checked by the source read's own rule
+    /// (`HarnessMedia.binding`, on an I/O queue) and opened only at the address that rule gives, with outside references
+    /// forbidden; a file that fails is refused. A frame showing the creator's own picture or footage a source read can't
+    /// show is marked and never composited or encoded.
+    public static func draw(_ request: RenderRequest, project: Project, projectURL: URL?, renderedSeconds: [Double],
                             drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
+        try Task.checkCancellation()
+        let bound = try await MediaIO.run { try HarnessMedia.binding(request, project: project, projectURL: projectURL) }
+        return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), renderedSeconds: renderedSeconds,
+                                drawn: drawn)
+    }
+
+    /// The drawing of an already checked request. The render is built once for the call and released when it returns; a
+    /// stopped task ends between or inside frames and draws nothing more. `drawn` hears each frame's index once it is done.
+    static func render(_ request: RenderRequest, readableFootage: Set<String>, renderedSeconds: [Double],
+                       drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
         let graph = try await CompositionBuilder().build(request)
         openRenders.withLock { $0 += 1 }
@@ -28,13 +40,27 @@ public enum HarnessFinishedFrames {
         for (index, seconds) in renderedSeconds.enumerated() {
             try Task.checkCancellation()
             let still = try await capturer.frame(at: seconds)
-            let image = try await still.finished()
-            try Task.checkCancellation()
-            let jpeg = try FrameJPEG.encode(image, edge: longEdge, quality: quality)
-            frames.append(.init(renderedSeconds: still.renderedTime.seconds, jpeg: jpeg.base64EncodedString(),
-                                showsContextDemo: still.showsContextDemo))
+            let hidden = still.showsContextDemo || still.footageKey.map { !readableFootage.contains($0) } ?? false
+            var jpeg = ""
+            if !hidden || HarnessFinishedPicture.showsPrivatePictures {
+                let image = try await still.finished()
+                try Task.checkCancellation()
+                jpeg = try FrameJPEG.encode(image, edge: longEdge, quality: quality).base64EncodedString()
+            }
+            frames.append(.init(renderedSeconds: still.renderedTime.seconds, jpeg: jpeg, showsPrivatePicture: hidden))
             await drawn?(index)
         }
         return withExtendedLifetime(graph) { frames }
+    }
+}
+
+/// Blocking file work, such as checking and hashing a project's files, off the Swift concurrency pool and the main actor.
+enum MediaIO {
+    static let queue = DispatchQueue(label: "voxclip.media.io", qos: .userInitiated, attributes: .concurrent)
+
+    static func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try work() }) }
+        }
     }
 }

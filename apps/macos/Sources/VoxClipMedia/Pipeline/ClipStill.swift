@@ -69,6 +69,9 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// The creator's own Context demo picture or recording is drawn in this frame.
     public var showsContextDemo: Bool { instruction.demoLayer != nil }
 
+    /// The footage key of the companion recording drawn over the speaker in this frame (B-roll, a screenshot or a stack).
+    public var footageKey: String? { instruction.footage?.sourceKey }
+
     /// What `check`'s text-over-face note measures in this frame (scene plan, package 2, item 3), on the finished geometry:
     /// each text box of `kinds` (effect ids, and `captions` for the caption page) as drawn, normalized to the output frame
     /// from the top left, with the boxes the tools' moves would draw; and the camera's picture without text, the framed

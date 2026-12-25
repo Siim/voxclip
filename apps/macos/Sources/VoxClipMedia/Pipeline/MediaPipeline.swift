@@ -135,12 +135,14 @@ public struct CompositionBuilder: Sendable {
         var sources: [String: CompositionRecording] = [:]
         let primaryKey = request.sourceContentKey ?? ""
         if request.recordings.isEmpty {
-            sources[primaryKey] = try await CompositionRecording(url: request.sourceURL, includesAudio: includesSourceAudio)
+            sources[primaryKey] = try await CompositionRecording(url: request.sourceURL, includesAudio: includesSourceAudio,
+                                                                  restricted: request.restrictsReferences)
         }
         for recording in request.recordings {
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: recording.url.path) else { throw VoxClipError.recordingMissing(recording.region.label) }
-            sources[recording.key] = try await CompositionRecording(url: recording.url, includesAudio: includesSourceAudio)
+            sources[recording.key] = try await CompositionRecording(url: recording.url, includesAudio: includesSourceAudio,
+                                                                    restricted: request.restrictsReferences)
         }
         let orientation = (sources[primaryKey] ?? sources.values.first)?.orientation ?? .up
         let composition = AVMutableComposition()
@@ -400,8 +402,8 @@ struct CompositionRecording {
     let frameDuration: CMTime
     let firstFrame: CMTimeRange
 
-    init(url: URL, includesAudio: Bool, isolation: isolated (any Actor)? = #isolation) async throws {
-        let asset = AVURLAsset(url: url)
+    init(url: URL, includesAudio: Bool, restricted: Bool = false, isolation: isolated (any Actor)? = #isolation) async throws {
+        let asset = MediaSupport.asset(url, restricted: restricted)
         guard let video = try await asset.loadTracks(withMediaType: .video).first else { throw VoxClipError.decodeFailed("No video track") }
         let (transform, range, nominalRate, edits) = try await video.load(.preferredTransform, .timeRange, .nominalFrameRate, .segments)
         let firstPicture = edits.first { !$0.isEmpty }?.timeMapping.target ?? range
@@ -410,7 +412,9 @@ struct CompositionRecording {
         let frame = CMTime(seconds: 1 / max(1, Double(nominalRate)), preferredTimescale: 600_000)
         self.asset = asset
         self.video = video
-        audio = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
+        let audioTrack = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
+        if restricted { try await MediaSupport.requireSelfContained([video] + (audioTrack.map { [$0] } ?? [])) }
+        audio = audioTrack
         orientation = MediaSupport.orientation(transform)
         var makerProfile: String?
         for item in (try? await asset.load(.metadata)) ?? [] {

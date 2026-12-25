@@ -262,6 +262,9 @@ public struct RenderRequest: Sendable, Equatable {
     public var storyJoinAudioOffsets: [Int64: Double] = [:]
     public var recordings: [RenderRecording] = []
     public var spanSources: [String] = []
+    /// Every file of the render opens with references outside it forbidden (ADR-R52): a harness read fails closed on a
+    /// movie that points at other media, as the source reader does.
+    public var restrictsReferences = false
     public init(sourceURL: URL, plan: EditPlan, captions: CaptionTrack = CaptionTrack(), style: CaptionStyle? = nil, placement: CaptionPosition? = nil, output: OutputSpec, forPreview: Bool = false, captionLayout: CaptionLayoutResult? = nil, voiceLab: VoiceLabRenderInput? = nil, contextDemo: ContextDemoRenderInput? = nil, contextDemoRoot: URL? = nil, motionCues: [MotionCue] = [], motionClipID: String? = nil, reduceMotion: Bool = false, sourceContentKey: String? = nil) {
         self.sourceURL = sourceURL; self.plan = plan; self.captions = captions; self.style = style; self.placement = placement; self.output = output; self.forPreview = forPreview
         self.captionLayout = captionLayout
