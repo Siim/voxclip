@@ -90,12 +90,21 @@ enum ContextDemoUIError: Error {
 
     static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
 
+    struct ChatRange: Equatable {
+        let clipID: String?
+        let start: Double
+        var end: Double?
+    }
+
     private(set) var phase = Phase.choosing
     var illustrationReviewRequest: IllustrativeCutawayReviewRequest?
     private(set) var targetKind = ContextDemoTargetKind.webPage
     /// The Image file starting point is chosen: no recording, review or permission, only a local still of the chosen file.
     private(set) var usesPicture = false
     private(set) var pictureName: String?
+    /// The range the chat's Open Context Demo link filled in, on its clip's clock: where the capture or picture goes in the
+    /// narration, and, until the creator changes the duration, how long it shows.
+    private(set) var chatRange: ChatRange?
     private(set) var urlText = ""
     private(set) var projectURL: URL?
     let projectLaunch: ContextDemoProjectLaunchSession
@@ -250,7 +259,7 @@ enum ContextDemoUIError: Error {
             let bytes = try IllustrativeCutawayAssets.readImage(at: url)
             let document = try model.contextDemoDraftDocument()
             let position = try replacingPlacementID.flatMap { id in document.placements.first { $0.id == id }?.editedStartSeconds }
-                ?? model.contextDemoPlayheadPosition()
+                ?? chatPlacement()?.position ?? model.contextDemoPlayheadPosition()
             let token = generation
             snapshot = model.contextDemoSnapshot()
             self.document = document
@@ -276,7 +285,7 @@ enum ContextDemoUIError: Error {
                     self.recordedAsset = draft.asset
                     self.previewURL = draft.url
                     self.trimStart = 0
-                    self.trimEnd = self.pictureLength(self.captureSeconds, asset: draft.asset, document: document)
+                    self.trimEnd = self.pictureLength(self.chatPlacement()?.length ?? self.captureSeconds, asset: draft.asset, document: document)
                     self.phase = .result
                     self.operation = nil
                 } catch {
@@ -345,8 +354,33 @@ enum ContextDemoUIError: Error {
         invalidateReview()
         selectedWindowID = id
     }
+    /// Fills in what the chat's link carries. Like typing into the panel, it only changes the draft: nothing loads or records.
+    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, picture: Bool = false) {
+        guard !busy, phase != .closed else { return }
+        if picture { chooseStartingPoint(.picture) }
+        else if let address {
+            chooseStartingPoint(.webPage)
+            setURL(address)
+        }
+        guard let start, let end, end > start else { chatRange = nil; return }
+        let range = ChatRange(clipID: clipID, start: start, end: end)
+        let length = chatPlacement(range)?.length ?? min(end - start, ContextDemoChatLink.maximumSeconds)
+        setCaptureSeconds(min(30, max(1, length.rounded(.up))))
+        chatRange = range
+    }
+
+    /// The chat range on the full edited narration, mapped as the panel maps the clip-local playhead; nil once its clip is gone.
+    private func chatPlacement(_ range: ChatRange? = nil) -> (position: Double, length: Double?)? {
+        guard let range = range ?? chatRange, let model else { return nil }
+        guard let mapped = try? ContextDemoChatLink.narrationRange(project: model.project, clipID: range.clipID,
+            start: range.start, end: range.end ?? range.start + 1) else { return nil }
+        return (mapped.position, range.end == nil ? nil : mapped.length)
+    }
+
     func setCaptureSeconds(_ value: Double) {
         guard value.isFinite, (1...30).contains(value), value != captureSeconds, !busy, phase != .closed else { return }
+        // A duration the creator picks replaces the chat's length; its position stays.
+        chatRange?.end = nil
         if phase == .result, let asset = recordedAsset, ContextDemoOwnPicture.isPicture(asset.target), let document {
             // A chosen picture keeps its draft: only how long it shows changes.
             captureSeconds = value
@@ -480,7 +514,7 @@ enum ContextDemoUIError: Error {
             snapshot = expected
             self.document = document
             let position = try replacingPlacementID.flatMap { id in document.placements.first { $0.id == id }?.editedStartSeconds }
-                ?? model.contextDemoPlayheadPosition()
+                ?? chatPlacement()?.position ?? model.contextDemoPlayheadPosition()
             editedStart = (position * document.narration.sampleRate).rounded() / document.narration.sampleRate
             phase = .preparing
             let window = selectedWindow
@@ -568,7 +602,8 @@ enum ContextDemoUIError: Error {
                 self.recordedAsset = result.asset
                 self.previewURL = result.url
                 self.trimStart = 0
-                let available = min(result.asset.durationSeconds, max(0, document.narration.durationSeconds - self.editedStart))
+                let wanted = self.chatPlacement()?.length ?? .infinity
+                let available = min(result.asset.durationSeconds, wanted, max(0, document.narration.durationSeconds - self.editedStart))
                 self.trimEnd = floor(available * document.narration.sampleRate) / document.narration.sampleRate
                 self.phase = .result
                 self.operation = nil

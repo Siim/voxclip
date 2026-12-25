@@ -88,8 +88,18 @@ public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? StartSeconds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? EndSeconds = null);
 public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
+/// <summary>A chat link to a panel. A Mac's Open Context Demo link also carries the web address the creator wrote and a time range on
+/// the target clip's clock (v10 only, doc/spec/agent-chat-proposals.md); Windows keeps them unchanged and never makes one.</summary>
 public sealed record AgentLink(string Panel, string Label,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Url = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Start = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? End = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null)
+{
+    [JsonIgnore]
+    public bool HasContextDemoFields => Url is not null || Start is not null || End is not null || Source is not null;
+}
 public sealed record AgentChangeAlternate(string Id, string Label, IReadOnlyList<AgentPatch> Patch,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OfferId = null)

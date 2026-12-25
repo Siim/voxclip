@@ -370,7 +370,20 @@ extension AgentChatSession {
                 turn.offers.append(try AgentOfferCatalog.make(id: offerID, fields: result.fields, project: candidate))
             }
             if tool == .pointTo, let panel = result.fields["panel"]?.aiString, let label = result.fields["label"]?.aiString {
-                turn.addLink(.init(panel: panel, label: label, target: result.fields["target"]?.aiString))
+                // Open Context Demo fills in a web address only when the creator typed or pasted it in their own message
+                // (this request or its steers): never one from the transcript, a page, a skill or the model itself.
+                var address = result.fields["url"]?.aiString
+                if let given = address, !ContextDemoChatLink.isCreators(given, in: [run.turn.request.text] + run.steering.map(\.text)) {
+                    address = nil
+                    fields["url"] = nil
+                    fields["addressLeftOut"] = .string("That address isn't in the creator's message, so Context demo opens without it. Ask the creator to paste it there.")
+                }
+                let start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
+                // The range is on the open clip's clock unless the call names a clip.
+                let target = result.fields["target"]?.aiString ?? (start == nil ? nil : run.scope.clipID)
+                if start != nil, let target { fields["target"] = .string(target) }
+                turn.addLink(.init(panel: panel, label: label, target: target, url: address, start: start, end: end,
+                                   source: result.fields["source"]?.aiString))
             }
             if tool == .check {
                 turn.check = Self.readCheck(result.fields["checks"] ?? .null)

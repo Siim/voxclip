@@ -2354,7 +2354,20 @@ import VoxClipMedia
         case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
         case "settingsAI": openVoxClipSettings(pane: "ai")
         case "outline": shell.layout.explorerVisible = true
+        case "contextDemo": followContextDemo(link, clipID: clip?.id)
         default: break
+        }
+    }
+
+    /// Opens Context demo with the chat's address and range filled in (spec/agent-chat-proposals.md, "Open Context Demo"): the
+    /// playhead moves to the range's start so the creator sees it. Nothing loads, records or asks for permission until the
+    /// creator presses the panel's own buttons.
+    private func followContextDemo(_ link: AgentTurn.Link, clipID: String?) {
+        editor.openContextDemoJob()
+        guard let session = editor.contextDemoSession else { return }
+        session.fillFromChat(address: link.url, clipID: clipID, start: link.start, end: link.end, picture: link.source == "picture")
+        if let start = link.start, let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: clipID) {
+            editor.seek(source: scoped.sourceTime(min(start, scoped.duration)))
         }
     }
 

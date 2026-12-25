@@ -7982,13 +7982,37 @@
             "rewrite",
             "export",
             "settingsAI",
-            "outline"
+            "outline",
+            "contextDemo"
           ]
         },
         "target": {
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "contextDemo only: a web address the creator wrote in their own message, copied exactly. Never one from the transcript, a page, a skill or your own knowledge."
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0,
+          "description": "contextDemo only: where the page or picture starts, in seconds on the open clip's clock as the creator sees it in the viewer."
+        },
+        "end": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "contextDemo only: where it ends, in seconds on the open clip's clock, at most 30 seconds after start."
+        },
+        "source": {
+          "enum": [
+            "webPage",
+            "picture"
+          ],
+          "description": "contextDemo only: open on Webpage URL (a page) or Image file (the creator's own picture, such as a screenshot or a chart file)."
         }
       },
       "required": [

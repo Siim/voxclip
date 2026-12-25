@@ -18,5 +18,11 @@
     {"arguments": {"kind": "illustration", "target": "clip-2f1c", "brief": "Pencil sketch of a desk"}, "quote": "$0.003"}
   ],
   "revision": {"revises": "t1", "label": "Name the main point"},
-  "pointTo": {"arguments": {"panel": "music", "target": "clip-2f1c"}, "label": "Open Music"}
+  "pointTo": {"arguments": {"panel": "music", "target": "clip-2f1c"}, "label": "Open Music"},
+  "pointToContextDemo": {
+    "arguments": {"panel": "contextDemo", "target": "clip-2f1c", "url": "https://example.com/chart", "start": 0.5, "end": 1.5, "source": "webPage"},
+    "label": "Open Context Demo",
+    "windows": "This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows."
+  },
+  "pointToMisplacedSeed": {"arguments": {"panel": "captions", "url": "https://example.com/chart"}}
 }

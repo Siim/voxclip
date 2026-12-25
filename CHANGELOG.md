@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## Unreleased
 
 - Context demo can place your own picture, such as a chart screenshot, over your narration, shown whole in 16:9, 9:16 and 1:1.
+- Chat links to Context demo with the page address you wrote and the time range filled in, for a web page, an app window or your own picture. Nothing records until you press Start.
 
 ## 0.1.0-beta.1 - 2026-12-23
 

@@ -174,6 +174,16 @@ Spend and holds belong to the project that started the work. Switching projects 
 
 Rewrite records a bill without marking an offer bought until it has saved an asset. Unfinished work can be retried from the open Rewrite with a fresh approval against the remaining video cap. A phrase with a usable, current paid take is left out of the retry quote, cap hold, and generation. On Windows, changing the voice makes the earlier takes stale: the retry includes those phrases, but the paid audio is kept. If the video cap refuses another attempt, Rewrite shows the refusal inline; nothing new is sent or charged.
 
+## Open Context Demo (fix round 1, package C)
+
+The chat never visits links, reads the creator's files or captures anything itself. When the creator wants a web page, an app window or a picture over the video, the chat links to the place that does it: `point_to` with panel `contextDemo`, label **Open Context Demo**.
+
+The call may also carry `url`, `start` and `end`, and `source` (`webPage` or `picture`). `start` and `end` are seconds on the open clip's clock, as the creator sees it in the viewer, at most 30 seconds apart, both or neither; with no `target` the dispatch fills in the turn's clip. `url` must pass the Context demo address policy (https, or http only for this Mac, without sign-in details). A picture has no address. Other panels refuse these fields. The dispatch keeps an address only when the creator typed or pasted it in their own message (the request or a steer that went out in its run), character for character apart from surrounding punctuation or a missing `https://`: an address from the transcript, a page, a skill or the model is dropped, the link opens without it, and the tool result says `addressLeftOut` so the chat can ask the creator to paste it.
+
+Following the link opens Context demo on the starting point it names (Webpage URL with the address, or Image file), sets the capture duration to the length rounded up, and moves the playhead to the range's start. The panel shows “From the chat: 0:08–0:13.” The range maps from the clip's clock to the full edited narration through source time, as the panel maps the clip-local playhead (`ContextDemoChatLink.narrationRange`), when the creator reviews a capture or chooses a picture: the placement starts there and runs for the chat's length until the creator picks another duration, which keeps the position. Nothing loads, records or asks for permission until the creator presses the panel's own buttons.
+
+A link's `url`, `start`, `end` and `source` are written only in project schema v10 (ADR-R61); older builds refuse such a file as made with a newer VoxClip, and both readers refuse them on another panel, with half a range, or as an address on a picture. Windows has no recorder: there `point_to` for `contextDemo` returns no link, only `needsMac` (“This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows.”), which the chat passes on in one sentence. Windows keeps a Mac's link fields unchanged. Shared vectors: `fixtures/agent-chat/tool-cases.json` (`pointToContextDemo`) and `v10-cases.json` (`contextDemoLink` and three malformed links).
+
 ## Proposal bar
 
 The Make it postable planner uses prompt version 21 for its story-part join instructions and reply schemas.

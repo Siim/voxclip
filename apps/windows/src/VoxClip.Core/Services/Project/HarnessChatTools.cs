@@ -119,9 +119,18 @@ internal static class HarnessChatTools
         return fields;
     }
 
+    /// <summary>What point_to answers for Context demo on Windows, which has no recorder (doc/spec/agent-chat-proposals.md, "Open Context
+    /// Demo"): no link, and words the chat passes on.</summary>
+    public const string ContextDemoNeedsMac =
+        "This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows.";
+
     internal static HarnessResult PointTo(JsonElement fields)
     {
         var panel = Text(fields, "panel", 32);
+        var seeded = fields.TryGetProperty("url", out _) || fields.TryGetProperty("start", out _) || fields.TryGetProperty("end", out _) ||
+            fields.TryGetProperty("source", out _);
+        if (panel == "contextDemo") return new(new JsonObject { ["panel"] = panel, ["needsMac"] = ContextDemoNeedsMac });
+        if (seeded) throw new HarnessException("Use url, start, end and source only with panel contextDemo.");
         var label = panel switch
         {
             "captions" => "Open Captions", "music" => "Open Music", "rewrite" => "Open Rewrite", "export" => "Open Export",

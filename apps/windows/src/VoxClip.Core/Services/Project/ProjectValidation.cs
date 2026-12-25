@@ -509,6 +509,11 @@ internal static class ProjectValidation
                 (aim.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "mark" ||
                     aim.TryGetProperty("shape", out _) || aim.TryGetProperty("sourceSeconds", out _)))
                 throw Problem("agentThread", "picture marks need schema version 10");
+            if (turn.TryGetProperty("links", out var links) && links.ValueKind == JsonValueKind.Array)
+                foreach (var (link, l) in links.EnumerateArray().Select((link, l) => (link, l)))
+                    foreach (var field in (string[])["url", "start", "end", "source"])
+                        if (link.ValueKind == JsonValueKind.Object && link.TryGetProperty(field, out _))
+                            throw Problem($"agentThread/turns/{t}/links/{l}", "unknown field");
             if (turn.TryGetProperty("offers", out var offers) && offers.ValueKind == JsonValueKind.Array)
                 foreach (var (offer, o) in offers.EnumerateArray().Select((offer, o) => (offer, o)))
                     if (offer.ValueKind == JsonValueKind.Object && offer.TryGetProperty("musicShape", out _))

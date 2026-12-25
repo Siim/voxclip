@@ -144,7 +144,18 @@ import VoxClipMedia
                 Text(session.usesPicture ? "Show for \(Int(session.captureSeconds)) seconds" : "Capture up to \(Int(session.captureSeconds)) seconds")
             }
             .accessibilityIdentifier("voxclip.demo.duration")
+            if let range = session.chatRange {
+                Text(range.end.map { "From the chat: \(Self.clock(range.start))–\(Self.clock($0))." } ?? "From the chat: starts at \(Self.clock(range.start)).")
+                    .foregroundStyle(DesignValues.color("text.secondary"))
+                    .accessibilityIdentifier("voxclip.demo.chatRange")
+            }
         }
+    }
+
+    /// m:ss, as the chat writes times.
+    static func clock(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds.rounded(.down)))
+        return "\(whole / 60):" + String(format: "%02d", whole % 60)
     }
 
     private var windowPicker: some View {

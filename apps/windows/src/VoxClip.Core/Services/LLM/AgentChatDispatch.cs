@@ -503,7 +503,7 @@ public sealed partial class AgentChatSession
                     run.Checked = (live with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
                         HarnessChatTools.Strings(arguments, "targets", 8, 32));
                 }
-                if (tool == HarnessTool.PointTo)
+                if (tool == HarnessTool.PointTo && output["label"] is not null)
                 {
                     var link = new AgentLink(output["panel"]!.GetValue<string>(), output["label"]!.GetValue<string>(), AgentChatPrompt.String(output["target"]));
                     turn = turn with { Links = [.. turn.Links ?? [], link] };

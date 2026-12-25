@@ -132,6 +132,31 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public let panel: String
         public let label: String
         public let target: String?
+        /// Open Context Demo only, written in schema v10: the web address the creator wrote, a range in seconds on the
+        /// target clip's edited clock (the full take's with no target), and the starting point it opens on.
+        public let url: String?
+        public let start: Double?
+        public let end: Double?
+        /// `webPage` or `picture` (Image file).
+        public let source: String?
+
+        public init(panel: String, label: String, target: String?, url: String? = nil, start: Double? = nil, end: Double? = nil,
+                    source: String? = nil) {
+            self.panel = panel; self.label = label; self.target = target; self.url = url; self.start = start; self.end = end
+            self.source = source
+        }
+
+        var hasContextDemoFields: Bool { url != nil || start != nil || end != nil || source != nil }
+
+        /// Context demo fields only on contextDemo: an address of 1 to 2,048 characters (never with a picture), both ends of a
+        /// range of at most 30 seconds from 0 or neither, and a webPage or picture starting point.
+        var isValid: Bool {
+            guard hasContextDemoFields else { return true }
+            guard panel == "contextDemo", url.map({ (1...2048).contains($0.count) }) ?? true, (start == nil) == (end == nil),
+                  source.map({ ["webPage", "picture"].contains($0) }) ?? true, source != "picture" || url == nil else { return false }
+            guard let start, let end else { return true }
+            return start.isFinite && end.isFinite && start >= 0 && end > start && end - start <= ContextDemoChatLink.maximumSeconds
+        }
     }
 
     mutating func addLink(_ link: Link) {
