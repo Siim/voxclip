@@ -111,5 +111,34 @@ import Testing
         }
         #expect(compared > 400, "most drags were checked against the scan (\(compared))")
     }
+
+    /// Review 2 of 06053f491: validation orders word starts, not ends. With an end earlier than the word before's, a drag
+    /// selects what the full scan selected, both ways and with or without snapping.
+    @Test func wordEndsOutOfOrderSelectWhatTheScanSelected() async throws {
+        let app = try makeApp()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        var project = try makeProject(clip: false)
+        project.transcript?.words = [TimedWord(id: "A", text: "A", start: 0, end: 1.0),
+                                     TimedWord(id: "B", text: "B", start: 0.5, end: 0.7),
+                                     TimedWord(id: "C", text: "C", start: 0.8, end: 1.2)]
+        project.transcript?.durationSeconds = 2
+        project.media.source.durationSeconds = 2
+        project.edits = ProjectEdits()
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { model.close() }
+        await model.start()
+        try #require(model.words.map(\.id) == ["A", "B", "C"])
+        for axis in [TimelineAxis.source, .edited] {
+            for snap in [true, false] {
+                for (anchor, head) in [(0.05, 1.0), (1.0, 0.05)] {
+                    _ = model.selectTimeline(from: anchor, to: head, on: axis, snap: snap)
+                    let expected = try #require(scannedSelection(model, from: anchor, to: head, on: axis, snap: snap))
+                    #expect(model.selectedWordIDs == expected, "\(axis) snap \(snap) from \(anchor) to \(head)")
+                }
+            }
+        }
+        _ = model.selectTimeline(from: 0.05, to: 1.0, on: .source, snap: true)
+        #expect(model.selectedWordIDs == ["A"], "the scan's answer for the review's drag")
+    }
 }
 #endif

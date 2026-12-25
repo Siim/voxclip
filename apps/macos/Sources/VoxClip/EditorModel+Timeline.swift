@@ -264,6 +264,9 @@ extension EditorModel {
         if snap {
             first = timelineSelectionBoundary(source: sourceLower, start: true, on: axis)
             last = timelineSelectionBoundary(source: sourceUpper, start: false, on: axis)
+        } else if !timelineWordsInOrder {
+            first = words.firstIndex { $0.end > sourceLower }
+            last = words.lastIndex { $0.start < sourceUpper }
         } else {
             // The first word ending past the drag's start and the last starting before its end.
             let words = words
@@ -312,8 +315,8 @@ extension EditorModel {
     }
 
     /// The word nearest `source` by its start (`start`) or end among those the axis shows (on Edited, the uncut ones in the
-    /// scope), the first one on a tie. Words are in time order, as `trimIndex` and `word(at:)` read them, so a binary search
-    /// finds where `source` falls, and the answer is the nearest shown word on one side or the other.
+    /// scope), the first one on a tie. When starts and ends both run in time order (`timelineWordsInOrder`), a binary
+    /// search finds where `source` falls, and the answer is the nearest shown word on one side or the other.
     private func timelineSelectionBoundary(source: Double, start: Bool, on axis: TimelineAxis) -> Int? {
         // Snapshot once: per-word Observation reads dominate an hour-long drag otherwise.
         let words = words, cuts = cutWordIDs
@@ -321,6 +324,15 @@ extension EditorModel {
         let scope = axis == .edited ? scopeBounds ?? 0...(words.count - 1) : 0...(words.count - 1)
         func time(_ index: Int) -> Double { start ? words[index].start : words[index].end }
         func shown(_ index: Int) -> Bool { axis == .source || !cuts.contains(words[index].id) }
+        guard timelineWordsInOrder else {
+            // Out of order, the full scan answers.
+            var best: Int?, distance = Double.infinity
+            for index in scope where shown(index) {
+                let candidate = abs(time(index) - source)
+                if best == nil || candidate < distance { best = index; distance = candidate }
+            }
+            return best
+        }
         let split = firstTimelineWord(in: scope.lowerBound..<(scope.upperBound + 1)) { time($0) >= source }
         var probes = 0
         defer {
@@ -350,6 +362,16 @@ extension EditorModel {
         case let (nil, right?): return right
         case (nil, nil): return nil
         }
+    }
+
+    /// Whether every word starts and ends at or after the one before it, read once per project change. Validation orders
+    /// starts but lets a word end before the one before it ends; the searches here need both in order.
+    private var timelineWordsInOrder: Bool {
+        let words = words
+        if let memo = timelineWordsInOrderMemo, memo.revision == projectRevision, memo.count == words.count { return memo.inOrder }
+        let inOrder = zip(words, words.dropFirst()).allSatisfy { $0.start <= $1.start && $0.end <= $1.end }
+        timelineWordsInOrderMemo = (projectRevision, words.count, inOrder)
+        return inOrder
     }
 
     /// The first index in `range` where `isPast` holds, for a test that is false and then true along words in time order;

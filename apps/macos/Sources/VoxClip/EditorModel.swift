@@ -867,6 +867,9 @@ enum ScrubEnd {
     @ObservationIgnored var cutEdgeChoiceMemo: CutEdgeChoiceMemo?
     /// The Rewrite scopes with paid takes saved beside the project, read once per project change (EditorModel+CutEdges).
     @ObservationIgnored var savedPaidRewriteScopesMemo: [String]?
+    /// Whether the words' starts and ends both run in time order, as last read for a project revision and word count
+    /// (EditorModel+Timeline).
+    @ObservationIgnored var timelineWordsInOrderMemo: (revision: Int, count: Int, inOrder: Bool)?
     var savedRewriteDrafts: [RewriteSavedProposalStore.DraftNotice] = []
     @ObservationIgnored var announcedRewriteDraftScopes: Set<String> = []
     /// "Moved N cut edges into the quiet", shown in the edit bar while the edits are the ones Fix cut edges made.
