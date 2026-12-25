@@ -67,8 +67,8 @@ import VoxClipCore
     init(canvas: TimelineCanvasView) { self.canvas = canvas }
 
     func cancel(keepingAudioSelection: Bool = false) {
-        // A scrub cut short (torn down, its context changed) seeks nothing more; mouse-up and Escape land one first.
-        switch drag { case .scrub?, .overview?: model.endScrub(.retire); default: break }
+        // A scrub cut short (torn down, zoomed, on another axis) lands where the hand was. One already ended seeks nothing.
+        switch drag { case .scrub?, .overview?: model.endScrub(.land); default: break }
         drag = nil; context = nil; selection = nil; itemCommand = nil; pointer = nil; heldSnapKey = false
         markerPress = nil
         selectionBeforeDrag = nil
@@ -567,9 +567,8 @@ import VoxClipCore
             reconcile()
             if active || audioSelection != nil {
                 if case .marquee(_, let original, _)? = drag { model.selectTimelineItems(original) }
-                // Escape on the ruler goes on from the hand with an exact seek; the overview restores its saved place below.
-                if case .scrub? = drag { model.endScrub(.land) }
                 let saved = selectionBeforeDrag
+                // On the ruler this lands where the hand is; the overview then goes back to its saved place.
                 cancel()
                 if let saved { restoreDragSelection(saved) }
                 canvas.renderContent(); return true

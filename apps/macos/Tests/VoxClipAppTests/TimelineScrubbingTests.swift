@@ -289,6 +289,66 @@ import Testing
         try await continuesExactlyFrom31(rig)
     }
 
+    /// J goes back from the hand's place; what ends the drag after it (L, Escape) must not return to the hand.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func jDuringADragIsNotUndoneByTheHand(thenEscape: Bool) async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine
+        try await stuckAt31(rig)
+        rig.model.transport("j")
+        try #require(await engine.waitForStartCount(2))
+        #expect(engine.calls[1].exact)
+        let back = engine.calls[1].edited
+        #expect(back < 30 && back > 25, "three seconds back from the hand")
+
+        // The stuck 4 s seek returns: its worker must not go on to 31 s over J's seek.
+        engine.release(0)
+        engine.release(1)
+        try #require(await engine.waitForCompletions(2))
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - back) < 0.05)
+
+        if thenEscape {
+            #expect(rig.canvas.interaction.key(53, shift: false))
+            try rig.up(rig.rulerPoint(31))
+        } else {
+            rig.model.transport("l")
+            #expect(engine.isPlaying)
+        }
+        engine.tick(edited: back + 0.5)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - back - 0.5) < 0.05, "the clock goes on from J's place")
+        #expect(engine.calls.count == 2, "nothing seeks back to the hand")
+    }
+
+    /// Show Cuts and a zoom change the timeline under the hand without a rebuild: the drag ends where the hand was.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aViewChangeDuringAStuckDragLandsWhereTheHandWas(showsCuts: Bool) async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        try await stuckAt31(rig)
+        if showsCuts { rig.model.toggleShowsCuts(); rig.canvas.renderContent() } else { rig.canvas.zoom(by: 2) }
+        try rig.up(rig.rulerPoint(20))
+        try await continuesExactlyFrom31(rig)
+    }
+
+    /// While the recording is being bound again the preview takes no seeks: a drag moves nothing, and the needle follows
+    /// the replacement's clock.
+    @Test(.timeLimit(.minutes(1))) func aDragWhileTheRecordingIsBoundAgainMovesNothing() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine, before = rig.model.playhead
+        rig.model.rebindRecordingPreview()
+        try #require(rig.model.playbackRecordingHold != nil)
+        try rig.down(rig.rulerPoint(4))
+        try rig.drag(rig.rulerPoint(31))
+        try rig.up(rig.rulerPoint(31))
+        #expect(rig.model.playhead == before)
+        engine.tick(edited: 12)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 12) < 0.05, "the needle follows the clock")
+        #expect(engine.calls.isEmpty, "no seek reaches the preview being replaced")
+    }
+
     @Test(.timeLimit(.minutes(1))) func undoDuringAStuckDragHandsTheHandToTheRebuild() async throws {
         let rig = try await rig()
         defer { rig.tearDown() }

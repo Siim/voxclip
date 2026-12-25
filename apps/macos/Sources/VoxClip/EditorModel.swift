@@ -16,12 +16,12 @@ enum PreviewScrub { case drag, land }
 
 /// How a scrub ends (`EditorModel.endScrub`).
 enum ScrubEnd {
-    /// Let go, Escape on the ruler, or a rebuild taking the hand's place: an exact seek there, which the clock waits for
-    /// while nothing plays.
+    /// Let go, a drag cut short (Escape on the ruler, the canvas torn down, zoomed, panned or on another axis), or a rebuild
+    /// taking the hand's place: an exact seek there, which the clock waits for while nothing plays.
     case land
     /// Plain Space or L: an exact seek there, and playback goes on from it.
     case resume
-    /// Leaving, Shift-Space, a canvas torn down or changed under the drag, Escape on the overview: no seek.
+    /// Leaving, a revert, Shift-Space: no seek.
     case retire
 }
 
@@ -1244,6 +1244,7 @@ enum ScrubEnd {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        endScrub(.retire)
         cancelEffectRetrack()
         agentChat.resetOnReload()
         syncVideoSpendProject()
@@ -2402,13 +2403,17 @@ enum ScrubEnd {
     func seekPreview(edited: Double, source: Double, on timeline: RenderTimeline? = nil,
                      stop: Double? = nil, play: Bool = false) {
         guard let origin = timeline ?? renderTimeline else { return }
+        // Any seek of its own (J, an arrow key, a word) takes the place of a hand still down: what ends the drag later
+        // must not go back to it.
+        scrub = nil
         previewStop = nil
         seekIntent &+= 1
         let intent = seekIntent
         Task { [weak self] in
-            guard let self, isCurrentSeek(intent) else { return }
-            // A scrub's landing seek gives the needle back to the player's clock however it ends.
+            guard let self else { return }
+            // A scrub's landing seek gives the needle back to the player's clock however it ends, even if it never starts.
             defer { if scrub?.landing == intent { scrub = nil } }
+            guard isCurrentSeek(intent) else { return }
             let installed = preview.installedTimeline ?? origin
             do {
                 try await preview.seek(to: edited, on: origin, exact: true)
@@ -2430,9 +2435,11 @@ enum ScrubEnd {
     /// A step of a ruler or overview scrub, at `edited` on the open clip's clock. The needle and readout show the hand
     /// there at once, on the timeline on screen (in a Before preview, the one playing); only the seek goes onto the
     /// preview still installed. While the hand drags, one worker seeks coarsely (±0.1 s) toward its latest place until it
-    /// has caught up, so drag seeks never cancel each other. Letting go ends the drag (`endScrub`).
+    /// has caught up, so drag seeks never cancel each other. Letting go ends the drag (`endScrub`). While the preview
+    /// takes no seeks (`takesSeeks`), the hand moves nothing, as for any other seek.
     func scrubPreview(edited: Double, source: Double, _ step: PreviewScrub) {
         guard let origin = renderTimeline else { return }
+        guard takesSeeks else { scrub = nil; previewStop = nil; seekIntent &+= 1; return }
         let shown = preview.installedTimeline.flatMap { $0 == beforePreviewTimeline ? $0 : nil } ?? origin
         let time = origin.seekTime(edited, on: shown)
         publishPlaybackPosition(edited: time, source: shown == origin ? source : shown.sourceTime(time), on: shown)
@@ -2459,6 +2466,7 @@ enum ScrubEnd {
     /// Where worker `worker` seeks next: the hand's latest place, or nil once it has caught up or was retired.
     private func nextScrubTarget(_ worker: UInt64) -> (edited: Double, timeline: RenderTimeline)? {
         guard var hand = scrub, hand.worker == worker, hand.landing == nil else { return nil }
+        guard takesSeeks else { scrub = nil; return nil }
         defer { scrub = hand }
         guard hand.waiting else { hand.worker = nil; return nil }
         hand.waiting = false
@@ -2565,9 +2573,10 @@ enum ScrubEnd {
         }
     }
 
-    private func isCurrentSeek(_ intent: UInt64) -> Bool {
-        seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil
-    }
+    private func isCurrentSeek(_ intent: UInt64) -> Bool { seekIntent == intent && !Task.isCancelled && takesSeeks }
+
+    /// Whether the preview takes a seek: not while the project is left, nor while its recording is being bound again.
+    private var takesSeeks: Bool { !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil }
 
     private func setPreviewStop(_ stop: Double, from origin: RenderTimeline, on installed: RenderTimeline) {
         previewStop = origin.seekTime(stop, on: installed, rangeEnd: true)
