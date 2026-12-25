@@ -1119,9 +1119,13 @@ public enum AgentTurns {
         project.agentThread = nil
         // Only the patch roots are read from a patch document (here, and by `project(from:basedOn:)`), and every field of
         // a project encodes on its own: the transcript, spoken recordings, AI results and notes (most of a long take's
-        // document) are left out rather than encoded and thrown away.
-        project.transcript = nil
-        project.media.spokenSources = nil
+        // document) are left out rather than encoded and thrown away. The words stay when the encoder checks something
+        // against them: a caption translation's or an effect's words, or a motion cue's end on a later recording's clock.
+        if project.captionTranslations.isEmpty, !project.clipEffects.contains(where: { $0.wordIds != nil }),
+           project.media.spokenSources == nil || project.motionCues.isEmpty {
+            project.transcript = nil
+            project.media.spokenSources = nil
+        }
         project.ai = ProjectAI()
         project.notes = []
         ProjectJSONCounters.count(\.patchDocuments)
