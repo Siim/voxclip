@@ -10,7 +10,12 @@ extension PersonMasks {
     /// `Cache/<contentKey>/masks/`, only for a well-formed key (the cache's lowercase SHA-256) and only through real
     /// folders, made one level at a time like the frame analysis's. Nil when that is not possible.
     public static func cacheFolder(contentKey: String, locations: DataLocations, create: Bool) -> URL? {
-        guard let entry = try? CacheStore(locations: locations).entryDirectory(contentKey: contentKey) else { return nil }
+        cacheFolder(contentKey: contentKey, cache: locations.cache, create: create)
+    }
+
+    /// `cacheFolder` in the cache folder `cache` (`DataLocations.cache`).
+    public static func cacheFolder(contentKey: String, cache: URL, create: Bool) -> URL? {
+        guard let entry = try? CacheStore(cache: cache).entryDirectory(contentKey: contentKey) else { return nil }
         let root = entry.deletingLastPathComponent()
         if !CacheStore.isRealDirectory(root) {
             guard create, (try? FileManager.default.attributesOfItem(atPath: root.path)) == nil,

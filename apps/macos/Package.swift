@@ -62,6 +62,7 @@ let package = Package(
         .testTarget(name: "VoxClipSceneClientTests", dependencies: ["VoxClipSceneClient"], exclude: ["sandbox-no-network.entitlements"],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
         // The drawn scene frames (VoxClipMedia/Scenes): the cache's files and keys, the scenes' folders, and drawing pages.
-        .testTarget(name: "VoxClipScenesTests", dependencies: ["VoxClipMedia", "VoxClipSceneClient"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "VoxClipScenesTests", dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipSceneClient", "PersonMaskTestSupport"],
+                    swiftSettings: [.swiftLanguageMode(.v6)]),
     ]
 )

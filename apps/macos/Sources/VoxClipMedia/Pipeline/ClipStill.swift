@@ -102,6 +102,7 @@ public final class ClipStillFrame: @unchecked Sendable {
     public func markedImage(_ aim: AgentAim) async throws -> LLMImage? {
         guard let shape = aim.shape, let seconds = aim.seconds else { return nil }
         let shown = shape.mapped(controls: instruction.request.clipControls, crop: try markGeometry())
+        try await prepareScene()
         let image = try await Self.image(request().rendered(by: Self.compositor, instruction: instruction))
         let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in Self.draw(shown, in: context, size: size) }
         return Self.markedImage(jpeg, seconds: seconds)
@@ -152,8 +153,19 @@ public final class ClipStillFrame: @unchecked Sendable {
     public func still(colorOf controls: ProjectClipControls?) async throws -> CGImage {
         var render = instruction.request
         render.clipControls = Self.colour(of: controls, over: render.clipControls)
+        try await prepareScene()
         let buffer = try await request().rendered(by: Self.compositor, instruction: instruction.forStill(request: render))
         return try Self.image(buffer)
+    }
+
+    /// A still shows the clip's scene as the export does: the frame's chunk and person mask are made first. A preview's
+    /// still that can't make them shows what is drawn; an export's fails.
+    private func prepareScene() async throws {
+        guard let scene = instruction.scene, let n = scene.frame(at: renderedTime, size: size) else { return }
+        do { try await scene.prepare(still: n) } catch {
+            if scene.forPreview, !(error is CancellationError) { return }
+            throw error
+        }
     }
 
     /// `framing` with the look, adjustments and grade of `colour` (none when nil); nil when nothing is left to render.

@@ -172,6 +172,8 @@ public enum RenderCallerInputs {
             }
         }
         result.reduceMotion = request.forPreview && reduceMotion
+        result.scene = SceneRenderInput.resolve(project: project, clipID: clipID, timeline: result.timeline, speed: result.speedTiming,
+                                                output: result.output, dataRoot: dataRoot)
         result.contextDemo = nil
         result.contextDemoRoot = nil
         if let document = project.contextDemo {

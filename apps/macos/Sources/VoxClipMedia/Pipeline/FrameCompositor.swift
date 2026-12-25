@@ -6,6 +6,7 @@ import ImageIO
 import Metal
 import Synchronization
 import VoxClipCore
+import VoxClipSceneClient
 
 /// A preview item's compositor failures (design.md §5.4.4 g): the compositor reports each failed or degraded preview frame
 /// with its fixed reason, and the item's owner hears about the first one only. Exports never get one.
@@ -121,6 +122,10 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         let crop: CGRect
         let editedTime: Double
         let sourceTime: Double
+        /// The camera picture's extent once upright, before the clip's flip and turns: a person mask is laid over it.
+        var upright: CGRect = .zero
+        /// How much of the camera picture is covered here (0 to 1): a context demo replaces it, an illustration fades over it.
+        var cover: Double = 0
     }
 
     static func framedPicture(_ request: any CompositorFrame, instruction: RenderInstruction) throws -> FramedPicture {
@@ -133,7 +138,9 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         let editedTime = instruction.request.speedTiming.edited(request.compositionTime.seconds)
         let cameraImage = try Self.cameraImage(source, profile: instruction.sourceLogProfile, choice: instruction.sourceLogChoice,
             dLogMLUT: instruction.request.dLogMLUT, library: instruction.request.cameraLUTLibrary)
-        var image = ClipPicture.orient(cameraImage.oriented(instruction.orientation), controls: controls)
+        let upright = cameraImage.oriented(instruction.orientation)
+        var cover = 0.0
+        var image = ClipPicture.orient(upright, controls: controls)
         let sourceExtent = image.extent
         let aspectCrop = Self.aspectCrop(source: image.extent, output: size, controls: controls, part: instruction.partReframe)
         var crop = aspectCrop
@@ -181,10 +188,15 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
             }
             let captured = CIImage(cvPixelBuffer: demo).oriented(layer.orientation)
             image = CompositionFrameGeometry.fill(captured, crop: Self.centerCrop(source: captured.extent, output: size), output: size)
+            cover = 1
         }
         let sourceTime = instruction.request.timeline.sourceTime(editedTime)
-        if let illustration = instruction.effects?.illustration(at: sourceTime, output: size, over: image) { image = illustration }
-        return FramedPicture(image: image, sourceExtent: sourceExtent, crop: crop, editedTime: editedTime, sourceTime: sourceTime)
+        if let illustration = instruction.effects?.illustration(at: sourceTime, output: size, over: image) {
+            image = illustration
+            if instruction.scene != nil { cover = max(cover, instruction.effects?.illustrationCover(at: sourceTime) ?? 0) }
+        }
+        return FramedPicture(image: image, sourceExtent: sourceExtent, crop: crop, editedTime: editedTime, sourceTime: sourceTime,
+                             upright: upright.extent, cover: cover)
     }
 
     private static func cameraImage(_ source: CVPixelBuffer, profile: CameraLogProfile? = nil, choice: String? = nil,
@@ -206,11 +218,13 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
     }
 
     /// The whole picture before captions and the disclosure: the framed picture, the grade, Ask Claude's picture effects,
-    /// the motion crop, companion footage, the finish (vignette and grain), the creator's own picture and the frame effects
-    /// (titles and stickers).
+    /// the motion crop, companion footage, the finish (vignette and grain), a scene's `under` and `behind` layers with the
+    /// person in front of them, the creator's own picture, the scene's `front` layer and the frame effects (titles and
+    /// stickers). Doc/spec/scenes.md section 18 has the scene's rules.
     static func compose(_ request: any CompositorFrame, instruction: RenderInstruction) throws -> CIImage {
         let size = request.renderSize
         let framed = try framedPicture(request, instruction: instruction)
+        var cover = framed.cover
         var image = framed.image
         let (editedTime, sourceTime, crop) = (framed.editedTime, framed.sourceTime, framed.crop)
         let controls = instruction.request.clipControls
@@ -258,6 +272,8 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
             let opacity = MusicMix.fadeFactor(at: editedTime - layer.output.start.seconds, duration: layer.output.duration.seconds,
                                               fadeIn: layer.fadeIn, fadeOut: layer.fadeOut)
             image = Self.dissolve(cutaway, over: image, opacity: opacity)
+            // A cutaway or a stacked video takes the camera's place; one in a marked region leaves the camera shown.
+            if layer.region == nil { cover = max(cover, opacity) }
         }
         if let controls {
             // The finish acts on the output frame by pixel and rendered frame index, so a motion cue doesn't zoom it and it
@@ -272,6 +288,11 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 image = try ClipPicture.finish(image, recipe: recipe, width: width, height: height, frameIndex: index, hole: hole)
             }
         }
+        let sceneFrame = instruction.scene?.frame(at: request.compositionTime, size: size)
+        if let scene = instruction.scene, let n = sceneFrame, instruction.demoLayer?.whole != true, cover < 1 {
+            image = try Self.sceneBehind(image, scene: scene, frame: n, framed: framed, instruction: instruction, size: size,
+                                         motionCrop: motionCrop(motion, size: size), visible: 1 - cover)
+        }
         if let layer = instruction.demoLayer, layer.whole {
             // The creator's own picture shows whole and as it is: over the clip's look, its zoom, the footage and the finish,
             // before titles, captions and the disclosure, so a chart keeps its colours and its edges (review 2c).
@@ -279,6 +300,10 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 throw FrameFailure(reason: .demoFrame, error: VoxClipError.decodeFailed("Missing context-demo video frame"))
             }
             image = CompositionFrameGeometry.whole(CIImage(cvPixelBuffer: demo).oriented(layer.orientation), output: size)
+        }
+        if let scene = instruction.scene, let n = sceneFrame, let front = try Self.sceneLayer(scene, .front, frame: n, size: size) {
+            // `front` stays over whatever covers the camera.
+            image = front.composited(over: image)
         }
         if let effects = instruction.effects {
             let timeline = instruction.request.timeline
@@ -289,6 +314,40 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                                   overlayFailed: { instruction.previewFailures?.report(.title) })
         }
         return image
+    }
+
+    /// One layer of the scene's frame `n`; nil when it shows nothing. A frame not drawn yet is left out of a preview and
+    /// fails an export, which draws every frame first.
+    static func sceneLayer(_ scene: SceneFrames, _ layer: SceneLayer, frame n: Int, size: CGSize) throws -> CIImage? {
+        switch scene.image(layer, frame: n, output: size) {
+        case .none: return nil
+        case .image(let image): return image
+        case .missing:
+            if scene.forPreview { return nil }
+            throw FrameFailure(reason: .frameBuffer, error: VoxClipError.exportFailed("The scene's graphics for frame \(n) are not drawn."))
+        }
+    }
+
+    /// `under` and `behind` over the finished picture with the person in front of them, faded with the camera
+    /// (`visible` is how much of it shows). The mask goes through every move the camera picture went through, none of
+    /// its colour steps. Without anybody there the layers are simply on the video; a preview whose mask is not made yet
+    /// leaves both out rather than cover the person.
+    static func sceneBehind(_ image: CIImage, scene: SceneFrames, frame n: Int, framed: FramedPicture, instruction: RenderInstruction,
+                            size: CGSize, motionCrop: CGRect?, visible: Double) throws -> CIImage {
+        let under = try sceneLayer(scene, .under, frame: n, size: size), behind = try sceneLayer(scene, .behind, frame: n, size: size)
+        guard under != nil || behind != nil else { return image }
+        let layer = [under, behind].compactMap { $0 }.reduce(CIImage.empty()) { $1.composited(over: $0) }
+        let shown: CIImage
+        switch try scene.person(at: framed.sourceTime) {
+        case .notMade: return image
+        case .nobody: shown = layer.composited(over: image).cropped(to: image.extent)
+        case .mask(let frame):
+            var mask = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)
+            mask = CompositionFrameGeometry.fill(mask, crop: framed.crop, output: size)
+            if let motionCrop { mask = CompositionFrameGeometry.fill(mask, crop: motionCrop, output: size) }
+            shown = PersonMaskComposite.behind(video: image, layer: layer, mask: mask)
+        }
+        return dissolve(shown, over: image, opacity: visible)
     }
 
     static func dissolve(_ foreground: CIImage, over background: CIImage, opacity: Double) -> CIImage {
@@ -326,6 +385,11 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 failures.report(reason)
                 finishMarked(buffer)
             } else { request.finish(with: error) }
+        }
+        if instruction.scene?.input.captions == .hidden {
+            // The clip's scene draws its own words (doc/spec/scenes.md section 18); the disclosure still shows.
+            finishMarked(output)
+            return
         }
         if let layout = instruction.request.captionLayout {
             do {
@@ -495,6 +559,8 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     let storyLayer: StoryPictureLayer?
     /// A still's capture (`ClipStillFrame.capture`): the compositor keeps the decoded frames and draws nothing.
     let stillCapture: ClipStillCapture?
+    /// The clip's scene, shared by every instruction of one composition; nil without one.
+    let scene: SceneFrames?
 
     public convenience init(timeRange: CMTimeRange, sourceTrackID: CMPersistentTrackID, request: RenderRequest) {
         self.init(timeRange: timeRange, sourceTrackID: sourceTrackID, request: request, orientation: .up, rasterizer: nil)
@@ -507,7 +573,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
          videoZoom: Double = 1, videoAnchorX: Double = 0.5, videoAnchorY: Double = 0.5, partReframe: ReframeSettings? = nil,
          lipsyncLayers: [LipsyncVideoLayer] = [], colorCorrection: (scale: Double, bias: Double)? = nil, effects: EffectFrames? = nil,
          previewFailures: PreviewFrameFailures? = nil, captionDrawHook: CaptionLayoutDraw? = nil, footage: FootageLayer? = nil,
-         stillCapture: ClipStillCapture? = nil, storyLayer: StoryPictureLayer? = nil) {
+         stillCapture: ClipStillCapture? = nil, storyLayer: StoryPictureLayer? = nil, scene: SceneFrames? = nil) {
         self.timeRange = timeRange; self.sourceTrackID = sourceTrackID; self.request = request
         self.orientation = orientation; self.rasterizer = rasterizer; self.legacyRasterizer = legacyRasterizer
         self.disclosure = disclosure; self.demoLayer = demoLayer; self.contextDemoLease = contextDemoLease
@@ -521,6 +587,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
         self.footage = footage
         self.storyLayer = storyLayer
         self.stillCapture = stillCapture
+        self.scene = scene
         self.sourceLogProfile = sourceLogProfile
         self.sourceLogChoice = sourceLogChoice
         self.recordingLogProfiles = recordingLogProfiles
@@ -535,7 +602,8 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
             legacyRasterizer: legacyRasterizer, disclosure: disclosure, demoLayer: demoLayer,
             contextDemoLease: contextDemoLease, videoZoom: videoZoom, videoAnchorX: videoAnchorX, videoAnchorY: videoAnchorY,
             partReframe: partReframe, lipsyncLayers: lipsyncLayers, colorCorrection: colorCorrection, effects: effects,
-            previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture, storyLayer: storyLayer)
+            previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture, storyLayer: storyLayer,
+            scene: scene)
     }
 
     func captionBand(at time: Double, output: CGSize) -> ClipEffect.Rect? {
