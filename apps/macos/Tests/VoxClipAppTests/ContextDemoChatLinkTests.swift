@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 import VoxClipCore
+import VoxClipTestSupport
 @testable import VoxClipMedia
 @testable import VoxClip
 
@@ -101,6 +102,44 @@ struct ContextDemoChatLinkTests {
         session.setCaptureSeconds(3)
         #expect(session.chatRange?.end == nil && session.chatRange?.start == 0.25)
         #expect(abs(session.trimEnd - 3) <= 1 / rate)
+    }
+
+    /// Review 2c, finding 2: an answer button sends the model's own option, so its address never fills in the panel; the same
+    /// words typed in the composer do.
+    @Test(.timeLimit(.minutes(5))) func anAnswerButtonsAddressStaysOutAndTheSameTypedAnswerFillsItIn() async throws {
+        let address = "https://example.org/chart"
+        let asking: JSONValue = .object([
+            "say": .string("Which page?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Which page should go over this?"), "answers": .array([.string("Use \(address)"), .string("Skip")])]),
+        ])
+        let pointing: JSONValue = .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([
+            .object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "url": .string(address)])])])])
+        let done: JSONValue = .object(["say": .string("Open Context Demo is ready."), "done": .bool(true), "calls": .array([])])
+        let connector = ScriptedConnector(replies: [asking, pointing, done, pointing, done])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-chat-answer-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let project = try ProjectJSON.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        let chat = editor.agentChat
+        chat.draft = "Put a chart page over this sentence."
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        let question = try #require(chat.openQuestions.first)
+        #expect(await chat.answer("Use \(address)", to: question.turn))
+        await chat.waitUntilIdle()
+        #expect(editor.project.agentThread?.turns.last?.links?.first.map { $0.panel == "contextDemo" && $0.url == nil } == true)
+        chat.draft = "Use \(address)"
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 5)
+        #expect(editor.project.agentThread?.turns.last?.links?.first?.url == address)
     }
 }
 #endif

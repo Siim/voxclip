@@ -1,11 +1,34 @@
 {
-  "about": "The creator's own web addresses in chat text (spec/agent-chat-proposals.md, \"Open Context Demo\"). texts: the addresses each message holds, in order and once each, without surrounding punctuation. history: a thread longer than the 30 turns the agent sees; the addresses the creator wrote in the turns left out come first as {creatorAddresses}, never one from a run entry or an agent summary.",
+  "about": "The creator's own web addresses in chat text (spec/agent-chat-proposals.md, \"Open Context Demo\"). texts: the addresses a message holds, in order and once each: each word between white space, as written, without the punctuation around it (a closing bracket stays when the word opens it too); with https:// or http:// any host, without a scheme only a dotted host or an IPv4 address (IPv6 needs the scheme); exact scalars, no Unicode normalising. matches (Mac only: Windows makes no Open Context Demo link): whether the address a link gives is one of those in the creator's messages, or one written without a scheme with https:// or http:// in front. history: a thread longer than the 30 turns the agent sees; the addresses the creator typed in the turns left out come first as {creatorAddresses}, never one from a run entry, an agent summary or a request an answer button sent (writtenByCreator false).",
   "texts": [
     {"text": "https://example.com/startups/revenue", "addresses": ["https://example.com/startups/revenue"]},
     {"text": "Put the chart from https://example.com/a, and this one (https://example.com/b).", "addresses": ["https://example.com/a", "https://example.com/b"]},
     {"text": "Twice: https://example.com/a https://example.com/a", "addresses": ["https://example.com/a"]},
     {"text": "HTTPS://Example.com/Caps and http://localhost:3000/chart", "addresses": ["HTTPS://Example.com/Caps", "http://localhost:3000/chart"]},
-    {"text": "example.com/no-scheme, www.example.com and https:// stay out", "addresses": []}
+    {"text": "Show the chart here, the chart page, https:// alone", "addresses": []},
+    {"text": "https://chart has a scheme, so its one-word host counts", "addresses": ["https://chart"]},
+    {"text": "example.com/no-scheme and www.example.com count without a scheme", "addresses": ["example.com/no-scheme", "www.example.com"]},
+    {"text": "Local: 192.168.1.20:8080/chart, http://[::1]:3000/chart and [::1]:3000/chart", "addresses": ["192.168.1.20:8080/chart", "http://[::1]:3000/chart"]},
+    {"text": "Words with dots: e.g. i.e. 3.14 v1.2 -bad-.com me@example.com 999.1.1.1 ftp://example.com/file", "addresses": []},
+    {"text": "Paste https://example.org/Chart_(2026) here", "addresses": ["https://example.org/Chart_(2026)"]},
+    {"text": "(https://example.org/Chart_(2026)).", "addresses": ["https://example.org/Chart_(2026)"]},
+    {"text": "See it [https://example.org/a]! Or \u201chttps://example.org/b\u201d?", "addresses": ["https://example.org/a", "https://example.org/b"]},
+    {"text": "Composed https://example.org/caf\u00e9 and decomposed https://example.org/cafe\u0301", "addresses": ["https://example.org/caf\u00e9", "https://example.org/cafe\u0301"]},
+    {"text": "Only ASCII letters make a scheme: http\u017f://example.org/x", "addresses": []}
+  ],
+  "matches": [
+    {"messages": ["Show the chart here"], "url": "https://chart", "creators": false},
+    {"messages": ["example.com/chart"], "url": "https://example.com/chart", "creators": true},
+    {"messages": ["chart.example.com"], "url": "https://chart.example.com", "creators": true},
+    {"messages": ["e.g. the chart"], "url": "https://e.g", "creators": false},
+    {"messages": ["The chart is at https://example.com/startups/revenue."], "url": "https://example.com/startups/revenue", "creators": true},
+    {"messages": ["The chart is at https://example.com/startups/revenue."], "url": "https://example.com/startups/revenue.", "creators": false},
+    {"messages": ["Paste https://example.org/Chart_(2026)"], "url": "https://example.org/Chart_(2026)", "creators": true},
+    {"messages": ["Paste https://example.org/Chart_(2026)"], "url": "https://example.org/Chart_(2026", "creators": false},
+    {"messages": ["https://example.org/caf\u00e9"], "url": "https://example.org/caf\u00e9", "creators": true},
+    {"messages": ["https://example.org/caf\u00e9"], "url": "https://example.org/cafe\u0301", "creators": false},
+    {"messages": ["HTTPS://Example.com/Caps"], "url": "https://Example.com/Caps", "creators": false},
+    {"messages": ["First message", "then https://example.com/second"], "url": "https://example.com/second", "creators": true}
   ],
   "history": {
     "turns": 35,
@@ -16,6 +39,8 @@
     "runTurn": 2,
     "runText": "Find Clips https://example.com/run-entry",
     "summaryTurn": 3,
-    "summaryText": "A chart like https://example.com/agent-summary would fit."
+    "summaryText": "A chart like https://example.com/agent-summary would fit.",
+    "answerTurn": 4,
+    "answerText": "Use https://example.com/button-answer"
   }
 }

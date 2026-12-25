@@ -1295,7 +1295,9 @@ import VoxClipMedia
         syncProject()
         sending += 1
         defer { sending -= 1 }
-        var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words.
+        var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit,
+                                        writtenByCreator: fromComposer)
         if fromComposer, !busy, openQuestions.isEmpty {
             let sequence = session.nextSequence()
             request.acceptance = sequence

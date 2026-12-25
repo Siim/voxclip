@@ -1067,8 +1067,8 @@ public sealed partial class AgentChatSession
             .Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && (!NeverSent(turn) || turn.Events.Count > 0))
             .ToArray();
         // The creator's own addresses outlive the window: the turns it leaves out pass on only the addresses they wrote.
-        var addresses = turns.SkipLast(30).Where(turn => turn.Kind == AgentTurnKind.Agent && !NeverSent(turn))
-            .SelectMany(turn => ContextDemoChatLink.Addresses(turn.Request.Text)).Distinct(StringComparer.Ordinal).TakeLast(20).ToArray();
+        var earlier = turns.SkipLast(30).Where(turn => turn.Kind == AgentTurnKind.Agent && !NeverSent(turn) && turn.Request.WrittenByCreator);
+        var addresses = ContextDemoChatLink.Addresses(string.Join("\n", earlier.Select(turn => turn.Request.Text))).TakeLast(20).ToArray();
         var carried = addresses.Length == 0 ? [] : new JsonNode[] { new JsonObject { ["creatorAddresses"] = new JsonArray([.. addresses.Select(address => (JsonNode)address)]) } };
         turns = turns.TakeLast(30).ToArray();
         return new([.. carried, .. turns.Select((turn, index) =>

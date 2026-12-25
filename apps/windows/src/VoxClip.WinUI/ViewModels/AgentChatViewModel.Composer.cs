@@ -628,7 +628,8 @@ internal sealed partial class AgentChatViewModel
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
-        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit);
+        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words.
+        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit) { WrittenByCreator = true };
         ChosenSkill = null;
         ChosenStyleKit = null;
         Draft = "";

@@ -7,44 +7,122 @@ public enum ContextDemoChatLink {
     /// The longest range a link may fill in: the panel's longest capture.
     public static let maximumSeconds: Double = 30
 
-    /// The messages the creator wrote in this chat: the request text of each turn they sent (kind `agent`; a taken steer is
-    /// not saved, so earlier steers are gone), this request and the steers that went out in its run. Never the agent's
-    /// summaries, questions or labels, a run entry such as Find Clips, the transcript, pages, skills or tool results.
-    public static func creatorMessages(thread: AgentThread?, request: String, steers: [String]) -> [String] {
-        (thread?.turns ?? []).filter { $0.kind == .agent }.map(\.request.text) + [request] + steers
+    /// The messages the creator wrote in this chat: the text of each request they typed or pasted in the composer
+    /// (`writtenByCreator`), earlier turns' and this one's, and the steers they typed into this run. Text an answer button or a
+    /// chip sent is the model's or the app's, even after it waited in the queue, and a request reloaded from the file or the
+    /// saved queue can't be told apart, so neither counts (a taken steer is not saved, so earlier steers are gone too). Never
+    /// the agent's summaries, questions or labels, a run entry such as Find Clips, the transcript, pages, skills or tool results.
+    public static func creatorMessages(thread: AgentThread?, request: AgentTurn.Request, steers: [AgentTurn.Request]) -> [String] {
+        ((thread?.turns ?? []).filter { $0.kind == .agent }.map(\.request) + [request] + steers).filter(\.writtenByCreator).map(\.text)
     }
 
-    /// Whether `address` is one the creator typed or pasted in one of `messages`, character for character. Surrounding
-    /// punctuation is not part of it (“see https://example.com/chart.” counts for https://example.com/chart), and a link may
-    /// add the https:// or http:// the creator left off. An address from the transcript, a page, a skill or the model is not
-    /// in the creator's messages, so it never counts.
+    /// Whether `address` is one the creator wrote in one of `messages`: exactly one of `addresses(in:)`, scalar for scalar
+    /// with no Unicode normalising, or one written without its scheme with https:// or http:// in front. An address from the
+    /// transcript, a page, a skill or the model is not in the creator's messages, so it never counts.
     public static func isCreators(_ address: String, in messages: [String]) -> Bool {
-        guard !address.isEmpty else { return false }
-        let bare = ["https://", "http://"].first { address.lowercased().hasPrefix($0) }.map { String(address.dropFirst($0.count)) }
-        return messages.contains { message in
-            tokens(message).contains { token in token == address || (bare.map { !$0.isEmpty && token == $0 } ?? false) }
+        let given = Array(address.unicodeScalars)
+        guard !given.isEmpty else { return false }
+        return addresses(in: messages.joined(separator: "\n")).contains { written in
+            let scalars = Array(written.unicodeScalars)
+            if scalars == given { return true }
+            return scheme(of: scalars) == nil && ["https://", "http://"].contains { Array($0.unicodeScalars) + scalars == given }
         }
     }
 
-    /// The web addresses written in `text`, in order and once each: the words that start with https:// or http://, without
-    /// surrounding punctuation. Shared vectors: `shared/fixtures/agent-chat/creator-addresses.json`.
+    /// The one answer to which addresses the creator wrote in `text`, in order and once each (scalar for scalar). Each word
+    /// between Unicode white space is taken as written, then only the punctuation around it goes: leading `( [ { < " ' “ ‘ «`,
+    /// trailing `. , ; : ! ? " ' ” ’ »`, and a trailing `) ] } >` only when the word has more of it than of its opening
+    /// bracket, so a bracket that belongs to the address stays. What is left counts when it starts with https:// or http://
+    /// (ASCII letters in any case) and names a host, or without a scheme when its host is an IPv4 address or dotted (two or
+    /// more labels of letters, digits or hyphens, the last at least two long and not all digits). A plain word never counts.
+    /// An IPv6 host needs the scheme: its leading `[` reads as punctuation.
+    /// At most 2048 Unicode scalars. Shared vectors: `shared/fixtures/agent-chat/creator-addresses.json`.
     public static func addresses(in text: String) -> [String] {
-        var seen = Set<String>()
-        return tokens(text).map(String.init).filter { token in
-            let lower = token.lowercased()
-            return (lower.hasPrefix("https://") || lower.hasPrefix("http://")) && token.count > 8 && token.count <= 2048 && seen.insert(token).inserted
+        var seen = Set<[Unicode.Scalar]>()
+        var found: [String] = []
+        var word: [Unicode.Scalar] = []
+        func take() {
+            defer { word = [] }
+            let token = trimmed(word)
+            guard (1...2048).contains(token.count), isAddress(token), seen.insert(token).inserted else { return }
+            found.append(String(String.UnicodeScalarView(token)))
+        }
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace { take() } else { word.append(scalar) }
+        }
+        take()
+        return found
+    }
+
+    private static let leading = Set("([{<\"'“‘«".unicodeScalars)
+    private static let trailing = Set(".,;:!?\"'”’»".unicodeScalars)
+    private static let closers: [Unicode.Scalar: Unicode.Scalar] = [")": "(", "]": "[", "}": "{", ">": "<"]
+
+    private static func trimmed(_ word: [Unicode.Scalar]) -> [Unicode.Scalar] {
+        var token = word[...]
+        while let first = token.first, leading.contains(first) { token = token.dropFirst() }
+        while let last = token.last {
+            if trailing.contains(last) { token = token.dropLast(); continue }
+            guard let opener = closers[last], token.filter({ $0 == last }).count > token.filter({ $0 == opener }).count else { break }
+            token = token.dropLast()
+        }
+        return Array(token)
+    }
+
+    /// The length of the token's https:// or http:// prefix, ASCII letters in any case, or nil.
+    private static func scheme(of token: [Unicode.Scalar]) -> Int? {
+        func lower(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+            (65...90).contains(scalar.value) ? Unicode.Scalar(scalar.value + 32)! : scalar
+        }
+        for prefix in ["https://", "http://"] {
+            let expected = Array(prefix.unicodeScalars)
+            if token.count >= expected.count, zip(token, expected).allSatisfy({ lower($0) == $1 }) { return expected.count }
+        }
+        return nil
+    }
+
+    private static func isAddress(_ token: [Unicode.Scalar]) -> Bool {
+        let schemeLength = scheme(of: token)
+        let rest = token.dropFirst(schemeLength ?? 0)
+        let authority = rest.prefix { !"/?#".unicodeScalars.contains($0) }
+        if schemeLength != nil {
+            // With a scheme, any host: the address policy decides the rest.
+            let host = authority.split(separator: "@", omittingEmptySubsequences: false).last ?? []
+            return !host.isEmpty && host.first != ":"
+        }
+        // Without one, never a sign-in, another scheme or a plain word.
+        guard !authority.contains("@"), !containsSchemeMark(token) else { return false }
+        var host = authority[...]
+        if let colon = host.firstIndex(of: ":") {
+            guard isPort(host[colon...]) else { return false }
+            host = host[..<colon]
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }) else { return false }
+        if labels.count == 4, labels.allSatisfy(isOctet) { return true }
+        guard labels.allSatisfy(isLabel), let last = labels.last, last.count >= 2, !last.allSatisfy(isDigit) else { return false }
+        return true
+    }
+
+    /// A host label: ASCII letters, digits and inner hyphens, or any non-ASCII scalar (an international name).
+    private static func isLabel(_ label: ArraySlice<Unicode.Scalar>) -> Bool {
+        guard label.first != "-", label.last != "-" else { return false }
+        return label.allSatisfy { scalar in
+            let value = scalar.value
+            return isDigit(scalar) || (65...90).contains(value) || (97...122).contains(value) || value == 45 || value >= 0x80
         }
     }
 
-    private static func tokens(_ text: String) -> [Substring] {
-        let leading = CharacterSet(charactersIn: "([{<\"'“‘«")
-        let trailing = CharacterSet(charactersIn: ".,;:!?)]}>\"'”’»")
-        return text.split(whereSeparator: { $0.isWhitespace }).map { word in
-            var token = Substring(word)
-            while let first = token.unicodeScalars.first, leading.contains(first) { token = token.dropFirst() }
-            while let last = token.unicodeScalars.last, trailing.contains(last) { token = token.dropLast() }
-            return token
-        }.filter { !$0.isEmpty }
+    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool { (48...57).contains(scalar.value) }
+    private static func isOctet(_ label: ArraySlice<Unicode.Scalar>) -> Bool {
+        label.count <= 3 && label.allSatisfy(isDigit) && label.reduce(0) { $0 * 10 + Int($1.value - 48) } <= 255
+    }
+    private static func isPort(_ text: ArraySlice<Unicode.Scalar>) -> Bool {
+        text.isEmpty || (text.first == ":" && text.count >= 2 && text.dropFirst().allSatisfy(isDigit))
+    }
+    private static func containsSchemeMark(_ token: [Unicode.Scalar]) -> Bool {
+        let mark = Array("://".unicodeScalars)
+        return token.count >= mark.count && (0...(token.count - mark.count)).contains { Array(token[$0..<$0 + mark.count]) == mark }
     }
 
     /// The range `start`..`end` seconds on a clip's edited clock (the full take's with no clip) as a position and length on the

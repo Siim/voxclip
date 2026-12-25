@@ -500,6 +500,7 @@ attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Acceptance @ Syst
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Aim @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Skill @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property StyleKit @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentRequest :: property WrittenByCreator @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.AgentReviewState @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentReviewState]")
 attribute VoxClip.Core.Domain.Editing.AgentSuggestions+Chip :: property Skill @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -6546,8 +6547,17 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method publi
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Revision(int)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Target(VoxClip.Core.Domain.ContextDemo.ContextDemoTarget)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Window(VoxClip.Core.Domain.ContextDemo.ContextDemoWindowBinding)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Closers
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Leading
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Openers
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Trailing
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Count(System.ReadOnlySpan`1<char>,char)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsAddress(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsLabel(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsOctet(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsPort(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Scheme(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Trimmed(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public Addresses(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method private WriteSorted(System.Text.Json.Utf8JsonWriter,System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Decode(System.ReadOnlySpan`1<byte>)
@@ -7502,6 +7512,7 @@ member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Context()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Skill()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_StyleKit()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Text()
+member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_WrittenByCreator()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Acceptance(System.Nullable`1<long>)
@@ -7510,6 +7521,7 @@ member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Context(Sys
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Skill(VoxClip.Core.Domain.Editing.ResolvedSkill)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_StyleKit(VoxClip.Core.Domain.Clips.StyleKit)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Text(string)
+member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_WrittenByCreator(bool)
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public Balanced
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public Less
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public More

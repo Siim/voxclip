@@ -113,10 +113,12 @@ public sealed class AgentChatContextDemoTests
         var history = vectors.RootElement.GetProperty("history");
         int count = history.GetProperty("turns").GetInt32(), window = history.GetProperty("window").GetInt32();
         int creator = history.GetProperty("creatorTurn").GetInt32(), run = history.GetProperty("runTurn").GetInt32(),
-            summary = history.GetProperty("summaryTurn").GetInt32();
+            summary = history.GetProperty("summaryTurn").GetInt32(), answer = history.GetProperty("answerTurn").GetInt32();
+        string Text(int number) => number == creator ? history.GetProperty("creatorText").GetString()! : number == run ? history.GetProperty("runText").GetString()!
+            : number == answer ? history.GetProperty("answerText").GetString()! : $"Turn {number}";
+        // Every turn but the answer button's was typed in the composer; a run row's text is its title.
         var turns = Enumerable.Range(1, count).Select(number => new AgentTurn($"t{number}", number == run ? AgentTurnKind.Run : AgentTurnKind.Agent,
-            DateTimeOffset.FromUnixTimeSeconds(number),
-            new(number == creator ? history.GetProperty("creatorText").GetString()! : number == run ? history.GetProperty("runText").GetString()! : $"Turn {number}", []),
+            DateTimeOffset.FromUnixTimeSeconds(number), new(Text(number), []) { WrittenByCreator = number != answer },
             "claude-code", "default", number == summary ? history.GetProperty("summaryText").GetString()! : "Done.", [], AgentTurnState.Kept, [], [], [])).ToArray();
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project with { AgentThread = new("thread", AgentMode.Propose, turns) }, FixtureLoader.SharedRoot,
@@ -129,5 +131,9 @@ public sealed class AgentChatContextDemoTests
         var shortSession = new AgentChatSession(project with { AgentThread = new("thread", AgentMode.Propose, turns.Take(5).ToArray()) },
             FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>()), "fixture");
         Assert.All(shortSession.History("current"), row => Assert.False(row!.AsObject().ContainsKey("creatorAddresses")));
+        // Read back from the file, no request can be told apart from an answer button's, so nothing is carried.
+        var reloaded = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project with { AgentThread = new("thread", AgentMode.Propose, turns) }));
+        var reopened = new AgentChatSession(reloaded, FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>()), "fixture");
+        Assert.Equal(window, reopened.History("current").Count);
     }
 }

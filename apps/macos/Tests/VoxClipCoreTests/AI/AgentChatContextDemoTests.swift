@@ -33,11 +33,13 @@ import VoxClipTestSupport
 
     private struct Addresses: Decodable {
         struct Text: Decodable { let text: String; let addresses: [String] }
+        struct Match: Decodable { let messages: [String]; let url: String; let creators: Bool }
         struct History: Decodable {
-            let turns: Int, window: Int, creatorTurn: Int, runTurn: Int, summaryTurn: Int
-            let creatorText: String, address: String, runText: String, summaryText: String
+            let turns: Int, window: Int, creatorTurn: Int, runTurn: Int, summaryTurn: Int, answerTurn: Int
+            let creatorText: String, address: String, runText: String, summaryText: String, answerText: String
         }
         let texts: [Text]
+        let matches: [Match]
         let history: History
     }
 
@@ -64,7 +66,7 @@ import VoxClipTestSupport
             ])
             let session = try AgentChatSession(project: project(selecting: replay.clipId), shared: SharedResources.locate(),
                 connector: connector, model: "fixture")
-            await session.send(.init(text: item.message))
+            await session.send(.init(text: item.message, writtenByCreator: true))
             let requests = await connector.requests
             try #require(requests.count == 2, "\(item.name)")
             // The instructions say what the creator can do, and the chat hears the link it made.
@@ -101,7 +103,7 @@ import VoxClipTestSupport
                 connector: connector, model: "fixture")
             for (index, turn) in conversation.turns.enumerated() {
                 let sent = await connector.requests.count
-                await session.send(.init(text: turn.message))
+                await session.send(.init(text: turn.message, writtenByCreator: true))
                 let requests = await connector.requests
                 let saved = try #require(session.project.agentThread?.turns.last, "\(conversation.name) \(index)")
                 #expect(saved.request.text == turn.message && saved.summary == turn.say, "\(conversation.name) \(index)")
@@ -116,15 +118,80 @@ import VoxClipTestSupport
         }
     }
 
+    /// Review 2c, finding 2: the model offers an answer that holds an address, the creator presses it, and the answer waits in
+    /// the queue behind another clip's request. Its text is the model's, so the link opens without the address; the same text
+    /// typed in the composer keeps it.
+    @Test(.timeLimit(.minutes(5))) func anAnswerButtonsTextIsTheModelsEvenAfterItWaitsInTheQueue() async throws {
+        let address = "https://example.org/chart"
+        let asking: JSONValue = .object([
+            "say": .string("Which page?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Which page should go over this?"), "answers": .array([.string("Use \(address)"), .string("Skip")])]),
+        ])
+        let pointing: JSONValue = .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([
+            .object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "url": .string(address)])])])])
+        let done: JSONValue = .object(["say": .string("Open Context Demo is ready."), "done": .bool(true), "calls": .array([])])
+        let (held, heldStarted) = AsyncStream<Void>.makeStream()
+        let (release, releaseHeld) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: asking, model: model, stop: .complete) },
+            { _, model in
+                heldStarted.yield(())
+                for await _ in release { break }
+                return .init(object: done, model: model, stop: .complete)
+            },
+            { _, model in .init(object: pointing, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+            { _, model in .init(object: pointing, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+        ])
+        let session = try AgentChatSession(project: project(selecting: "clip-2f1c"), shared: SharedResources.locate(),
+            connector: connector, model: "fixture")
+        defer { releaseHeld.finish() }
+        // One slot, so the answer waits while the other clip's request runs.
+        session.scheduler = AgentChatScheduler(maxConcurrent: 1)
+        await session.send(.init(text: "Put a chart page over this sentence.", aim: .clip("clip-2f1c"), writtenByCreator: true))
+        let card = try #require(session.openQuestions.first)
+        let other = Task { await session.send(.init(text: "Tighten the other clip.", aim: .clip("clip-9a0b"), writtenByCreator: true)) }
+        for await _ in held { break }
+        // The button sends the option's text; the session never marks it as the creator's.
+        #expect(await session.send(.init(text: "Use \(address)", aim: .clip("clip-2f1c")), answering: card.turn) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Use \(address)"])
+        #expect(session.isAnswerWaiting(for: card.turn))
+        releaseHeld.yield(())
+        await other.value
+        await session.waitUntilIdle()
+        var requests = await connector.requests
+        try #require(requests.count == 4)
+        #expect(requests[3].instruction.contains("addressLeftOut"))
+        let answered = try #require(session.project.agentThread?.turns.last)
+        #expect(answered.request.text == "Use \(address)")
+        #expect(answered.links?.count == 1 && answered.links?.first?.url == nil)
+        // The same words typed in the composer are the creator's.
+        await session.send(.init(text: "Use \(address)", aim: .clip("clip-2f1c"), writtenByCreator: true))
+        requests = await connector.requests
+        try #require(requests.count == 6)
+        #expect(!requests[5].instruction.contains("addressLeftOut"))
+        #expect(session.project.agentThread?.turns.last?.links?.first?.url == address)
+    }
+
     @Test func creatorAddressesFollowTheSharedVectorsAndOutliveTheHistoryWindow() throws {
         let vectors = try FixtureLoader.decode(Addresses.self, at: "fixtures/agent-chat/creator-addresses.json")
-        for item in vectors.texts { #expect(ContextDemoChatLink.addresses(in: item.text) == item.addresses, "\(item.text)") }
+        // Exact scalars: Swift's own == would call the composed and decomposed é the same.
+        func scalars(_ list: [String]) -> [[Unicode.Scalar]] { list.map { Array($0.unicodeScalars) } }
+        for item in vectors.texts {
+            #expect(scalars(ContextDemoChatLink.addresses(in: item.text)) == scalars(item.addresses), "\(item.text)")
+        }
+        for item in vectors.matches {
+            #expect(ContextDemoChatLink.isCreators(item.url, in: item.messages) == item.creators, "\(item.messages) \(item.url)")
+        }
         let history = vectors.history
         let turns = (1...history.turns).map { number in
-            AgentTurn(id: "t\(number)", kind: number == history.runTurn ? .run : .agent, createdAt: Date(timeIntervalSince1970: Double(number)),
-                      request: .init(text: number == history.creatorTurn ? history.creatorText : number == history.runTurn ? history.runText : "Turn \(number)"),
-                      connector: "claude-code", model: "default",
-                      summary: number == history.summaryTurn ? history.summaryText : "Done.", state: .kept)
+            let text = number == history.creatorTurn ? history.creatorText : number == history.runTurn ? history.runText
+                : number == history.answerTurn ? history.answerText : "Turn \(number)"
+            // Every turn but the answer button's was typed in the composer; a run row's text is its title.
+            return AgentTurn(id: "t\(number)", kind: number == history.runTurn ? .run : .agent, createdAt: Date(timeIntervalSince1970: Double(number)),
+                             request: .init(text: text, writtenByCreator: number != history.answerTurn), connector: "claude-code", model: "default",
+                             summary: number == history.summaryTurn ? history.summaryText : "Done.", state: .kept)
         }
         var project = try project()
         project.agentThread = AgentThread(id: "thread", turns: turns)
@@ -135,10 +202,18 @@ import VoxClipTestSupport
         #expect(thread.first == .object(["creatorAddresses": .array([.string(history.address)])]))
         #expect(thread.dropFirst().first?[ai: "id"].aiString == "t\(history.turns - history.window + 1)")
         // The creator's own messages include the turns the window leaves out, never a run entry or a summary.
-        let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: "Put it over 0:08", steers: [])
+        let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: .init(text: "Put it over 0:08", writtenByCreator: true),
+                                                           steers: [.init(text: "steer https://example.com/typed-steer", writtenByCreator: true),
+                                                                    .init(text: "chip https://example.com/chip")])
         #expect(ContextDemoChatLink.isCreators(history.address, in: messages))
+        #expect(ContextDemoChatLink.isCreators("https://example.com/typed-steer", in: messages))
         #expect(!ContextDemoChatLink.isCreators("https://example.com/run-entry", in: messages))
         #expect(!ContextDemoChatLink.isCreators("https://example.com/agent-summary", in: messages))
+        #expect(!ContextDemoChatLink.isCreators("https://example.com/button-answer", in: messages))
+        #expect(!ContextDemoChatLink.isCreators("https://example.com/chip", in: messages))
+        // Read back from the file, no request can be told apart from an answer button's, so none counts.
+        let reloaded = try JSONProjectStore.decode(JSONProjectStore.encode(project))
+        #expect(ContextDemoChatLink.creatorMessages(thread: reloaded.agentThread, request: .init(text: "Again"), steers: []).isEmpty)
         // A short thread shows every turn's own text and carries nothing extra.
         project.agentThread = AgentThread(id: "thread", turns: Array(turns.prefix(5)))
         let short = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
@@ -151,6 +226,9 @@ import VoxClipTestSupport
         #expect(ContextDemoChatLink.isCreators(address, in: ["Put the chart from \(address) over 0:08 to 0:13"]))
         #expect(ContextDemoChatLink.isCreators(address, in: ["The chart is here (\(address))."]))
         #expect(ContextDemoChatLink.isCreators(address, in: ["chart at example.com/startups/revenue please"]))
+        // A plain word is never a host the creator wrote, whatever scheme the model puts in front of it.
+        #expect(!ContextDemoChatLink.isCreators("https://chart", in: ["Show the chart here"]))
+        #expect(!ContextDemoChatLink.isCreators("http://revenue", in: ["the revenue chart"]))
         #expect(ContextDemoChatLink.isCreators(address, in: ["Show the chart", "steer: \(address)"]))
         #expect(!ContextDemoChatLink.isCreators(address, in: ["Show the chart from that page over 0:08 to 0:13"]))
         #expect(!ContextDemoChatLink.isCreators(address, in: ["\(address)/2026"]))

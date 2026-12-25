@@ -79,6 +79,11 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         /// The order the live chat accepted this request in (#112), stamped by the session so whatever it hands back is
         /// shown in that order. Memory only: it is never saved and never makes two requests differ.
         public var acceptance: UInt64? = nil
+        /// True only when the creator typed or pasted this text in the composer, as a request or a steer: an answer button,
+        /// a chip or Notes sends text that is not, and the session never sets it. Memory only, like `acceptance`: never
+        /// saved, so a request read back from the file or the saved queue is false, and it never makes two requests differ.
+        /// Only addresses in such text can fill in Open Context Demo (`ContextDemoChatLink.creatorMessages`).
+        public var writtenByCreator = false
 
         private enum CodingKeys: String, CodingKey { case text, context, aim, skill, styleKit }
 
@@ -87,12 +92,14 @@ public struct AgentTurn: Codable, Sendable, Equatable {
                 && left.styleKit == right.styleKit
         }
 
-        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil) {
+        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil,
+                    writtenByCreator: Bool = false) {
             self.text = text
             self.context = context
             self.aim = aim
             self.skill = skill
             self.styleKit = styleKit
+            self.writtenByCreator = writtenByCreator
         }
     }
 

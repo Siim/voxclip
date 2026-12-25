@@ -373,8 +373,8 @@ extension AgentChatSession {
                 // Open Context Demo fills in a web address only when the creator typed or pasted it in one of their own
                 // messages in this chat: never one from the transcript, a page, a skill, a summary or the model itself.
                 var address = result.fields["url"]?.aiString
-                let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: run.turn.request.text,
-                                                                   steers: run.steering.map(\.text))
+                let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: run.turn.request,
+                                                                   steers: run.steering)
                 if let given = address, !ContextDemoChatLink.isCreators(given, in: messages) {
                     address = nil
                     fields["url"] = nil
@@ -867,11 +867,8 @@ extension AgentChatSession {
             $0.id != currentID && $0.state != .queued && (!neverSent($0) || !$0.events.isEmpty)
         }
         // The creator's own addresses outlive the window: the turns it leaves out pass on only the addresses they wrote.
-        let earlier = turns.dropLast(30).filter { $0.kind == .agent && !neverSent($0) }
-        var addresses: [String] = []
-        for address in earlier.flatMap({ ContextDemoChatLink.addresses(in: $0.request.text) }) where !addresses.contains(address) {
-            addresses.append(address)
-        }
+        let earlier = turns.dropLast(30).filter { $0.kind == .agent && !neverSent($0) && $0.request.writtenByCreator }
+        let addresses = ContextDemoChatLink.addresses(in: earlier.map(\.request.text).joined(separator: "\n"))
         let carried: [JSONValue] = addresses.isEmpty ? [] : [.object(["creatorAddresses": .array(addresses.suffix(20).map(JSONValue.string))])]
         return carried + turns.suffix(30).enumerated().map { index, turn in
             if neverSent(turn) { return .object(["id": .string(turn.id), "events": Self.historyEvents(turn)]) }
