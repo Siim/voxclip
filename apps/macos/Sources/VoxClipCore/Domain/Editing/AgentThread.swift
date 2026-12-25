@@ -146,11 +146,22 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public let end: Double?
         /// `webPage` or `picture` (Image file).
         public let source: String?
+        /// True only when the dispatch made this link in this session and its `url` passed `ContextDemoChatLink.isCreators`
+        /// (review 3c). Memory only, like `Request.writtenByCreator`: never saved and never makes two links differ, so a link
+        /// read back from the file is false and opens the panel without its address.
+        public var addressFromCreator = false
+
+        private enum CodingKeys: String, CodingKey { case panel, label, target, url, start, end, source }
+
+        public static func == (left: Link, right: Link) -> Bool {
+            left.panel == right.panel && left.label == right.label && left.target == right.target && left.url == right.url
+                && left.start == right.start && left.end == right.end && left.source == right.source
+        }
 
         public init(panel: String, label: String, target: String?, url: String? = nil, start: Double? = nil, end: Double? = nil,
-                    source: String? = nil) {
+                    source: String? = nil, addressFromCreator: Bool = false) {
             self.panel = panel; self.label = label; self.target = target; self.url = url; self.start = start; self.end = end
-            self.source = source
+            self.source = source; self.addressFromCreator = addressFromCreator
         }
 
         var hasContextDemoFields: Bool { url != nil || start != nil || end != nil || source != nil }

@@ -2370,8 +2370,11 @@ import VoxClipMedia
         if link.target == nil, link.start != nil { shell.choose(.fullTake, byClick: false) }
         editor.openContextDemoJob()
         guard let session = editor.contextDemoSession else { return }
-        session.fillFromChat(address: link.url, clipID: link.target, start: link.start, end: link.end,
-                             source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)))
+        // The address fills in only while this session knows the creator gave it (review 3c); a link read back from a
+        // file, perhaps saved by someone else, asks for a paste instead.
+        session.fillFromChat(address: link.addressFromCreator ? link.url : nil, clipID: link.target, start: link.start, end: link.end,
+                             source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)),
+                             asksForAddress: link.url != nil && !link.addressFromCreator)
         if let start = link.start, session.chatProblem == nil,
            let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: link.target) {
             editor.seek(source: scoped.sourceTime(start))

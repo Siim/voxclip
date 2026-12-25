@@ -51,7 +51,9 @@ import Testing
     @Test func theChatsAddressShowsThePageJavaScriptControlAndItsChartLineInView() async throws {
         let (shell, editor, session) = try await openShell()
         defer { editor.close() }
-        let link = AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: nil, url: "https://example.com/startups/revenue")
+        // A link this session's chat made from an address the creator wrote.
+        let link = AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: nil, url: "https://example.com/startups/revenue",
+                                  addressFromCreator: true)
         editor.agentChat.follow(link, in: shell)
         #expect(shell.panelJob(for: editor) == .demo)
         #expect(session.suggestsPageScripts && !session.allowsPageScripts)

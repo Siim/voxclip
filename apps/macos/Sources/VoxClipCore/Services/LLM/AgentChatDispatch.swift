@@ -387,8 +387,9 @@ extension AgentChatSession {
                 // selected, which schedules against the whole project) unless the call names a clip.
                 let target = result.fields["target"]?.aiString ?? (start == nil ? nil : run.clockClipID ?? run.scope.clipID)
                 if start != nil, let target { fields["target"] = .string(target) }
+                // Only an address that passed the check fills in the panel, and only while this session holds the link.
                 turn.addLink(.init(panel: panel, label: label, target: target, url: address, start: start, end: end,
-                                   source: result.fields["source"]?.aiString))
+                                   source: result.fields["source"]?.aiString, addressFromCreator: address != nil))
             }
             if tool == .check {
                 turn.check = Self.readCheck(result.fields["checks"] ?? .null)

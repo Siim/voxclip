@@ -89,6 +89,8 @@ enum ContextDemoUIError: Error {
     }
 
     static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
+    /// What a saved chat link says in place of its address: the file doesn’t show who wrote it (review 3c).
+    static let pasteTheAddress = "Paste the page’s address into Webpage URL. A chat link from a saved project doesn’t fill it in."
 
     struct ChatRange: Equatable {
         let clipID: String?
@@ -409,21 +411,26 @@ enum ContextDemoUIError: Error {
     }
     /// Fills in what the chat's link carries, from a fresh start (`clearDraft`): its starting point (Image file for a
     /// picture, Webpage URL for a page or an address; a link with neither keeps the one shown), its address and its range.
-    /// Like typing into the panel, it only changes the draft: nothing loads or records.
-    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, source: StartingPoint? = nil) {
+    /// Like typing into the panel, it only changes the draft: nothing loads or records. With `asksForAddress` (a saved link
+    /// whose address nobody in this session gave) it opens Webpage URL empty and says in one line to paste the address.
+    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, source: StartingPoint? = nil,
+                      asksForAddress: Bool = false) {
         guard !busy, phase != .closed else { return }
         clearDraft()
         chatFills += 1
-        if let point = source ?? (address == nil ? nil : .webPage) { chooseStartingPoint(point) }
+        if let point = source ?? (address == nil && !asksForAddress ? nil : .webPage) { chooseStartingPoint(point) }
         if let address, startingPoint == .webPage {
             urlText = address
             chatAddress = address
         }
-        guard let start, let end else { return }
-        let range = ChatRange(clipID: clipID, start: start, end: end)
-        // An unusable range stays, so the panel says why beside Use the playhead.
-        if case .usable(_, let length?)? = chatResult(range) { setCaptureSeconds(min(30, max(1, length.rounded(.up)))) }
-        chatRange = range
+        if let start, let end {
+            let range = ChatRange(clipID: clipID, start: start, end: end)
+            // An unusable range stays, so the panel says why beside Use the playhead.
+            if case .usable(_, let length?)? = chatResult(range) { setCaptureSeconds(min(30, max(1, length.rounded(.up)))) }
+            chatRange = range
+        }
+        // Last, as a new duration starts the review afresh; shown until the creator types or pastes into the field (`setURL`).
+        if address == nil, asksForAddress, startingPoint == .webPage { message = Self.pasteTheAddress }
     }
 
     /// The chat range through `ContextDemoChatLink.placement`, the one way from the clip's clock to the narration, kept for

@@ -57,7 +57,9 @@ struct ContextDemoChatLinkTests {
         let (model, session, backend, permissions) = try await editor()
         defer { model.close() }
         let address = "https://example.com/startups/revenue"
-        let link = AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: "late", url: address, start: 0.25, end: 1.75)
+        // A link this session's chat made, from an address the creator wrote.
+        let link = AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: "late", url: address, start: 0.25, end: 1.75,
+                                  addressFromCreator: true)
         model.agentChat.follow(link, in: model.app.shell)
         #expect(model.contextDemoSession === session)
         #expect(session.startingPoint == .webPage && session.urlText == address)
@@ -141,11 +143,38 @@ struct ContextDemoChatLinkTests {
         await chat.waitUntilIdle()
         #expect(await connector.requests.count == 5)
         #expect(editor.project.agentThread?.turns.last?.links?.first?.url == address)
+        // Review 3c: the editor's own copy of the link still knows the creator gave the address, so following it fills it in.
+        #expect(editor.project.agentThread?.turns.last?.links?.first?.addressFromCreator == true)
     }
 
+    /// Review 3c: a link read back from a file can't show who gave its address (someone else may have saved the project), so it
+    /// opens an empty Webpage URL with one line asking for a paste; its range still counts.
+    @Test func aSavedLinkAsksForItsAddressButKeepsItsRange() async throws {
+        let (model, session, backend, _) = try await editor()
+        defer { model.close() }
+        let address = "https://example.com/someone-elses-chart"
+        // Read back as the project reader reads it (the Core test aLinkFromATypedSteer… and the answer test go through
+        // JSONProjectStore itself).
+        let saved = try JSONDecoder().decode(AgentTurn.Link.self, from: JSONEncoder().encode(link(address, start: 0.25, end: 1.75)))
+        #expect(saved.url == address)
+        session.chooseStartingPoint(.picture)
+        model.agentChat.follow(saved, in: model.app.shell)
+        #expect(session.startingPoint == .webPage && session.urlText.isEmpty && session.chatAddress == nil)
+        #expect(session.message == ContextDemoSession.pasteTheAddress)
+        #expect(!session.suggestsPageScripts && !session.canReview)
+        #expect(session.chatRange == .init(clipID: "late", start: 0.25, end: 1.75) && session.chatProblem == nil)
+        // The range counts: its length is the capture's (the seek to its start needs a preview, which this editor has none of).
+        #expect(session.captureSeconds == 2)
+        #expect(backend.prepared.isEmpty && session.request == nil)
+        // Pasting the address is the creator giving it: the line goes and the page can be reviewed.
+        session.setURL(address)
+        #expect(session.message == nil && session.urlText == address && session.canReview)
+    }
+
+    /// A link this session's chat made: its address, if any, passed the creator check.
     private func link(_ url: String? = nil, start: Double? = nil, end: Double? = nil, source: String? = nil) -> AgentTurn.Link {
         AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: start == nil ? nil : "late", url: url, start: start, end: end,
-                       source: source)
+                       source: source, addressFromCreator: url != nil)
     }
 
     private func panelMarkers(_ model: EditorModel) async -> [String: CGRect] {

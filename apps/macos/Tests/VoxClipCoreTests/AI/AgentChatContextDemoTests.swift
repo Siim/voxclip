@@ -220,6 +220,47 @@ import VoxClipTestSupport
         try #require(requests.count == 6)
         #expect(!requests[5].instruction.contains("addressLeftOut"))
         #expect(session.project.agentThread?.turns.last?.links?.first?.url == address)
+        // Review 3c: only this session's link knows the creator gave the address; the file keeps the address, not that.
+        #expect(answered.links?.first?.addressFromCreator == false)
+        let live = try #require(session.project.agentThread?.turns.last?.links?.first)
+        #expect(live.addressFromCreator)
+        let saved = try #require(JSONProjectStore.decode(JSONProjectStore.encode(session.project)).agentThread?.turns.last?.links?.first)
+        #expect(saved == live && saved.url == address && !saved.addressFromCreator)
+    }
+
+    /// Review 3c: a link made after the creator typed the address in a steer to the running request knows they gave it.
+    @Test(.timeLimit(.minutes(5))) func aLinkFromATypedSteerKnowsTheCreatorGaveItsAddress() async throws {
+        let address = "https://example.org/steered-chart"
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let reading: JSONValue = .object(["say": .string("Reading the clip."), "done": .bool(false), "calls": .array([read])])
+        let pointing: JSONValue = .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([
+            .object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "url": .string(address)])])])])
+        let done: JSONValue = .object(["say": .string("Open Context Demo is ready."), "done": .bool(true), "calls": .array([])])
+        let (held, heldStarted) = AsyncStream<Void>.makeStream()
+        let (release, releaseHeld) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                heldStarted.yield(())
+                for await _ in release { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in .init(object: pointing, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+        ])
+        let session = try AgentChatSession(project: project(selecting: "clip-2f1c"), shared: SharedResources.locate(),
+            connector: connector, model: "fixture")
+        defer { releaseHeld.finish() }
+        let sending = Task { await session.send(.init(text: "Put a chart page over this sentence.", aim: .clip("clip-2f1c"), writtenByCreator: true)) }
+        for await _ in held { break }
+        #expect(await session.steer(.init(text: "The chart is at \(address)", aim: .clip("clip-2f1c"), writtenByCreator: true)) == nil)
+        releaseHeld.yield(())
+        await sending.value
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        try #require(requests.count == 3, "Chat stopped at \(session.status)")
+        #expect(!requests[2].instruction.contains("addressLeftOut"))
+        let link = try #require(session.project.agentThread?.turns.last?.links?.first)
+        #expect(link.url == address && link.addressFromCreator)
     }
 
     @Test func creatorAddressesFollowTheSharedVectorsAndOutliveTheHistoryWindow() throws {
