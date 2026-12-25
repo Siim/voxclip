@@ -12,6 +12,9 @@ INFO_PLIST="Sources/VoxClip/Info.plist"
 ASSET_CATALOG="Resources/Assets.xcassets"
 HOME_ART_CATALOG="Resources/HomeArt.xcassets"
 ENTITLEMENTS="VoxClip.entitlements"
+# The sealed helper that draws scene pages (doc/spec/scenes.md): Contents/Helpers, its own identifier and entitlements.
+SCENE_HELPER="voxclip-scene"
+SCENE_ENTITLEMENTS="voxclip-scene.entitlements"
 # VOXCLIP_DIST_DIR builds elsewhere, so a running copy in dist/ is never replaced under it.
 DIST="${VOXCLIP_DIST_DIR:-$PWD/dist}"
 APP_BUNDLE="$DIST/VoxClip.app"
@@ -169,14 +172,18 @@ OTOOL=$(xcrun --find otool)
 NM=$(xcrun --find nm)
 mkdir -p "$DIST"
 
-for binary in "$BIN_DIR/$EXECUTABLE" "$BIN_DIR/$CLI"; do
+for binary in "$BIN_DIR/$EXECUTABLE" "$BIN_DIR/$CLI" "$BIN_DIR/$SCENE_HELPER"; do
     verify_sdk "$binary"
 done
 
 rm -rf "$APP_BUNDLE"
 rm -f "$METADATA" "$SUMS"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/shared" "$APP_BUNDLE/Contents/Frameworks"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/shared" "$APP_BUNDLE/Contents/Frameworks" \
+    "$APP_BUNDLE/Contents/Helpers"
 cp "$BIN_DIR/$EXECUTABLE" "$BIN_DIR/$CLI" "$APP_BUNDLE/Contents/MacOS/"
+cp "$BIN_DIR/$SCENE_HELPER" "$APP_BUNDLE/Contents/Helpers/"
+# Developer ID builds ship only a helper without the test switches (DEBUG builds have them).
+[ "$ADHOC" = true ] || scene_helper_gate "$APP_BUNDLE/Contents/Helpers/$SCENE_HELPER"
 cp "$INFO_PLIST" "$APP_BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 cp "$REPO_ROOT/shared/brand/macos/AppIcon.icns" "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
@@ -225,11 +232,13 @@ while IFS= read -r -d '' framework; do
     "${SIGN[@]}" "$framework"
 done < <(find "$APP_BUNDLE/Contents/Frameworks" -depth -type d -name '*.framework' -print0)
 rmdir "$APP_BUNDLE/Contents/Frameworks" 2>/dev/null || true
+sign_scene_helper
 "${SIGN[@]}" --identifier "$BUNDLE_ID.cli" "$APP_BUNDLE/Contents/MacOS/$CLI"
 "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE"
 "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 verify_cli_identity
+verify_scene_helper
 codesign -d --entitlements - --xml "$APP_BUNDLE" > "$WORK_DIR/signed-entitlements.plist" 2>/dev/null
 plutil -convert xml1 "$WORK_DIR/signed-entitlements.plist"
 plutil -convert xml1 -o "$WORK_DIR/expected-entitlements.plist" "$ENTITLEMENTS"
