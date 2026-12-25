@@ -1,0 +1,38 @@
+{
+  "about": "The owner's beta requests to put a chart from a web page over their voice (fix round 1, package C). They asked five times; the chat said it could not open links and told them to add the image to the project or drag it onto the clip's timeline, which the app refuses. Each request here leads to one Open Context Demo link and a one-sentence answer: never keyboard shortcuts, never a file step the app doesn't have. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose Context demo rule the replay also checks.",
+  "clipId": "clip-2f1c",
+  "promptRule": "To put a web page, an app window or a picture over the video, the creator records the page or window, or adds their own picture file, in Context demo",
+  "forbidden": ["drag", "timeline", "import", "shortcut", "⌘", "Cmd+", "Ctrl+", "add the image to this project"],
+  "windowsSay": "Recording a web page or adding a picture over the video needs VoxClip for Mac.",
+  "cases": [
+    {
+      "name": "a pasted page address and a time range",
+      "message": "Put the revenue chart from https://example.com/startups/revenue over the sentence from 0:08 to 0:13",
+      "args": {"panel": "contextDemo", "url": "https://example.com/startups/revenue", "start": 8, "end": 13},
+      "say": "Open Context Demo to record that page over 0:08–0:13; the address and times are filled in.",
+      "link": {"panel": "contextDemo", "label": "Open Context Demo", "target": "clip-2f1c", "url": "https://example.com/startups/revenue", "start": 8, "end": 13}
+    },
+    {
+      "name": "asking whether there is a place for a URL",
+      "message": "Is there a place where I can put a URL?",
+      "args": {"panel": "contextDemo", "source": "webPage"},
+      "say": "Yes: Context demo has a Webpage URL field, and Open Context Demo takes you there.",
+      "link": {"panel": "contextDemo", "label": "Open Context Demo", "source": "webPage"}
+    },
+    {
+      "name": "the chart is a file in Downloads",
+      "message": "under downloads trustmrr file",
+      "args": {"panel": "contextDemo", "source": "picture"},
+      "say": "Open Context Demo, choose Image file and pick the trustmrr file from Downloads.",
+      "link": {"panel": "contextDemo", "label": "Open Context Demo", "source": "picture"}
+    },
+    {
+      "name": "an address the creator didn't write",
+      "message": "Show the chart from that page over 0:08 to 0:13",
+      "args": {"panel": "contextDemo", "url": "https://example.com/startups/revenue", "start": 8, "end": 13},
+      "say": "Open Context Demo and paste the page address there; the times 0:08–0:13 are filled in.",
+      "link": {"panel": "contextDemo", "label": "Open Context Demo", "target": "clip-2f1c", "start": 8, "end": 13},
+      "addressLeftOut": true
+    }
+  ]
+}
