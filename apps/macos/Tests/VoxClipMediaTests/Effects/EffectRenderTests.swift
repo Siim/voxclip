@@ -595,6 +595,7 @@ import UniformTypeIdentifiers
         #expect(try await ClipEffectVision.track(source: movie, effect: blur).isEmpty)
     }
 
+    #if DEBUG // `ClipEffectVision.steps` is DEBUG only.
     /// Detection and tracking hand each decoded frame to Vision before decoding the next, so one frame is held at a time
     /// rather than every sample of a selection up to ten minutes long (memory Finding 1). Same samples, same order.
     @Test(.timeLimit(.minutes(2))) func visionTakesOneDecodedFrameAtATime() async throws {
@@ -614,4 +615,5 @@ import UniformTypeIdentifiers
         let step = 2.0 / Double(ClipEffectVision.detectionFrames)
         #expect(steps.log.withLock { $0 } == interleaved((0..<ClipEffectVision.detectionFrames).map { step * (Double($0) + 0.5) }))
     }
+    #endif
 }

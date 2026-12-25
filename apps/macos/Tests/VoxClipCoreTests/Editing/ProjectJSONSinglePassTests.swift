@@ -229,6 +229,7 @@ struct ProjectJSONSinglePassTests {
 
     // MARK: Tests
 
+    #if DEBUG // `ProjectJSONCounters.measure` is DEBUG only; the fixture comparison below runs in Release too.
     @Test func openParsesOnceAndSaveValidatesOnce() throws {
         let data = try FixtureLoader.data("fixtures/agent-chat/v10-project.voxclip")
         let (stored, storeCounts) = try ProjectJSONCounters.measure { try JSONProjectStore.decodeReportingWarnings(data) }
@@ -254,6 +255,8 @@ struct ProjectJSONSinglePassTests {
             #expect(first.lowerBound < second.lowerBound, "corrections in transcript order")
         }
     }
+
+    #endif
 
     /// Every fixture document and edge case opens to the same project, warnings and saved bytes as before, or is refused
     /// with the same error. Through `ProjectJSON.decode`, input that was never a JSON object was refused by

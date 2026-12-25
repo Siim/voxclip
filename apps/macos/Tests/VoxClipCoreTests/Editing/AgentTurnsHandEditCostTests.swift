@@ -1,3 +1,4 @@
+#if DEBUG // `ProjectJSONCounters.measure` is DEBUG only.
 import Foundation
 import Testing
 @testable import VoxClipCore
@@ -76,3 +77,4 @@ struct AgentTurnsHandEditCostTests {
         }
     }
 }
+#endif
