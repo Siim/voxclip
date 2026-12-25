@@ -166,5 +166,88 @@ struct FilmstripCacheTests {
         #expect(await cache.started == starts)
     }
 
+    /// F6: tiles already in memory reach the lane in one main-actor hop per request, not one per tile.
+    @MainActor @Test func cachedTilesArriveInOneMainActorHop() async throws {
+        let red = try image(red: 1, blue: 0)
+        let cache = FilmstripCache(source: .init(url: URL(fileURLWithPath: "/unused"), contentKey: "batch", cache: nil),
+            decode: { _, _, _ in red })
+        let frames = (0..<20).map { Int64($0 * 30) }
+        await cache.want(frames, tolerance: 0.1, generation: 1) { _, _ in }
+        await cache.waitUntilIdle()
+        #expect(await cache.started == 20)
+        let hops = await cache.deliveryHops
+        var delivered: [Int64] = []
+        await cache.want(frames, tolerance: 0.1, generation: 2) { frame, _ in delivered.append(frame) }
+        #expect(delivered == frames, "every cached tile is delivered, in order")
+        #expect(await cache.deliveryHops == hops + 1)
+        #expect(await cache.started == 20, "no tile decodes again")
+        await cache.cancelAll()
+    }
+
+    /// F6: a zoom that crosses a tolerance step keeps the frames V1 still shows until their tighter or looser decode
+    /// lands, so the strip never flashes blank.
+    @MainActor @Test func aZoomAcrossAToleranceStepKeepsTheFramesStillShown() async throws {
+        let red = try image(red: 1, blue: 0)
+        // Frames decode at the first zoom's tolerance only; the next zoom's decodes find nothing.
+        let cache = FilmstripCache(source: .init(url: URL(fileURLWithPath: "/unused"), contentKey: "zoom", cache: nil),
+            decode: { _, _, tolerance in tolerance < 1.2 ? red : nil })
+        let lane = VideoLane(frame: NSRect(x: 0, y: 0, width: 500, height: 36), cacheFactory: { _ in cache })
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: lane.frame.size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = lane
+        defer { lane.cancelLoads(); window.contentView = nil; window.close() }
+        lane.state = .init(viewport: .init(axis: .source, ptPerSecond: 20, origin: 0, width: 388),
+            pieces: TimelinePieces([TimelinePiece(source: 0..<120, edited: 0..<120)]), takeLength: 120)
+        lane.setSource(.init(url: URL(fileURLWithPath: "/unused"), contentKey: "zoom", cache: nil))
+        lane.requestFrames()
+        // The request reaches the cache from a task: wait for its decodes to start before waiting for them to end.
+        try #require(await TestDeadline.until { await cache.started > 0 })
+        await cache.waitUntilIdle()
+        _ = try DebugTimeline.sRGBBitmap(of: lane)
+        let shown = lane.tiles
+        try #require(shown > 0)
+        let started = await cache.started
+
+        // 20 → 15 pt/s keeps 3 s cells, so most frame numbers stay, but the request tolerance goes from 1 s to 1.5 s.
+        let before = FilmstripFrameKey(0, tolerance: max(0.1, Double(TimelineFilmstrip.cellFrames(tileWidth: 40, ptPerSecond: 20)) / 60))
+        let after = FilmstripFrameKey(0, tolerance: max(0.1, Double(TimelineFilmstrip.cellFrames(tileWidth: 40, ptPerSecond: 15)) / 60))
+        try #require(before.toleranceTicks != after.toleranceTicks)
+        lane.state.viewport = .init(axis: .source, ptPerSecond: 15, origin: 0, width: 388)
+        lane.requestFrames()
+        try #require(await TestDeadline.until { await cache.started > started })
+        await cache.waitUntilIdle()
+        _ = try DebugTimeline.sRGBBitmap(of: lane)
+        #expect(lane.tiles > 0, "frames still shown stay until a new decode replaces them")
+
+    }
+
+    /// The other way, a zoom in across a tolerance step, still drops the frames: a looser frame never stands in at a closer
+    /// zoom, so V1 waits for the tighter decodes.
+    @MainActor @Test func aZoomInAcrossAToleranceStepNeverShowsALooserFrame() async throws {
+        let red = try image(red: 1, blue: 0)
+        // Frames decode at the wide zoom's tolerance only; the close zoom's decodes find nothing.
+        let cache = FilmstripCache(source: .init(url: URL(fileURLWithPath: "/unused"), contentKey: "zoom-in", cache: nil),
+            decode: { _, _, tolerance in tolerance > 1.2 ? red : nil })
+        let lane = VideoLane(frame: NSRect(x: 0, y: 0, width: 500, height: 36), cacheFactory: { _ in cache })
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: lane.frame.size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = lane
+        defer { lane.cancelLoads(); window.contentView = nil; window.close() }
+        lane.state = .init(viewport: .init(axis: .source, ptPerSecond: 15, origin: 0, width: 388),
+            pieces: TimelinePieces([TimelinePiece(source: 0..<120, edited: 0..<120)]), takeLength: 120)
+        lane.setSource(.init(url: URL(fileURLWithPath: "/unused"), contentKey: "zoom-in", cache: nil))
+        lane.requestFrames()
+        try #require(await TestDeadline.until { await cache.started > 0 })
+        await cache.waitUntilIdle()
+        _ = try DebugTimeline.sRGBBitmap(of: lane)
+        try #require(lane.tiles > 0)
+        let started = await cache.started
+
+        lane.state.viewport = .init(axis: .source, ptPerSecond: 20, origin: 0, width: 388)
+        lane.requestFrames()
+        try #require(await TestDeadline.until { await cache.started > started })
+        await cache.waitUntilIdle()
+        _ = try DebugTimeline.sRGBBitmap(of: lane)
+        #expect(lane.tiles == 0, "nothing decoded at 1.5 s stands in for a 1 s request")
+    }
+
 }
 #endif

@@ -39,6 +39,7 @@ Found a problem? [Open an issue](https://github.com/Siim/voxclip/issues) and say
 ## 0.1.0 - Unreleased
 
 - On Mac, the playhead and its time follow the pointer while you scrub the ruler or the overview, and land on the exact frame when you let go.
+- On Mac, dragging across a long recording's timeline to select words stays quick, and zooming the timeline out no longer blanks the video strip.
 - When you're signed out, over a usage limit or the AI service is busy, Chat says so instead of "The chat step failed". An expired Claude Code sign-in is recognised too.
 - On Mac, Undo, Redo and Revert keep every charge: the video's cap counts each one exactly once.
 - On Mac, Quit waits for running work the way Close Project does: it says what is still running and offers to stop it.

@@ -265,8 +265,12 @@ extension EditorModel {
             first = timelineSelectionBoundary(source: sourceLower, start: true, on: axis)
             last = timelineSelectionBoundary(source: sourceUpper, start: false, on: axis)
         } else {
-            first = words.firstIndex { $0.end > sourceLower }
-            last = words.lastIndex { $0.start < sourceUpper }
+            // The first word ending past the drag's start and the last starting before its end.
+            let words = words
+            let pastLower = firstTimelineWord(in: 0..<words.count) { words[$0].end > sourceLower }
+            let pastUpper = firstTimelineWord(in: 0..<words.count) { words[$0].start >= sourceUpper }
+            first = pastLower < words.count ? pastLower : nil
+            last = pastUpper > 0 ? pastUpper - 1 : nil
         }
         guard let first, let last else {
             selectedWordIDs = []; selectedPauseIDs = []
@@ -307,16 +311,59 @@ extension EditorModel {
         return snap ? timelineSelection(on: axis) : selection
     }
 
+    /// The word nearest `source` by its start (`start`) or end among those the axis shows (on Edited, the uncut ones in the
+    /// scope), the first one on a tie. Words are in time order, as `trimIndex` and `word(at:)` read them, so a binary search
+    /// finds where `source` falls, and the answer is the nearest shown word on one side or the other.
     private func timelineSelectionBoundary(source: Double, start: Bool, on axis: TimelineAxis) -> Int? {
         // Snapshot once: per-word Observation reads dominate an hour-long drag otherwise.
         let words = words, cuts = cutWordIDs
+        guard !words.isEmpty else { return nil }
         let scope = axis == .edited ? scopeBounds ?? 0...(words.count - 1) : 0...(words.count - 1)
-        var best: Int?, distance = Double.infinity
-        for index in scope where axis == .source || !cuts.contains(words[index].id) {
-            let candidate = abs((start ? words[index].start : words[index].end) - source)
-            if best == nil || candidate < distance { best = index; distance = candidate }
+        func time(_ index: Int) -> Double { start ? words[index].start : words[index].end }
+        func shown(_ index: Int) -> Bool { axis == .source || !cuts.contains(words[index].id) }
+        let split = firstTimelineWord(in: scope.lowerBound..<(scope.upperBound + 1)) { time($0) >= source }
+        var probes = 0
+        defer {
+            #if DEBUG
+            selectionBoundaryProbesForAudit += probes
+            #endif
         }
-        return best
+        // Past `source`, the first shown word is the nearest, and the first among equals.
+        var right: Int? = split
+        while let index = right, index <= scope.upperBound, !shown(index) { probes += 1; right = index + 1 }
+        if let index = right, index > scope.upperBound { right = nil }
+        // Before it, the last shown word is the nearest; on a tie the first shown word with the same time wins.
+        var left: Int? = split - 1
+        while let index = left, index >= scope.lowerBound, !shown(index) { probes += 1; left = index - 1 }
+        if let index = left, index < scope.lowerBound { left = nil }
+        if let found = left {
+            var index = found - 1
+            while index >= scope.lowerBound, time(index) == time(found) {
+                probes += 1
+                if shown(index) { left = index }
+                index -= 1
+            }
+        }
+        switch (left, right) {
+        case let (left?, right?): return source - time(left) <= time(right) - source ? left : right
+        case let (left?, nil): return left
+        case let (nil, right?): return right
+        case (nil, nil): return nil
+        }
+    }
+
+    /// The first index in `range` where `isPast` holds, for a test that is false and then true along words in time order;
+    /// `range.upperBound` when it never holds.
+    private func firstTimelineWord(in range: Range<Int>, where isPast: (Int) -> Bool) -> Int {
+        var lower = range.lowerBound, upper = range.upperBound
+        while lower < upper {
+            #if DEBUG
+            selectionBoundaryProbesForAudit += 1
+            #endif
+            let middle = (lower + upper) / 2
+            if isPast(middle) { upper = middle } else { lower = middle + 1 }
+        }
+        return lower
     }
 
     /// Timeline navigation is confined to the active tab's scope. Edited skips folded

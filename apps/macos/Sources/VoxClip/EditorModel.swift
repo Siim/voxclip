@@ -1699,6 +1699,8 @@ enum PreviewScrub { case drag, land }
     @ObservationIgnored private(set) var previewInstallCountForAudit = 0
     /// Reads of the saved paid Rewrite scopes from disk (`savedPaidRewriteScopes`).
     @ObservationIgnored var savedPaidRewriteScopeReadsForAudit = 0
+    /// Words a drag selection's boundary lookups compared (`selectTimeline`).
+    @ObservationIgnored var selectionBoundaryProbesForAudit = 0
     func waitForPendingPreviewForAudit() async {
         while let task = updateTask {
             await task.value

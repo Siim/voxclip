@@ -2533,7 +2533,10 @@ enum TrackHeight: String, CaseIterable {
         let tolerance = max(0.1, Double(TimelineFilmstrip.cellFrames(tileWidth: 40, ptPerSecond: state.viewport.ptPerSecond)) / 60)
         let toleranceClass = FilmstripFrameKey(0, tolerance: tolerance).toleranceTicks
         guard wanted != requested || toleranceClass != requestedTolerance else { return }
-        images = toleranceClass == requestedTolerance ? images.filter { seen.contains($0.key) } : [:]
+        // Frames still shown stay until a decode at the new tolerance replaces them, also across a step to a looser
+        // tolerance (zooming out). A step to a tighter one drops them: a looser frame never stands in at a closer zoom.
+        let keeps = requestedTolerance.map { toleranceClass >= $0 } ?? false
+        images = keeps ? images.filter { seen.contains($0.key) } : [:]
         requested = wanted; requestedTolerance = toleranceClass; generation += 1
         let generation = generation, source = source
         requestTask?.cancel()
