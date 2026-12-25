@@ -52,7 +52,12 @@ let package = Package(
         .target(name: "VoxClipTestSupport", dependencies: ["VoxClipCore"], path: "Tests/VoxClipTestSupport", swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipCoreTests", dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipAppTests", dependencies: ["VoxClip", "VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
-        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        // Test only: videos with a known person mask (the generated photos in shared/fixtures/person-mask, moved by
+        // closed-form motion) and the scores. Optimised even in debug builds: scoring walks every pixel.
+        .target(name: "PersonMaskTestSupport", path: "Tests/PersonMaskTestSupport",
+                swiftSettings: [.swiftLanguageMode(.v6), .unsafeFlags(["-O"])]),
+        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli", "PersonMaskTestSupport"],
+                    swiftSettings: [.swiftLanguageMode(.v6)]),
         // The page fixtures are in shared/fixtures/scenes; no SwiftPM resources (architecture.md section 2.2).
         .testTarget(name: "VoxClipSceneClientTests", dependencies: ["VoxClipSceneClient"], exclude: ["sandbox-no-network.entitlements"],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
