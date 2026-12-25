@@ -71,8 +71,8 @@ import VoxClipCore
         #expect(results.count == 1, "\(name): \(results.count) results in 12 runs")
         let result = results[0], window = Self.rate / 50
         let levels = (0..<result.count / window).map { level(result[(result.count - ($0 + 1) * window)..<(result.count - $0 * window)]) - level(tone[...]) }
-        // The tone's own steps reach 0.029; more is a click. The clip's last moments are a cut in the tone itself.
-        let step = zip(result, result.dropFirst()).dropLast(window).map { abs($0 - $1) }.max() ?? 0
+        // The tone's own steps reach 0.029; more is a click. In the clip's last 25 ms the tone itself is cut off.
+        let step = zip(result, result.dropFirst()).dropLast(1_200).map { abs($0 - $1) }.max() ?? 0
         #expect(levels.allSatisfy { (-2.6...0.5).contains($0) }, "\(name): \(levels)")
         #expect(step < 0.035, "\(name): \(step)")
     }
