@@ -234,6 +234,10 @@ extension AgentChatSession {
 
     static let proposalNotSaved = "This change couldn't be saved, so it wasn't made."
 
+    /// The looks a run takes at one clip's finished picture: the look after a proposal, and one after its correction.
+    static let looksPerClip = 2
+    static let finishNow = "Finish now: this request already looked at this clip's finished picture twice."
+
     /// A proposal a look may draw (scene plan, package 2, review cause 2): propose_timeline and a revision hand one to the
     /// run for each change they returned, and one for a clip whose pictures changed without a row (B-roll, a screenshot, a
     /// stack). Its text is the change id the result gave.
@@ -391,6 +395,7 @@ extension AgentChatSession {
                     }
                 }
                 let clipID = arguments[ai: "clipId"].aiString
+                if let clipID, run.finishedLooks[clipID, default: 0] >= Self.looksPerClip { throw HarnessError.invalid(Self.finishNow) }
                 unbought = turn.offers.filter { offer in
                     offer.state != .bought && (offer.target == nil || offer.target == clipID)
                         && [.generateMusic, .revoice, .illustration, .lipSync].contains(offer.kind)
@@ -517,8 +522,9 @@ extension AgentChatSession {
             if tool == .readFrames, let text = HarnessFinishedPicture.notInPicture(unbought) { fields["notInPicture"] = .string(text) }
             if tool == .readFrames {
                 let finished = result.fields["picture"] == .string("finished")
+                if finished, let clipID = result.fields["clipId"]?.aiString { run.finishedLooks[clipID, default: 0] += 1 }
                 let clipTimes = result.fields["frames"]?.aiArray.filter { $0[ai: "shown"] != .bool(false) }.map { $0[ai: "clipSeconds"] } ?? []
-                run.images = Array(result.images.prefix(4)).enumerated().compactMap { index, frame in
+                run.images += Array(result.images.prefix(4)).enumerated().compactMap { index, frame in
                     guard let jpeg = Data(base64Encoded: frame.jpeg) else { return nil }
                     let label: String
                     if finished, clipTimes.indices.contains(index), case .number(let seconds) = clipTimes[index] {

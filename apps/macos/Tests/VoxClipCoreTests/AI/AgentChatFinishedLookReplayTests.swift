@@ -66,12 +66,18 @@ import VoxClipTestSupport
         ])
         await connector.setImageSupport(true)
         let looks = Mutex(0)
+        let drawn = Mutex<[Data]>([])
         let checks = Mutex<[JSONValue]>([])
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/\(replay.project)"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
             finishedFrames: { _, _, times in
                 looks.withLock { $0 += 1 }
-                return times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
+                // Real little pictures, one shade each, so every request's pictures can be told apart.
+                return times.enumerated().map { index, time in
+                    let picture = AgentChatLookPicturesTests.jpeg(40 * index + 30)
+                    drawn.withLock { $0.append(picture) }
+                    return .init(renderedSeconds: time.seconds, jpeg: picture.base64EncodedString())
+                }
             },
             check: { project, clipID, _ in
                 let result = try Self.check(replay, project: project, clipID: clipID)
@@ -90,7 +96,9 @@ import VoxClipTestSupport
         #expect(steps.filter { $0 == "read_frames.finished" }.count == 1, "\(steps)")
         let labels = try FixtureLoader.decode([String: String].self, at: "fixtures/agent-activity/step-labels.json")
         #expect(labels["read_frames.finished"] == replay.label)
-        #expect(requests[2].images.count == replay.lookTimes.count)
+        // The look's pictures go with the request after it, and with no other: not after the correction, nor with the answer.
+        #expect(requests.map(\.images.count) == [0, 0, replay.lookTimes.count, 0, 0])
+        #expect(requests[2].images.map(\.data) == drawn.withLock { $0 })
         // The check names only the first title, with the move the tools can make.
         let first = try #require(checks.withLock { $0.first })
         #expect(first[ai: "lines"].aiArray.filter { $0[ai: "rule"] == .string("text_over_face") }.map { line in

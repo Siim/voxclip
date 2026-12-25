@@ -1,9 +1,9 @@
 {
-  "about": "Scene plan package 2, item 4: the chat proposes two titles, looks once at the finished picture where they start and in the middle, and check notes that the first covers the face and the second doesn't. One correction proposes only the first title, with the same words, at the bottom; it replaces the one this turn placed and the second stays. Only then does the chat answer; it never looks again. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose look rule the replay checks. The face is made-up geometry: high in the frame while the first title shows, lower while the second does, so the second title at the top clears it.",
+  "about": "Scene plan package 2, item 4: the chat proposes two titles, looks once at the finished picture where each starts and in its middle (5.90 and 6.40 s, 7.34 and 8.27 s, from the fixture words), and check notes that the first covers the face and the second doesn't. One correction proposes only the first title, with the same words, at the bottom; it replaces the one this turn placed and the second stays. Only then does the chat answer; it never looks again. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose look rule the replay checks. The face is made-up geometry: high in the frame while the first title shows, lower while the second does, so the second title at the top clears it.",
   "project": "projects/clip-from-long-take.voxclip",
   "clipId": "clip-2f1c",
   "message": "Add a title for the main point and one for what comes next.",
-  "promptRule": "After a proposal that puts text or pictures on the video, look once with read_frames, picture finished and the change id as proposal, at the start and the middle of each new text or picture",
+  "promptRule": "After a proposal that puts text or pictures on the video, look once with read_frames, picture finished and the change id as proposal, at up to four times on one clip, first where new text starts and where a face is likely behind it",
   "label": "Checking the finished picture",
   "propose": {
     "clipId": "clip-2f1c",
@@ -13,7 +13,7 @@
       {"kind": "motionTitle", "startWord": 13, "endWord": 16, "text": "What comes next", "reason": "Name what follows."}
     ]
   },
-  "lookTimes": [5.95, 6.1, 7.0, 7.75],
+  "lookTimes": [5.9, 6.4, 7.34, 8.27],
   "lookProposal": "t1-c1",
   "correction": {
     "clipId": "clip-2f1c",

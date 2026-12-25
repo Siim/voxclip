@@ -2480,6 +2480,8 @@ public sealed partial class AgentChatSession : IDisposable
                             told = counts;
                             return (request, revision);
                         }, live, ct);
+                        // The look's pictures went out with this request and its retries; they never go again.
+                        live.Run.Images = [];
                     }
                     usage.Add(raw.Usage);
                     if (live.Stopping || ct.IsCancellationRequested) break;
@@ -2533,6 +2535,8 @@ public sealed partial class AgentChatSession : IDisposable
                     if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");
                     continue;
                 }
+                // A look in the same reply as done waits until its pictures were seen: the next request carries them.
+                if (!harness && live.Run.Images.Count > 0 && index < stepBudget) continue;
                 bool hasSteering;
                 lock (gate) hasSteering = live.Run.PendingSteering.Count > 0;
                 if (!harness && hasSteering && index < stepBudget)
@@ -2968,6 +2972,8 @@ public sealed partial class AgentChatSession : IDisposable
                 if (result["ok"]?.GetValue<bool>() != true)
                     throw new HarnessException(AgentChatPrompt.String(output["refusal"]) ?? AgentChatPrompt.Text(output));
                 var frames = tool == HarnessTool.ReadFrames ? live.Run.Images.Select(image => new HarnessFrame(0, 0, Convert.ToBase64String(image.Data))).ToArray() : null;
+                // A live session gets a look's pictures in that tool's own result, once.
+                live.Run.Images = [];
                 return new HarnessResult(output.DeepClone().AsObject(), frames);
             }
             finally { FinishActivityStep(live); }
@@ -4087,7 +4093,8 @@ public sealed partial class AgentChatSession : IDisposable
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3")
         {
-            Images = pictures.Images.Count > 0 ? pictures.Images.Select(picture => picture.Image).ToArray() : run.Images,
+            // A marked message's pictures and a look's go together; neither replaces the other.
+            Images = [.. pictures.Images.Select(picture => picture.Image), .. run.Images],
             AgentChatKeyApproved = keyApproved,
         };
     }

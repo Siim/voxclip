@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- The chat sends the pictures of each look once, sees them before it finishes, keeps your marked picture beside them, and looks at one clip at most twice per request.
 - The chat's look at the finished picture shows the moment it asked for: the first frame of a new shot, never the frame before it, and a suggested time always plays.
 - The chat looks only at changes it made in this request, as they are now: a revised title can be looked at, and one that was undone, replaced or changed since is refused instead of shown.
 - The chat's look at the finished picture opens only the files a look at the recording may open, checked the same way, and never shows a recording it can't read, such as an untranscribed screen recording.

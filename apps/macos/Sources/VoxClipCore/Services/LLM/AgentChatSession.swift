@@ -556,6 +556,8 @@ public enum BillingRecency {
         var range: AgentAimBounds.Range? = nil
         var checkedInput: CheckInput? = nil
         var results: [JSONValue] = []
+        /// The pictures read_frames drew since the last request went out: they go with the next request and its retries,
+        /// beside any marked message's own, and never again.
         var images: [LLMImage] = []
         /// The steers that went out in this run, rendered into each request after their marks are checked again.
         var steering: [AgentTurn.Request] = []
@@ -582,6 +584,8 @@ public enum BillingRecency {
         var aimedChange: AgentChange?
         /// The proposals this run may look at, by the id it was given (`LookHandle`).
         var looks: [String: LookHandle] = [:]
+        /// How often this run looked at each clip's finished picture: `AgentChatSession.looksPerClip` at most.
+        var finishedLooks: [String: Int] = [:]
     }
 
     nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
@@ -2495,12 +2499,15 @@ public enum BillingRecency {
                             if live.stopping || Task.isCancelled { throw CancellationError() }
                             let counts = self.notePictures(live, pictures, told: told)
                             var request = self.makeRequest(live.run, digest: projectDigest, steering: live.run.steering + live.stagedSteering)
-                            if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
+                            // A marked message's pictures and a look's go together; neither replaces the other.
+                            if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) + request.images }
                             // Only a picture that goes out counts as sent; the gate right before the connector decides that.
                             self.markSent(live, pictures)
                             told = counts
                             return request
                         }
+                        // The look's pictures went out with this request and its retries; they never go again.
+                        live.run.images = []
                     }
                     usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
@@ -2557,6 +2564,8 @@ public enum BillingRecency {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
                 }
+                // A look in the same reply as done waits until its pictures were seen: the next request carries them.
+                if !harness, !live.run.images.isEmpty, index < stepBudget { continue }
                 if !harness, !live.pendingSteering.isEmpty, index < stepBudget {
                     continuedForSteering = true
                     carriedReply = reply
@@ -2695,6 +2704,8 @@ public enum BillingRecency {
                 throw HarnessError.invalid(output[ai: "refusal"].aiString ?? AgentChatPrompt.text(output))
             }
             let images = tool == .readFrames ? live.run.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
+            // A live session gets a look's pictures in that tool's own result, once.
+            live.run.images = []
             return HarnessResult(output.aiObject ?? [:], images: images)
         }
         #if DEBUG
