@@ -223,6 +223,8 @@ import VoxClipMedia
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            // Emptied once, whatever the creator writes next is theirs (review 3c).
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftIsNotCreators = false }
             let previous = highlightedStyleKit(in: oldValue)?.id
             skillIndex = 0
             styleKitIndex = 0
@@ -247,7 +249,12 @@ import VoxClipMedia
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
-    @ObservationIgnored private var pendingDraft: (sequence: UInt64, text: String, selection: NSRange?, selected: [AgentTurn.Context])?
+    @ObservationIgnored private var pendingDraft: (sequence: UInt64, text: String, selection: NSRange?, selected: [AgentTurn.Context],
+                                                   notCreators: Bool)?
+    /// The composer holds words the creator didn't write (review 3c): a request an answer button, a chip or the app sent that
+    /// came back here, refused or by Edit. A send from it isn't the creator's (`writtenByCreator`) until the composer has been
+    /// emptied once; text added to it doesn't change that. Memory only.
+    private(set) var draftIsNotCreators = false
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
     @ObservationIgnored private var consumedModeMenuRevision = 0
@@ -1295,11 +1302,14 @@ import VoxClipMedia
         syncProject()
         sending += 1
         defer { sending -= 1 }
-        var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words, also
+        // when they came back into the composer.
+        var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit,
+                                        writtenByCreator: fromComposer && !draftIsNotCreators)
         if fromComposer, !busy, openQuestions.isEmpty {
             let sequence = session.nextSequence()
             request.acceptance = sequence
-            pendingDraft = (sequence, draft, draftSelection, selectionAttachments)
+            pendingDraft = (sequence, draft, draftSelection, selectionAttachments, draftIsNotCreators)
         }
         defer { if let sequence = request.acceptance, pendingDraft?.sequence == sequence { pendingDraft = nil } }
         let refusal: AgentChatSession.Refusal?
@@ -1379,6 +1389,7 @@ import VoxClipMedia
             if let pendingDraft, pendingDraft.sequence == item.sequence, item.sourceTurnID == nil,
                item.reason == AgentChatSession.checkFailedReason, composerTakes(item.request) {
                 draft = pendingDraft.text
+                draftIsNotCreators = pendingDraft.notCreators
                 draftSelection = pendingDraft.selection
                 attachments = item.request.context
                 selectionAttachments = pendingDraft.selected
@@ -1401,10 +1412,12 @@ import VoxClipMedia
         quote.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
     }
 
-    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit, and whether its words are the
+    /// creator's.
     private func putInComposer(_ request: AgentTurn.Request) {
         let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
         draft = request.text == generated ? "" : request.text
+        draftIsNotCreators = !request.writtenByCreator && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         draftSelection = nil
         attachments = request.context
         selectionAttachments = []
@@ -2326,6 +2339,13 @@ import VoxClipMedia
             shell.choosePanelJob(session.task.job, for: editor)
             return
         }
+        // A link never deletes a finished recording or cuts into a capture (review 3c): while Context demo can't take it, the
+        // panel comes forward with the reason and nothing else changes, before any clip is chosen or the playhead moves.
+        if link.panel == "contextDemo", let session = editor.contextDemoSession, session.phase != .closed,
+           session.refusesChatLink() != nil {
+            editor.openContextDemoJob()
+            return
+        }
         let clip = link.target.flatMap { id in
             editor.project.edits.clips.first { $0.id == id || $0.parts?.contains(where: { $0.id == id }) == true }
         }
@@ -2354,7 +2374,30 @@ import VoxClipMedia
         case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
         case "settingsAI": openVoxClipSettings(pane: "ai")
         case "outline": shell.layout.explorerVisible = true
+        case "contextDemo": followContextDemo(link, in: shell)
         default: break
+        }
+    }
+
+    /// Opens Context demo with the chat's address and range filled in (spec/agent-chat-proposals.md, "Open Context Demo"): the
+    /// playhead moves to the range's start so the creator sees it. Nothing loads, records or asks for permission until the
+    /// creator presses the panel's own buttons.
+    private func followContextDemo(_ link: AgentTurn.Link, in shell: WorkspaceShell) {
+        // The target is an exact clip ID: a removed clip is a reason in the panel, never the full take. A range with no
+        // target is on the full take's clock, so Full Take opens.
+        if link.target == nil, link.start != nil { shell.choose(.fullTake, byClick: false) }
+        editor.openContextDemoJob()
+        guard let session = editor.contextDemoSession else { return }
+        // The address fills in only while this session knows the creator gave it (review 3c); a link read back from a
+        // file, perhaps saved by someone else, asks for a paste instead.
+        // Times on a clock nobody knows show with the reason beside Use the playhead: no Full Take switch and no seek.
+        let unknown = link.unknownClockRange
+        session.fillFromChat(address: link.addressFromCreator ? link.url : nil, clipID: link.target, start: link.start ?? unknown?.lowerBound,
+                             end: link.end ?? unknown?.upperBound, source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)),
+                             asksForAddress: link.url != nil && !link.addressFromCreator, clockKnown: unknown == nil)
+        if let start = link.start, session.chatProblem == nil,
+           let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: link.target) {
+            editor.seek(source: scoped.sourceTime(start))
         }
     }
 

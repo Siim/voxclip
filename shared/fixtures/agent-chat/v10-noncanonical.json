@@ -355,7 +355,13 @@
             "Caption style is installed"
           ]
         },
-        "events": []
+        "events": [],
+        "links": [
+          {
+            "panel": "captions",
+            "label": "Open Captions"
+          }
+        ]
       }
     ]
   }

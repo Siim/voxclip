@@ -2533,6 +2533,7 @@ On Mac, when the card is still on that version, playback starts and VoiceOver he
 | No clip | **Tighten it to 60 s**. “Needs a clip. Make one first.” |
 | Only one spoken recording | **Make one clip from the best parts**. “Needs two spoken recordings. Add a recording to compare versions.” |
 | Posting requested in Chat | “I can't post for you. Export, then Share to X or LinkedIn… in the Export job opens X with the post text.” **Open the Export Job** |
+| A web page, app window or picture over the video requested in Chat | One sentence, such as “Open Context Demo to record that page over 0:08–0:13; the address and times are filled in.” **Open Context Demo** opens the Context demo job on Webpage URL or Image file, with “From the chat: 0:08–0:13.” under the duration. Windows: “Recording a web page or adding a picture over the video needs VoxClip for Mac.” and no link (spec/agent-chat-proposals.md, "Open Context Demo"). |
 
 **VoiceOver.** Announce turn start, finish, Keep, Undo and new offers. For a proposal, announce its name, that it is pending and that Keep and Undo are available. For an offer, include the price and the remaining cap.
 

@@ -4,6 +4,11 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- Context demo can place your own picture, such as a chart screenshot, over your narration, shown whole in 16:9, 9:16 and 1:1.
+- Chat links to Context demo with the page address you wrote and the time range filled in, for a web page, an app window or your own picture. Nothing records until you press Start.
+- Chat answers a request to put a page or picture over your video in one sentence with that link, instead of file steps the app doesn't have.
+- Chat keeps a page address you pasted earlier in the conversation when it opens Context demo, even in a long chat.
+- When Chat opens Context demo with a page address, the page JavaScript switch is in view with a note that charts often need it.
 - Home keeps each project's picture while the project is read again, instead of flashing back to its caption card.
 
 ## 0.1.0-beta.1 - 2026-12-23

@@ -370,7 +370,43 @@ extension AgentChatSession {
                 turn.offers.append(try AgentOfferCatalog.make(id: offerID, fields: result.fields, project: candidate))
             }
             if tool == .pointTo, let panel = result.fields["panel"]?.aiString, let label = result.fields["label"]?.aiString {
-                turn.addLink(.init(panel: panel, label: label, target: result.fields["target"]?.aiString))
+                // Open Context Demo fills in a web address only when the creator typed or pasted it in one of their own
+                // messages in this chat: never one from the transcript, a page, a skill, a summary or the model itself.
+                var address = result.fields["url"]?.aiString
+                let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: run.turn.request,
+                                                                   steers: run.steering)
+                if let given = address, !ContextDemoChatLink.isCreators(given, in: messages) {
+                    address = nil
+                    fields["url"] = nil
+                    fields["addressLeftOut"] = .string("That address isn't in any message the creator wrote in this chat, so Context demo opens without it. Ask the creator to paste it there.")
+                } else if address != nil {
+                    fields["pageScripts"] = .string("Page JavaScript stays off until the creator allows it in the panel. Charts are often drawn by it.")
+                }
+                var start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
+                // The range is on the clock of what was open when the creator sent the request, a clip or Full Take (also
+                // when words were selected, which schedules against the whole project), unless the call names a clip. When
+                // that isn't known it is never guessed: the link holds the range in memory only, so the panel shows it with
+                // the reason beside Use the playhead, and the file keeps the link without it.
+                var target = result.fields["target"]?.aiString
+                var unknownClock: ClosedRange<Double>? = nil
+                if target == nil, let from = start, let to = end, from <= to {
+                    switch run.clock {
+                    case .clip(let clip): target = clip
+                    case .fullTake: break
+                    case .unknown:
+                        unknownClock = from...to
+                        start = nil
+                        end = nil
+                        fields["start"] = nil
+                        fields["end"] = nil
+                        fields["rangeUnknown"] = .string("Which clip these times are on isn't known for this request, so Context demo shows them without placing them and asks the creator to use the playhead.")
+                    }
+                }
+                if start != nil, let target { fields["target"] = .string(target) }
+                // Only an address that passed the check fills in the panel, and only while this session holds the link.
+                turn.addLink(.init(panel: panel, label: label, target: target, url: address, start: start, end: end,
+                                   source: result.fields["source"]?.aiString, addressFromCreator: address != nil,
+                                   unknownClockRange: unknownClock))
             }
             if tool == .check {
                 turn.check = Self.readCheck(result.fields["checks"] ?? .null)
@@ -843,12 +879,17 @@ extension AgentChatSession {
 
     /// The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out
     /// (`neverSent`) gives no text: with no events it is left out, and with events it is only `{id, events}`, so a hand edit
-    /// logged on it still reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out.
+    /// logged on it still reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out. Only the last
+    /// 30 turns go; before them, `{creatorAddresses}` carries the web addresses the creator wrote in the turns left out.
     func history(excluding currentID: String) -> [JSONValue] {
         let turns = (project.agentThread?.turns ?? []).filter {
             $0.id != currentID && $0.state != .queued && (!neverSent($0) || !$0.events.isEmpty)
         }
-        return turns.suffix(30).enumerated().map { index, turn in
+        // The creator's own addresses outlive the window: the turns it leaves out pass on only the addresses they wrote.
+        let earlier = turns.dropLast(30).filter { $0.kind == .agent && !neverSent($0) && $0.request.writtenByCreator }
+        let addresses = ContextDemoChatLink.addresses(in: earlier.map(\.request.text).joined(separator: "\n"))
+        let carried: [JSONValue] = addresses.isEmpty ? [] : [.object(["creatorAddresses": .array(addresses.suffix(20).map(JSONValue.string))])]
+        return carried + turns.suffix(30).enumerated().map { index, turn in
             if neverSent(turn) { return .object(["id": .string(turn.id), "events": Self.historyEvents(turn)]) }
             var fields: [String: JSONValue] = ["id": .string(turn.id), "user": .string(turn.request.text), "summary": .string(turn.summary)]
             if index >= max(0, min(30, turns.count) - 6) {

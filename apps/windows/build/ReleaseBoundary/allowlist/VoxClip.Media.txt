@@ -1461,7 +1461,8 @@ member VoxClip.Media.Pipeline.ContextDemoFrames :: method private Snapshot(VoxCl
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method private Unavailable()
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method public Dispose()
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method public Read(string,double,System.Threading.CancellationToken)
-member VoxClip.Media.Pipeline.ContextDemoPicture :: method internal Fill(VoxClip.Core.Domain.Captions.PixelBuffer,int,VoxClip.Core.Domain.Captions.PixelBuffer,bool,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ContextDemoPicture :: method internal Fill(VoxClip.Core.Domain.Captions.PixelBuffer,int,VoxClip.Core.Domain.Captions.PixelBuffer,bool,System.Threading.CancellationToken,bool)
+member VoxClip.Media.Pipeline.ContextDemoPicture :: method private WholeCrop(int,int,int,int)
 member VoxClip.Media.Pipeline.EffectFrames :: field internal Accent
 member VoxClip.Media.Pipeline.EffectFrames :: field internal LowerThirdFontPath
 member VoxClip.Media.Pipeline.EffectFrames :: field internal TitleFontPath
@@ -1828,7 +1829,7 @@ member VoxClip.Media.Pipeline.FrameComposer :: field private sharedRoot
 member VoxClip.Media.Pipeline.FrameComposer :: field private state
 member VoxClip.Media.Pipeline.FrameComposer :: method internal .ctor(VoxClip.Core.Domain.Captions.ICaptionRasterizer,string,System.Func`2<VoxClip.Core.Domain.ContextDemo.ContextDemoRenderLayers,VoxClip.Media.Pipeline.IVideoLayerFrames>,System.Func`2<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>,VoxClip.Media.Pipeline.IVideoLayerFrames>)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,System.Threading.CancellationToken,bool,bool,System.Nullable`1<int>,VoxClip.Media.Pipeline.FrameStill,VoxClip.Media.Pipeline.StoryPictureFrames,VoxClip.Media.Pipeline.StoryPictureSide)
-member VoxClip.Media.Pipeline.FrameComposer :: method internal DrawContextDemo(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.FrameComposer :: method internal DrawContextDemo(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,System.Threading.CancellationToken,bool)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal DrawOverlays(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal FinishClipFrame(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,int,int,VoxClip.Core.Domain.Shared.RectD,System.Threading.CancellationToken,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,VoxClip.Media.Pipeline.FrameStill)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal PrepareSnapshot(VoxClip.Core.Domain.Shared.ComposeSnapshot)

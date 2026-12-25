@@ -128,14 +128,14 @@ public static class ProjectSerialization
 
     /// <summary>Whether the project holds a v10 field: a queued chat turn (#112), a change row naming its clip or previous label,
     /// carrying versions (#114) or the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's
-    /// shape or source time (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a
-    /// motion cue.</summary>
+    /// shape or source time (a file another producer wrote may leave them on a clip aim), a Mac's Open Context Demo link with an
+    /// address or time range, or a marked region on footage or a motion cue.</summary>
     internal static bool UsesAgentFields(Project project) =>
         project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued ||
             (turn.Request.Aim is { } aim && (aim.Kind == AgentAimKind.Mark || aim.Shape is not null || aim.SourceSeconds is not null)) ||
             turn.Changes.Any(change => change.ClipId is not null || change.PreviousLabel is not null ||
                 change.Alternates is not null || change.ChosenAlternate is not null || change.DecidedAt is not null) ||
-            turn.Offers.Any(offer => offer.MusicShape is not null)) == true ||
+            turn.Offers.Any(offer => offer.MusicShape is not null) || turn.Links?.Any(link => link.HasContextDemoFields) == true) == true ||
         project.Media.Footage?.Any(entry => entry.Region is not null) == true || project.MotionCues.Any(cue => cue.Region is not null);
 
     /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 once its fields are gone, to 9 with

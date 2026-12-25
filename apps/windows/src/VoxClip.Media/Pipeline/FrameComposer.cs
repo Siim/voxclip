@@ -123,18 +123,25 @@ public sealed class FrameComposer : IFrameComposer
             if (disclosures.Remove(snapshot, out var overlay)) overlay.Dispose();
     }
 
-    /// <summary>The screen recording placed over <paramref name="editedTime"/>, if any, in place of the scaled source picture (Mac
-    /// FrameCompositor: after the source's orientation and crop, before the look, Ask Claude's effects and the clip's motion). It keeps
-    /// its own orientation: the clip's flip and quarter turns never reach it (design §6.9).</summary>
-    internal void DrawContextDemo(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct)
+    /// <summary>The screen recording or generated still placed over <paramref name="editedTime"/>, if any, in place of the scaled source
+    /// picture (Mac FrameCompositor: after the source's orientation and crop, before the look, Ask Claude's effects and the clip's motion);
+    /// with <paramref name="ownPicture"/>, the creator's own picture instead, drawn whole over the finished frame (after the look, the
+    /// motion, the footage and the finish, before titles, captions and the disclosure, review 2c). It keeps its own orientation: the
+    /// clip's flip and quarter turns never reach it (design §6.9).</summary>
+    internal void DrawContextDemo(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct,
+        bool ownPicture = false)
     {
         if (snapshot.ContextDemo?.At(editedTime) is not { } layer) return;
+        var whole = snapshot.ContextDemo.Input.Assets.FirstOrDefault(asset => asset.Id == layer.AssetId) is { } placed
+            && ContextDemoOwnPicture.IsPicture(placed.Target);
+        if (whole != ownPicture) return;
         IVideoLayerFrames frames;
         lock (demos)
             frames = demos.TryGetValue(DemoKey(snapshot)!, out var shared) ? shared.Frames
                 : throw new InvalidOperationException("Prepare the context demo before composing frames.");
         var (frame, rotation) = frames.Read(layer.AssetId, layer.SourceTime, ct);
-        ContextDemoPicture.Fill(frame, rotation, output, forPreview, ct);
+        // The creator's own picture shows whole, never cropped (doc/spec/context-demo.md, "Your own picture").
+        ContextDemoPicture.Fill(frame, rotation, output, forPreview, ct, whole);
     }
 
     private void DrawFootage(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct,
@@ -368,7 +375,16 @@ public sealed class FrameComposer : IFrameComposer
         CancellationToken ct, bool forPreview = false, PreviewFrameFailures? failures = null, FrameStill still = default)
     {
         var clip = snapshot.Clip;
-        if (clip is null && snapshot.Footage.Count == 0) return;
+        void OwnPicture()
+        {
+            try { DrawContextDemo(output, snapshot, editedTime, forPreview, ct, ownPicture: true); }
+            catch (Exception exception) { PreviewFrameFailures.Failed(failures, forPreview, PreviewFailureReason.DemoFrame, exception); throw; }
+        }
+        if (clip is null && snapshot.Footage.Count == 0)
+        {
+            if (!still.BeforeGrade) OwnPicture();
+            return;
+        }
         var timeline = snapshot.Timeline;
         var sourceTime = timeline.SourceTime(editedTime);
         var frames = clip?.Effects is { } input ? effectFrames.GetValue(input, key => new EffectFrames(key, sharedRoot)) : null;
@@ -403,6 +419,7 @@ public sealed class FrameComposer : IFrameComposer
             var hole = snapshot.ContextDemo?.At(editedTime) is null ? null : ClipGrain.DemoHole(output.Width, output.Height, motion, WholeFrame);
             ClipPicture.Finish(output, finish, ClipGrain.FrameHash(RenderedFrameIndex(snapshot, editedTime)), hole, ct);
         }
+        OwnPicture();
         if (frames is { HasPicture: true })
         {
             var motionCrop = motion.Crop(1, 1);

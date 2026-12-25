@@ -318,6 +318,8 @@ internal sealed partial class AgentChatViewModel
             if (value.StartsWith('/') && !draft.StartsWith('/')) skillLibrary = LoadSkills();
             if (!value.StartsWith('/')) skillsDismissed = false;
             draft = value;
+            // Emptied once, whatever the creator writes next is theirs (review 3c).
+            if (string.IsNullOrWhiteSpace(value)) DraftIsNotCreators = false;
             RefreshEditIfChanged();
             skillIndex = 0;
             styleKitIndex = 0;
@@ -326,6 +328,10 @@ internal sealed partial class AgentChatViewModel
                 Announced?.Invoke(this, new(StyleKitAccessibilityName(kit), "chat.style-kit"));
         }
     }
+    /// <summary>The composer holds words the creator didn't write (review 3c): a request an answer button or a chip sent that
+    /// came back here, by a refusal or by Edit. A send from it isn't the creator's (<see cref="AgentRequest.WrittenByCreator"/>)
+    /// until the composer has been emptied once; text added to it doesn't change that. Memory only.</summary>
+    internal bool DraftIsNotCreators { get; private set; }
     internal ResolvedSkill? ChosenSkill { get; private set; }
     internal StyleKit? ChosenStyleKit { get; private set; }
     internal Func<StyleKitLibrary>? OpenStyleKits { get; init; }
@@ -628,7 +634,9 @@ internal sealed partial class AgentChatViewModel
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
-        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit);
+        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words, also
+        // when it comes back into the composer.
+        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit) { WrittenByCreator = !DraftIsNotCreators };
         ChosenSkill = null;
         ChosenStyleKit = null;
         Draft = "";

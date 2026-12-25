@@ -132,7 +132,9 @@ internal sealed class ContextDemoFrames : IVideoLayerFrames
 /// any shape. Export samples with Mitchell, preview bilinear.</summary>
 internal static class ContextDemoPicture
 {
-    internal static void Fill(PixelBuffer frame, int rotation, PixelBuffer output, bool forPreview, CancellationToken ct)
+    /// <summary>Draws the oriented frame over <paramref name="output"/>: centre-cropped to fill it, or, for the creator's own picture
+    /// (<paramref name="whole"/>), the whole picture fitted inside it on black (<see cref="ContextDemoOwnPicture.Fit"/>).</summary>
+    internal static void Fill(PixelBuffer frame, int rotation, PixelBuffer output, bool forPreview, CancellationToken ct, bool whole = false)
     {
         ct.ThrowIfCancellationRequested();
         rotation = ((rotation % 360) + 360) % 360;
@@ -141,7 +143,8 @@ internal static class ContextDemoPicture
         var info = new SKImageInfo(frame.Width, frame.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         using var image = SKImage.FromPixelCopy(info, frame.Pixels.Span[..(frame.Stride * frame.Height)], frame.Stride)
             ?? throw new InvalidOperationException("Could not read the screen recording's frame.");
-        var crop = ExportPresets.CenterCrop(new(orientedWidth, orientedHeight), new(output.Width, output.Height));
+        var crop = whole ? WholeCrop(orientedWidth, orientedHeight, output.Width, output.Height)
+            : ExportPresets.CenterCrop(new(orientedWidth, orientedHeight), new(output.Width, output.Height));
         using var pin = output.Pixels.Pin();
         unsafe
         {
@@ -159,5 +162,14 @@ internal static class ContextDemoPicture
             canvas.DrawImage(image, 0, 0, sampling);
             canvas.Flush();
         }
+    }
+
+    /// <summary>The region of the oriented picture that maps onto the whole output when the picture is fitted: larger than the picture
+    /// on the sides the bars fill, so the same scale-and-translate draws it whole and centred.</summary>
+    private static RectD WholeCrop(int pictureWidth, int pictureHeight, int outputWidth, int outputHeight)
+    {
+        var fit = ContextDemoOwnPicture.Fit(pictureWidth, pictureHeight, outputWidth, outputHeight);
+        var scale = fit.Width / pictureWidth;
+        return new(-fit.X / scale, -fit.Y / scale, outputWidth / scale, outputHeight / scale);
     }
 }

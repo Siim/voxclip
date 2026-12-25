@@ -146,6 +146,8 @@ struct CompositionDemoLayer: Sendable {
     let trackID: CMPersistentTrackID
     let output: CMTimeRange
     let orientation: CGImagePropertyOrientation
+    /// The creator's own picture, shown whole instead of filling the frame (spec/context-demo.md, "Your own picture").
+    var whole = false
 }
 
 enum ContextDemoCompositionRoute {
@@ -210,7 +212,7 @@ enum ContextDemoCompositionRoute {
                 try track.insertTimeRange(source, of: captured.track, at: output.start)
             }
             layers.append(CompositionDemoLayer(trackID: track.trackID, output: output,
-                orientation: MediaSupport.orientation(transform)))
+                orientation: MediaSupport.orientation(transform), whole: ContextDemoOwnPicture.isPicture(record.target)))
         }
         try Task.checkCancellation()
         return (layers, lease)
@@ -238,6 +240,25 @@ enum CompositionFrameGeometry {
         let width = frame.width / scale, height = frame.height / scale
         return CGRect(x: frame.minX + (frame.width - width) * anchorX,
             y: frame.minY + (frame.height - height) * (1 - anchorY), width: width, height: height)
+    }
+
+    /// The whole picture, as large as fits and centred on black (`ContextDemoOwnPicture.fit`): nothing of it is cropped.
+    static func whole(_ image: CIImage, output: CGSize) -> CIImage {
+        let source = image.extent
+        let bounds = CGRect(origin: .zero, size: output)
+        let frame = ContextDemoOwnPicture.fit(pictureWidth: source.width, pictureHeight: source.height,
+                                              outputWidth: output.width, outputHeight: output.height)
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: bounds)
+        guard frame.width > 0, frame.height > 0, source.width > 0, source.height > 0 else { return black }
+        let placed = image
+            .transformed(by: CGAffineTransform(translationX: -source.minX, y: -source.minY))
+            .applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: frame.height / source.height,
+                kCIInputAspectRatioKey: (frame.width / source.width) / (frame.height / source.height)])
+            // Core Image's origin is bottom-left; the frame's is top-left.
+            .transformed(by: CGAffineTransform(translationX: frame.x, y: output.height - frame.y - frame.height))
+            .cropped(to: CGRect(x: frame.x, y: output.height - frame.y - frame.height, width: frame.width, height: frame.height))
+        return placed.composited(over: black).cropped(to: bounds)
     }
 
     static func fill(_ image: CIImage, crop: CGRect, output: CGSize) -> CIImage {

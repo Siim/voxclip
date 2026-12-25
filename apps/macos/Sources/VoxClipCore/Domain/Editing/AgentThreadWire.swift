@@ -12,8 +12,8 @@ enum AgentThreadWire {
     }
 
     /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label, carry
-    /// versions (#114) and the creator's `decidedAt` stamp (#113), whose aims may name a picture mark, and whose turns may be
-    /// queued (#112).
+    /// versions (#114) and the creator's `decidedAt` stamp (#113), whose aims may name a picture mark, whose turns may be
+    /// queued (#112), and whose Open Context Demo links may carry an address and time range.
     static func validate(_ raw: JSONValue?, agentFields: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
@@ -48,7 +48,13 @@ enum AgentThreadWire {
             }
             for step in try ProjectValidation.array(turn["steps"]) { _ = try fields(step, "tool ok digest ms") }
             if let links = turn["links"] {
-                for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
+                for link in try ProjectValidation.array(links) {
+                    let entry = try fields(link, "panel label", "target" + (agentFields ? " url start end source" : ""))
+                    // An explicit null is not an absent field: decoding would drop it and the next save lose it in silence.
+                    if ["url", "start", "end", "source"].contains(where: { entry[$0] == .null }) {
+                        try ProjectValidation.fail("A link field is null", at: "agentThread/links")
+                    }
+                }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
                 let change = try fields(item, "id label undoName state patch",
@@ -81,7 +87,7 @@ enum AgentThreadWire {
         try require(!thread.id.isEmpty && thread.turns.count <= maxTurns && ids(thread.turns.map(\.id)), "Invalid thread id or turns")
         for turn in thread.turns {
             try require(turn.summary.unicodeScalars.count <= 600 && turn.steps.count <= 24 && turn.steps.allSatisfy { $0.ms >= 0 }, "Invalid summary or steps")
-            if let links = turn.links { try require((1...24).contains(links.count), "Invalid links") }
+            if let links = turn.links { try require((1...24).contains(links.count) && links.allSatisfy(\.isValid), "Invalid links") }
             if let clips = turn.proposedClips {
                 try require(ids(clips.map(\.id)) && clips.allSatisfy { $0.number > 0 }, "Invalid proposed clip references")
             }

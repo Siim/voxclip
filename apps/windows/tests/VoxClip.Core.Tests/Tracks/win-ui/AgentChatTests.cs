@@ -1686,6 +1686,43 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AnAnswerButtonsWordsStayTheModelsWhenTheyComeBackIntoTheComposer()
+    {
+        // Review 3c: an answer button sends the model's option, not the creator's words (WrittenByCreator false). Refused or
+        // quoted and then edited back, it is still the model's when sent from the composer, also with text added, until the
+        // composer has been emptied once; so the history never carries its address as the creator's.
+        var ct = TestContext.Current.CancellationToken;
+        const string answer = "Use https://example.org/chart";
+        foreach (var onPlan in new[] { false, true })
+        {
+            var (chat, calls, _, _) = FullChatOnAKey(lastRowQueued: !onPlan, onPlan: onPlan);
+            async Task Refused(AgentRequest request)
+            {
+                await chat.SendAsync(request, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+                if (!onPlan) return;
+                await WaitUntilAsync(() => chat.QuoteRows.Count == 1, ct);
+                Assert.True(chat.EditQuoted(chat.QuoteRows[0].Entry.Key));
+            }
+            await Refused(new AgentRequest(answer, [], chat.CurrentAim));
+            Assert.Equal(answer, chat.Draft);
+            Assert.True(chat.DraftIsNotCreators);
+            chat.Draft += " please";
+            var sent = Assert.IsType<AgentRequest>(chat.TakeDraft());
+            Assert.Equal(answer + " please", sent.Text);
+            Assert.False(sent.WrittenByCreator);
+            // Back again, still the model's.
+            await Refused(sent);
+            Assert.True(chat.DraftIsNotCreators);
+            // Emptied once, what the creator writes next is theirs.
+            chat.Draft = "";
+            Assert.False(chat.DraftIsNotCreators);
+            chat.Draft = answer;
+            Assert.True(Assert.IsType<AgentRequest>(chat.TakeDraft()).WrittenByCreator);
+            lock (calls) Assert.Empty(calls);
+        }
+    }
+
+    [Fact]
     public async Task AFullChatQuotesTheRequestEvenWithAFreeSlotAndEditBringsItBackWhole()
     {
         // On the plan nothing waits for approval: the request starts at once, and the chat can't hold its row.

@@ -40,6 +40,7 @@ internal static class ProjectValidation
         {
             ExpectObject(thread, "agentThread");
             if (!supportsAgentFields) RejectAgentFields(thread);
+            else RejectNullLinkFields(thread);
         }
         if (root.TryGetProperty("notes", out var notes))
         {
@@ -496,6 +497,18 @@ internal static class ProjectValidation
 
     /// <summary>Below v10 (ADR-R60, ADR-R61) a turn is never queued (#112), its aim names no picture mark (no mark kind, shape or
     /// source frame) and its change rows name no clip, previous label, versions (#114) or decision stamp (#113).</summary>
+    // An explicit null is not an absent field (Mac AgentThreadWire): decoding would drop it and the next save lose it in silence.
+    private static void RejectNullLinkFields(JsonElement thread)
+    {
+        if (!thread.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array) return;
+        foreach (var (turn, t) in turns.EnumerateArray().Select((turn, t) => (turn, t)))
+            if (turn.ValueKind == JsonValueKind.Object && turn.TryGetProperty("links", out var links) && links.ValueKind == JsonValueKind.Array)
+                foreach (var (link, l) in links.EnumerateArray().Select((link, l) => (link, l)))
+                    foreach (var field in (string[])["url", "start", "end", "source"])
+                        if (link.ValueKind == JsonValueKind.Object && link.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Null)
+                            throw Problem($"agentThread/turns/{t}/links/{l}/{field}", "expected a value, not null");
+    }
+
     private static void RejectAgentFields(JsonElement thread)
     {
         if (!thread.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array) return;
@@ -509,6 +522,11 @@ internal static class ProjectValidation
                 (aim.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "mark" ||
                     aim.TryGetProperty("shape", out _) || aim.TryGetProperty("sourceSeconds", out _)))
                 throw Problem("agentThread", "picture marks need schema version 10");
+            if (turn.TryGetProperty("links", out var links) && links.ValueKind == JsonValueKind.Array)
+                foreach (var (link, l) in links.EnumerateArray().Select((link, l) => (link, l)))
+                    foreach (var field in (string[])["url", "start", "end", "source"])
+                        if (link.ValueKind == JsonValueKind.Object && link.TryGetProperty(field, out _))
+                            throw Problem($"agentThread/turns/{t}/links/{l}", "unknown field");
             if (turn.TryGetProperty("offers", out var offers) && offers.ValueKind == JsonValueKind.Array)
                 foreach (var (offer, o) in offers.EnumerateArray().Select((offer, o) => (offer, o)))
                     if (offer.ValueKind == JsonValueKind.Object && offer.TryGetProperty("musicShape", out _))
