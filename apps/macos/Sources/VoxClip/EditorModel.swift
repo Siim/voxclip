@@ -14,6 +14,17 @@ struct EditorRenderSnapshot {
 /// A step of a ruler or overview scrub (`EditorModel.scrubPreview`): the hand dragging, or letting go.
 enum PreviewScrub { case drag, land }
 
+/// How a scrub ends (`EditorModel.endScrub`).
+enum ScrubEnd {
+    /// Let go, Escape on the ruler, or a rebuild taking the hand's place: an exact seek there, which the clock waits for
+    /// while nothing plays.
+    case land
+    /// Plain Space or L: an exact seek there, and playback goes on from it.
+    case resume
+    /// Leaving, Shift-Space, a canvas torn down or changed under the drag, Escape on the overview: no seek.
+    case retire
+}
+
 @MainActor @Observable public final class EditorModel {
     let document: VoxClipDocument
     let app: AppModel
@@ -912,11 +923,21 @@ enum PreviewScrub { case drag, land }
     @ObservationIgnored private var history: EditHistory?
     @ObservationIgnored let preview: any PreviewEngine
     @ObservationIgnored private var seekIntent: UInt64 = 0
-    /// A ruler or overview scrub (`scrubPreview`): the newest place the hand dragged to, not yet sought; the one task
-    /// seeking toward it; and the scrub's seek intent, which while current keeps the player's clock off the needle.
-    @ObservationIgnored private var scrubTarget: (intent: UInt64, edited: Double, origin: RenderTimeline)?
-    @ObservationIgnored private var scrubTask: Task<Void, Never>?
-    @ObservationIgnored private var scrubIntent: UInt64?
+    /// A ruler or overview drag (`scrubPreview`), from the press until its landing seek ends.
+    private struct Scrub {
+        /// The hand's latest place, on the timeline it was made on, and whether the worker has yet to seek there.
+        var edited: Double, source: Double, timeline: RenderTimeline
+        var waiting = true
+        /// The running worker's id, nil when none runs. A worker that finds another id here was retired and stops.
+        var worker: UInt64?
+        /// Once let go, the exact landing seek's intent: the player's clock moves the needle again when it ends.
+        var landing: UInt64?
+    }
+    @ObservationIgnored private var scrub: Scrub?
+    @ObservationIgnored private var scrubWorkers: UInt64 = 0
+    /// While the hand is down, and after release until its landing seek ends or another seek takes over, the needle
+    /// follows the hand, not the player's clock.
+    private var scrubHoldsClock: Bool { scrub.map { $0.landing == nil || $0.landing == seekIntent } ?? false }
     @ObservationIgnored let nativePreview: PreviewPlayerController?
     @ObservationIgnored let exporter: any Exporter
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -957,7 +978,7 @@ enum PreviewScrub { case drag, land }
     var pendingVideoVoiceMatches = 0
     /// The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the chat
     /// settles every priced request sent for it from outside, so the save carries any receipt.
-    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; endScrub(.retire); cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -1141,18 +1162,24 @@ enum PreviewScrub { case drag, land }
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .time(let edited, let source):
-                    // While a scrub is the current seek the needle follows the hand, so a late tick can't pull it back.
-                    if scrubIntent != seekIntent { publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline) }
+                    // A late tick can't pull the needle back from the hand.
+                    if !scrubHoldsClock { publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline) }
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
                     if let stop = previewStopOnInstalledClock() {
                         if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
                     }
                     if let stop = storyPartPlaybackEnd, edited >= stop { preview.pause(); storyPartPlaybackEnd = nil }
-                case .playing(let playing): isPlaying = playing
+                case .playing(let playing):
+                    isPlaying = playing
+                    // Playback takes over from a landing seek, stalled or not.
+                    if playing, scrub?.landing != nil { scrub = nil }
                 case .failed(let error, let reason):
                     if let reason { await previewFailed(reason) } else { previewError = await app.safeError(error, context: .preview) }
                 case .frame: break
                 }
+                #if DEBUG
+                previewEventsHandledForAudit += 1
+                #endif
             }
         }
         if !document.demo && sourceURL.path != "/" {
@@ -1180,6 +1207,7 @@ enum PreviewScrub { case drag, land }
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        endScrub(.retire)
         cancelEffectRetrack()
         agentChat.close()
         // The whole video's frame pass is this project's: its decodes and Vision work stop with it. Leaving waits for Make
@@ -1649,6 +1677,9 @@ enum PreviewScrub { case drag, land }
         let cutShort = !mediaChecked && !mediaResolved
         let recheck = mediaChanged || cutShort
         cancelPendingPreviewUpdate()
+        // A rebuild during a drag (Undo, a cut, a clip switch) takes the hand's place: the exact seek there tells the player
+        // the time to carry, from the timeline the hand was on. The gesture's later pointer events are not sent on.
+        endScrub(.land)
         let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -1698,6 +1729,8 @@ enum PreviewScrub { case drag, land }
     @ObservationIgnored private(set) var previewInstallCountForAudit = 0
     /// Words a drag selection's boundary lookups compared (`selectTimeline`).
     @ObservationIgnored var selectionBoundaryProbesForAudit = 0
+    /// Preview events the editor has handled, so a test can wait for it to have taken every event it was sent.
+    @ObservationIgnored private(set) var previewEventsHandledForAudit = 0
     func waitForPendingPreviewForAudit() async {
         while let task = updateTask {
             await task.value
@@ -2372,7 +2405,7 @@ enum PreviewScrub { case drag, land }
         Task { [weak self] in
             guard let self, isCurrentSeek(intent) else { return }
             // A scrub's landing seek gives the needle back to the player's clock however it ends.
-            defer { if scrubIntent == intent { scrubIntent = nil } }
+            defer { if scrub?.landing == intent { scrub = nil } }
             let installed = preview.installedTimeline ?? origin
             do {
                 try await preview.seek(to: edited, on: origin, exact: true)
@@ -2391,40 +2424,56 @@ enum PreviewScrub { case drag, land }
         }
     }
 
-    /// A step of a ruler or overview scrub, at `edited` on the open clip's clock. The needle and readout go there at
-    /// once. While the hand drags, one task seeks coarsely (±0.1 s) toward the newest target until none is left, so drag
-    /// seeks never cancel each other. Letting go seeks exactly the ordinary way (`seekPreview`): its newer intent makes a
-    /// coarse seek still in flight stale, and only it may overtake one. Until that seek ends, or any other seek, Space or
-    /// leaving takes over, the player's clock doesn't move the needle, so a seek that finishes late can't pull it back.
-    func scrubPreview(edited: Double, source: Double, _ scrub: PreviewScrub) {
+    /// A step of a ruler or overview scrub, at `edited` on the open clip's clock. The needle and readout show the hand
+    /// there at once, on the timeline on screen (in a Before preview, the one playing); only the seek goes onto the
+    /// preview still installed. While the hand drags, one worker seeks coarsely (±0.1 s) toward its latest place until it
+    /// has caught up, so drag seeks never cancel each other. Letting go ends the drag (`endScrub`).
+    func scrubPreview(edited: Double, source: Double, _ step: PreviewScrub) {
         guard let origin = renderTimeline else { return }
-        let installed = preview.installedTimeline ?? origin
-        let viewerTime = origin.seekTime(edited, on: installed)
-        publishPlaybackPosition(edited: viewerTime, source: origin == installed ? source : installed.sourceTime(viewerTime), on: installed)
-        switch scrub {
-        case .land:
-            seekPreview(edited: edited, source: source, on: origin)
-        case .drag:
-            previewStop = nil
-            seekIntent &+= 1
-            scrubTarget = (seekIntent, edited, origin)
-            if scrubTask == nil { scrubTask = Task { [weak self] in await self?.followScrub() } }
+        let shown = preview.installedTimeline.flatMap { $0 == beforePreviewTimeline ? $0 : nil } ?? origin
+        let time = origin.seekTime(edited, on: shown)
+        publishPlaybackPosition(edited: time, source: shown == origin ? source : shown.sourceTime(time), on: shown)
+        previewStop = nil
+        seekIntent &+= 1
+        var hand = scrub.flatMap { $0.landing == nil ? $0 : nil } ?? Scrub(edited: edited, source: source, timeline: origin)
+        hand.edited = edited; hand.source = source; hand.timeline = origin; hand.waiting = true
+        if hand.worker == nil, step == .drag {
+            scrubWorkers &+= 1
+            let worker = scrubWorkers
+            hand.worker = worker
+            // Only the player is held across a seek, so one that never returns keeps no editor alive. The landing seek
+            // reports a failure; a coarse one in between has nothing to add.
+            Task { [weak self, preview] in
+                while let target = self?.nextScrubTarget(worker) {
+                    try? await preview.seek(to: target.edited, on: target.timeline, exact: false)
+                }
+            }
         }
-        scrubIntent = seekIntent
+        scrub = hand
+        if step == .land { endScrub(.land) }
     }
 
-    private func followScrub() async {
-        while let target = scrubTarget, isCurrentSeek(target.intent) {
-            scrubTarget = nil
-            // The landing seek reports a failure; a coarse one in between has nothing to add.
-            try? await preview.seek(to: target.edited, on: target.origin, exact: false)
-        }
-        scrubTarget = nil
-        scrubTask = nil
+    /// Where worker `worker` seeks next: the hand's latest place, or nil once it has caught up or was retired.
+    private func nextScrubTarget(_ worker: UInt64) -> (edited: Double, timeline: RenderTimeline)? {
+        guard var hand = scrub, hand.worker == worker, hand.landing == nil else { return nil }
+        defer { scrub = hand }
+        guard hand.waiting else { hand.worker = nil; return nil }
+        hand.waiting = false
+        return (hand.edited, hand.timeline)
     }
 
-    /// A scrub cut short without landing (its drag cancelled): the player's clock moves the needle again.
-    func endScrub() { scrubIntent = nil }
+    /// The one way out of a drag: it retires the worker, so a seek that never returns blocks nothing, and decides once
+    /// where playback goes on from. A landing seek already under way is left to finish.
+    func endScrub(_ end: ScrubEnd) {
+        guard let hand = scrub, hand.landing == nil else { return }
+        scrub = nil
+        guard end != .retire else { return }
+        seekPreview(edited: hand.edited, source: hand.source, on: hand.timeline)
+        // While playing, playback goes on from the landing at once; paused, the clock waits for it.
+        if end == .land, !isPlaying {
+            scrub = Scrub(edited: hand.edited, source: hand.source, timeline: hand.timeline, waiting: false, landing: seekIntent)
+        }
+    }
 
     func playChangePreview(_ cursor: ProposalCursor, change: AgentChange, alternateID: String? = nil, forceAfter: Bool = false) {
         let before = forceAfter ? false : (changePreviewCursor != cursor || changePreviewAlternateID != alternateID || agentPreviewChoice != .before)
@@ -2553,12 +2602,14 @@ enum PreviewScrub { case drag, land }
             // Space is plain playback: it ends a Play range or P stop, as on Windows.
             seekIntent &+= 1
             previewStop = nil
-            if shift, let word = words.first(where: { selectedWordIDs.contains($0.id) }) { seek(source: word.start) }
+            // During a drag, Space goes on from the hand; ⇧Space from its own word.
+            if shift, let word = words.first(where: { selectedWordIDs.contains($0.id) }) { endScrub(.retire); seek(source: word.start) }
+            else { endScrub(.resume) }
             if wasPlaying { preview.pause() } else { preview.play() }
             isPlaying = preview.isPlaying
         case "j": seek(source: max(0, sourceTime - 3))
         case "k": seekIntent &+= 1; preview.pause(); isPlaying = false; playbackRate = 1; previewStop = nil
-        case "l": playbackRate = wasPlaying ? (playbackRate == 1 ? 1.5 : 2) : 1; preview.play(); nativePreview?.player.rate = playbackRate; isPlaying = preview.isPlaying
+        case "l": endScrub(.resume); playbackRate = wasPlaying ? (playbackRate == 1 ? 1.5 : 2) : 1; preview.play(); nativePreview?.player.rate = playbackRate; isPlaying = preview.isPlaying
         case "p": if let word = words.first(where: { selectedWordIDs.contains($0.id) }), let last = words.last(where: { selectedWordIDs.contains($0.id) }) { seek(source: max(0, word.start - 2), stop: min(sourceDuration, last.end + 2)); preview.play(); isPlaying = preview.isPlaying }
         case "c", "\r": beginCorrection()
         case "i": setClipEdge(start: true)

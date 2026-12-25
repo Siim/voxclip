@@ -7,13 +7,16 @@ import Testing
 @testable import VoxClipMedia
 @testable import VoxClip
 
-/// A deterministic, manually gated preview engine for scrubbing tests: every seek suspends
-/// until released, recording concurrency (`maxInFlight`), exactness, and optionally emitting
-/// a stale `.time` event right before returning.
+/// A deterministic preview engine for scrubbing tests: every seek waits until the test releases it by its index. As the
+/// real player does, a seek that a newer one superseded lands nowhere and reports no time. Every event it puts on the
+/// stream is counted, so a test can wait for the editor to have handled them all instead of yielding a fixed number of
+/// times.
 @MainActor private final class GatedScrubPreview: PreviewEngine {
     struct SeekCall: Equatable {
         let edited: Double
         let exact: Bool
+        /// The same request, give or take a pointer-to-time rounding.
+        func `is`(_ edited: Double, exact: Bool) -> Bool { abs(self.edited - edited) < 0.05 && self.exact == exact }
     }
 
     let events: AsyncStream<PreviewEvent>
@@ -25,9 +28,10 @@ import Testing
     private(set) var calls: [SeekCall] = []
     private(set) var inFlight = 0
     private(set) var maxInFlight = 0
-    var emitTimeOnComplete = true
-
-    private var gates: [CheckedContinuation<Void, Never>] = []
+    private(set) var completed = 0
+    private(set) var yielded = 0
+    private var seekRevision = 0
+    private var gates: [Int: CheckedContinuation<Void, Never>] = [:]
 
     init() {
         let stream = AsyncStream<PreviewEvent>.makeStream(bufferingPolicy: .unbounded)
@@ -35,51 +39,51 @@ import Testing
         continuation = stream.continuation
     }
 
-    func load(_ request: RenderRequest) async throws {
-        installedTimeline = request.timeline
+    private func yield(_ event: PreviewEvent) {
+        yielded += 1
+        continuation.yield(event)
     }
 
-    func update(_ request: RenderRequest) async throws {
-        installedTimeline = request.timeline
-    }
+    func load(_ request: RenderRequest) async throws { installedTimeline = request.timeline }
+    func update(_ request: RenderRequest) async throws { installedTimeline = request.timeline }
 
     func seek(to editedTime: Double, exact: Bool) async throws {
+        let index = calls.count
         calls.append(SeekCall(edited: editedTime, exact: exact))
+        seekRevision += 1
+        let revision = seekRevision
         inFlight += 1
         maxInFlight = max(maxInFlight, inFlight)
-        defer { inFlight -= 1 }
-        await withCheckedContinuation { continuation in
-            gates.append(continuation)
-        }
+        defer { inFlight -= 1; completed += 1 }
+        await withCheckedContinuation { gates[index] = $0 }
+        guard revision == seekRevision else { throw CancellationError() }
         self.editedTime = editedTime
-        if emitTimeOnComplete {
-            let source = installedTimeline?.sourceTime(editedTime) ?? editedTime
-            continuation.yield(.time(edited: editedTime, source: source))
-        }
+        yield(.time(edited: editedTime, source: installedTimeline?.sourceTime(editedTime) ?? editedTime))
     }
 
-    func emitStaleTime(edited: Double) {
-        let source = installedTimeline?.sourceTime(edited) ?? edited
-        continuation.yield(.time(edited: edited, source: source))
+    /// A tick from the player's clock.
+    func tick(edited: Double) {
+        yield(.time(edited: edited, source: installedTimeline?.sourceTime(edited) ?? edited))
     }
 
-    func waitForStartCount(_ target: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
-        await TestDeadline.until(timeout: .seconds(30), sourceLocation: sourceLocation) { self.calls.count >= target }
-    }
-
-    func releaseOldest() {
-        guard !gates.isEmpty else { return }
-        gates.removeFirst().resume()
-    }
+    func release(_ index: Int) { gates.removeValue(forKey: index)?.resume() }
 
     func releaseAll() {
-        let pending = gates
+        let pending = gates.values
         gates.removeAll()
         for gate in pending { gate.resume() }
     }
 
-    func play() { isPlaying = true; continuation.yield(.playing(true)) }
-    func pause() { isPlaying = false; continuation.yield(.playing(false)) }
+    func waitForStartCount(_ target: Int, timeout: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        await TestDeadline.until(timeout: timeout, sourceLocation: sourceLocation) { self.calls.count >= target }
+    }
+
+    func waitForCompletions(_ target: Int, sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        await TestDeadline.until(timeout: .seconds(10), sourceLocation: sourceLocation) { self.completed >= target }
+    }
+
+    func play() { isPlaying = true; yield(.playing(true)) }
+    func pause() { isPlaying = false; yield(.playing(false)) }
     func close() {
         releaseAll()
         continuation.finish()
@@ -95,7 +99,8 @@ import Testing
         return AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
     }
 
-    private func makeProject() throws -> Project {
+    /// 60 one-second words with s14 and s15 cut; `clips` are added without opening one.
+    private func makeProject(clips: [ClipRange] = []) throws -> Project {
         let shared = try SharedResources.locate()
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         project.media.source.durationSeconds = 60
@@ -104,11 +109,49 @@ import Testing
             let start = Double(index)
             return TimedWord(id: "s\(index)", text: index % 10 == 9 ? "word." : "word", start: start, end: start + 0.8)
         }
-        project.edits = ProjectEdits(cutWordIds: ["s14", "s15"])
+        project.edits = ProjectEdits(cutWordIds: ["s14", "s15"], clips: clips)
         return project
     }
 
-    private func windowed(_ model: EditorModel) -> (canvas: TimelineCanvasView, window: NSWindow) {
+    @MainActor private struct Rig {
+        let app: AppModel
+        let engine: GatedScrubPreview
+        let model: EditorModel
+        let canvas: TimelineCanvasView
+        let window: NSWindow
+
+        func rulerPoint(_ time: Double) -> NSPoint {
+            NSPoint(x: canvas.headerWidth + canvas.viewport.x(time), y: canvas.rulerRow.y + 12)
+        }
+        func overviewPoint(source: Double) -> NSPoint { NSPoint(x: canvas.overview.x(source), y: canvas.overview.frame.midY) }
+
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
+                                            timestamp: 0, windowNumber: canvas.window?.windowNumber ?? 0,
+                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func down(_ point: NSPoint) throws { canvas.mouseDown(with: try mouse(.leftMouseDown, point)) }
+        func drag(_ point: NSPoint) throws { canvas.mouseDragged(with: try mouse(.leftMouseDragged, point)) }
+        func up(_ point: NSPoint) throws { canvas.mouseUp(with: try mouse(.leftMouseUp, point)) }
+
+        /// Waits until the editor has handled every event the engine sent.
+        func handled(sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+            await TestDeadline.until(timeout: .seconds(10), sourceLocation: sourceLocation) { model.previewEventsHandledForAudit >= engine.yielded }
+        }
+
+        func tearDown() {
+            canvas.tearDown(); window.close()
+            engine.releaseAll(); model.close()
+            try? FileManager.default.removeItem(at: app.locations.root)
+        }
+    }
+
+    private func rig(clips: [ClipRange] = []) async throws -> Rig {
+        let app = try makeApp()
+        let engine = GatedScrubPreview()
+        let model = EditorModel(document: VoxClipDocument(project: try makeProject(clips: clips), demo: true), app: app, preview: engine)
+        await model.start()
+        engine.installedTimeline = model.renderTimeline
         _ = NSApplication.shared
         let canvas = TimelineCanvasView(model: model)
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 1056, height: TimelineMetrics.height),
@@ -117,194 +160,269 @@ import Testing
         window.contentView = canvas
         canvas.layoutSubtreeIfNeeded()
         canvas.renderContent()
-        return (canvas, window)
+        return Rig(app: app, engine: engine, model: model, canvas: canvas, window: window)
     }
 
-    private func mouse(_ type: NSEvent.EventType, _ point: NSPoint, in canvas: NSView) throws -> NSEvent {
-        try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
-                                        timestamp: 0, windowNumber: canvas.window?.windowNumber ?? 0,
-                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    /// The press at 4 s whose coarse seek never returns on its own, and the hand dragged on to 31 s.
+    private func stuckAt31(_ rig: Rig) async throws {
+        try rig.down(rig.rulerPoint(4))
+        try #require(await rig.engine.waitForStartCount(1))
+        try #require(rig.engine.calls[0].is(4, exact: false))
+        try rig.drag(rig.rulerPoint(31))
+        try #require(abs(rig.model.playhead - 31) < 0.05)
+        try #require(rig.engine.calls.count == 1)
     }
 
-    private func settle() async {
-        for _ in 0..<25 { await Task.yield() }
+    /// After an ending that continues from the hand: the player is asked exactly for 31 s, the stuck 4 s seek finishing
+    /// late changes nothing, and no coarse seek follows.
+    private func continuesExactlyFrom31(_ rig: Rig, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let engine = rig.engine
+        try #require(await engine.waitForStartCount(2), sourceLocation: sourceLocation)
+        #expect(engine.calls[1].is(31, exact: true), sourceLocation: sourceLocation)
+        engine.release(0)
+        try #require(await engine.waitForCompletions(1), sourceLocation: sourceLocation)
+        #expect(await rig.handled(sourceLocation: sourceLocation))
+        #expect(abs(rig.model.playhead - 31) < 0.05, "the late 4 s seek reports nothing", sourceLocation: sourceLocation)
+        engine.release(1)
+        try #require(await engine.waitForCompletions(2), sourceLocation: sourceLocation)
+        #expect(await rig.handled(sourceLocation: sourceLocation))
+        #expect(abs(engine.editedTime - 31) < 0.05 && abs(rig.model.playhead - 31) < 0.05, sourceLocation: sourceLocation)
+        #expect(engine.calls.count == 2, "no coarse seek follows the ending", sourceLocation: sourceLocation)
     }
 
     @Test(.timeLimit(.minutes(1))) func rulerScrubMovesNeedleEveryDragCoalescesToOneInFlightSeekAndLandsExactOnMouseUp() async throws {
-        let app = try makeApp()
-        defer { try? FileManager.default.removeItem(at: app.locations.root) }
-        let engine = GatedScrubPreview()
-        let model = EditorModel(document: VoxClipDocument(project: try makeProject(), demo: true), app: app, preview: engine)
-        defer { engine.releaseAll(); model.close() }
-        await model.start()
-        engine.installedTimeline = model.renderTimeline
-        let (canvas, window) = windowed(model)
-        defer { canvas.tearDown(); window.close() }
-
-        let y = canvas.rulerRow.y + 12
-        func rulerPoint(edited: Double) -> NSPoint {
-            NSPoint(x: canvas.headerWidth + canvas.viewport.x(edited), y: y)
-        }
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine, model = rig.model, canvas = rig.canvas
 
         let startTarget = 4.0
-        canvas.mouseDown(with: try mouse(.leftMouseDown, rulerPoint(edited: startTarget), in: canvas))
+        try rig.down(rig.rulerPoint(startTarget))
         #expect(abs(model.playhead - startTarget) < 0.05, "Needle moves immediately on ruler mouseDown")
         #expect(abs(model.viewerPlaybackPosition.time - startTarget) < 0.05)
         #expect(abs(Double(canvas.overlay.playhead.transform.m41) - canvas.viewport.x(startTarget)) < 1.0)
 
-        await engine.waitForStartCount(1)
-        #expect(engine.calls.count == 1)
+        try #require(await engine.waitForStartCount(1))
         #expect(engine.calls[0].exact == false, "Drag seeks must use coarse tolerance")
-        #expect(engine.maxInFlight == 1)
 
-        // Send 10 drag events while seek #1 is still blocked in flight.
+        // Send 10 drag events while seek #0 is still blocked in flight.
         let dragTargets = (1...10).map { 6.0 + Double($0) * 2.5 } // 8.5 .. 31.0
         for target in dragTargets {
-            canvas.mouseDragged(with: try mouse(.leftMouseDragged, rulerPoint(edited: target), in: canvas))
+            try rig.drag(rig.rulerPoint(target))
             #expect(abs(model.playhead - target) < 0.05, "Playhead must follow every drag event (\(target))")
             #expect(abs(model.viewerPlaybackPosition.time - target) < 0.05, "Time readout must follow every drag event (\(target))")
             #expect(abs(Double(canvas.overlay.playhead.transform.m41) - canvas.viewport.x(target)) < 1.0, "Needle layer must follow every drag event (\(target))")
         }
-        await settle()
-        #expect(engine.calls.count == 1, "No second seek starts while seek #1 is still in flight")
-        #expect(engine.maxInFlight == 1)
+        #expect(engine.calls.count == 1, "No second seek starts while seek #0 is still in flight")
 
-        // A stale time event from playback/AVPlayer arriving while seeking must never pull the needle back.
+        // A tick from the player's clock while the hand is down never pulls the needle back.
         let latestDrag = try #require(dragTargets.last)
-        engine.emitStaleTime(edited: startTarget)
-        await settle()
-        #expect(abs(model.playhead - latestDrag) < 0.05, "Stale .time during seek must not pull needle back")
+        engine.tick(edited: startTarget)
+        #expect(await rig.handled())
+        #expect(abs(model.playhead - latestDrag) < 0.05, "A tick during the drag must not pull the needle back")
 
-        // Seek #1 finishes late and emits its old time: needle stays at latestDrag, and seek #2 starts for latestDrag.
-        engine.releaseOldest()
-        await engine.waitForStartCount(2)
-        await settle()
-        #expect(abs(model.playhead - latestDrag) < 0.05, "Late seek #1 completion must never pull needle back")
+        // Seek #0 finishes and reports its 4 s: the needle stays, and seek #1 starts for the latest target.
+        engine.release(0)
+        try #require(await engine.waitForStartCount(2))
+        #expect(await rig.handled())
+        #expect(abs(model.playhead - latestDrag) < 0.05, "Late seek #0 completion must never pull the needle back")
         #expect(engine.calls.count == 2, "Intermediate drag positions coalesce into the latest target")
         #expect(engine.maxInFlight == 1)
-        #expect(abs(engine.calls[1].edited - latestDrag) < 0.05)
-        #expect(engine.calls[1].exact == false)
+        #expect(engine.calls[1].is(latestDrag, exact: false))
 
-        // Release mouse at a final position while seek #2 is still in flight: mouse-up lands on the exact frame with the
-        // ordinary seek, which doesn't wait for the coarse one. Only it may overtake a coarse seek.
+        // Release while seek #1 is in flight: mouse-up lands on the exact frame with the ordinary seek, which doesn't wait
+        // for the coarse one. Only it may overtake a coarse seek.
         let releaseTarget = 33.25
-        canvas.mouseUp(with: try mouse(.leftMouseUp, rulerPoint(edited: releaseTarget), in: canvas))
+        try rig.up(rig.rulerPoint(releaseTarget))
         #expect(abs(model.playhead - releaseTarget) < 0.05)
-        await engine.waitForStartCount(3)
+        try #require(await engine.waitForStartCount(3))
         #expect(engine.maxInFlight == 2, "Mouse-up's exact seek overtakes the coarse seek in flight")
-        #expect(abs(engine.calls[2].edited - releaseTarget) < 0.05)
-        #expect(engine.calls[2].exact == true, "Mouse-up must issue an exact seek")
+        #expect(engine.calls[2].is(releaseTarget, exact: true), "Mouse-up must issue an exact seek")
 
-        // Seek #2 finishes late with its stale time (latestDrag): needle stays at releaseTarget, and no further seek starts.
-        engine.releaseOldest()
-        await settle()
-        #expect(abs(model.playhead - releaseTarget) < 0.05, "Late seek #2 completion must not pull needle back from mouseUp")
-        #expect(engine.calls.count == 3)
+        // While the landing seek runs, a tick does not move the needle; the superseded seek #1 reports nothing.
+        engine.tick(edited: latestDrag)
+        engine.release(1)
+        try #require(await engine.waitForCompletions(2))
+        #expect(await rig.handled())
+        #expect(abs(model.playhead - releaseTarget) < 0.05, "Nothing late pulls the needle back from the release")
 
-        // Complete the final exact seek.
-        engine.releaseOldest()
-        await settle()
-        #expect(engine.inFlight == 0)
+        engine.release(2)
+        try #require(await engine.waitForCompletions(3))
+        #expect(await rig.handled())
         #expect(engine.calls.count == 3)
         #expect(abs(model.playhead - releaseTarget) < 0.05)
         #expect(abs(engine.editedTime - releaseTarget) < 0.05)
 
         // Once the landing seek has landed, the player's clock moves the needle again.
-        engine.emitStaleTime(edited: 40)
-        await settle()
+        engine.tick(edited: 40)
+        #expect(await rig.handled())
         #expect(abs(model.playhead - 40) < 0.05, "Playback ticks move the needle after the scrub has landed")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aSeekThatNeverReturnsHoldsTheClockOnlyUntilSomethingElseTakesOver() async throws {
-        let app = try makeApp()
-        defer { try? FileManager.default.removeItem(at: app.locations.root) }
-        let engine = GatedScrubPreview()
-        engine.emitTimeOnComplete = false
-        let model = EditorModel(document: VoxClipDocument(project: try makeProject(), demo: true), app: app, preview: engine)
-        defer { engine.releaseAll(); model.close() }
-        await model.start()
-        engine.installedTimeline = model.renderTimeline
-        let (canvas, window) = windowed(model)
-        defer { canvas.tearDown(); window.close() }
-        let y = canvas.rulerRow.y + 12
-        func rulerPoint(edited: Double) -> NSPoint { NSPoint(x: canvas.headerWidth + canvas.viewport.x(edited), y: y) }
+    @Test(.timeLimit(.minutes(1))) func spaceDuringAStuckDragPlaysFromTheHand() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        try await stuckAt31(rig)
+        rig.model.transport(" ")
+        #expect(rig.engine.isPlaying)
+        try await continuesExactlyFrom31(rig)
+        // Playback took over: its ticks move the needle.
+        rig.engine.tick(edited: 32)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 32) < 0.05)
+    }
 
-        // Neither the coarse drag seek nor the exact landing seek ever returns.
-        canvas.mouseDown(with: try mouse(.leftMouseDown, rulerPoint(edited: 10), in: canvas))
-        await engine.waitForStartCount(1)
-        canvas.mouseUp(with: try mouse(.leftMouseUp, rulerPoint(edited: 12), in: canvas))
-        await engine.waitForStartCount(2)
-        engine.emitStaleTime(edited: 5)
-        await settle()
-        #expect(abs(model.playhead - 12) < 0.05, "The scrub holds the needle while its landing seek is current")
+    @Test(.timeLimit(.minutes(1))) func lDuringAStuckDragPlaysFromTheHand() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        try await stuckAt31(rig)
+        rig.model.transport("l")
+        #expect(rig.engine.isPlaying)
+        try await continuesExactlyFrom31(rig)
+    }
 
-        // Space (play) takes over from the stuck seek: playback ticks move the needle again.
-        model.transport(" ")
-        engine.emitStaleTime(edited: 20)
-        await settle()
-        #expect(abs(model.playhead - 20) < 0.05, "A newer seek intent hands the needle back to the player's clock")
+    @Test(.timeLimit(.minutes(1))) func escapeOnTheRulerLandsExactlyWhereTheHandIs() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        try await stuckAt31(rig)
+        #expect(rig.canvas.interaction.key(53, shift: false))
+        try rig.up(rig.rulerPoint(40))
+        try await continuesExactlyFrom31(rig)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func undoDuringAStuckDragHandsTheHandToTheRebuild() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        rig.model.undoManager = undo
+        undo.beginUndoGrouping(); rig.model.apply(.cutSelection(ids: ["s50"]), name: "Cut selection"); undo.endUndoGrouping()
+        rig.canvas.renderContent()
+        try await stuckAt31(rig)
+        undo.undo()
+        // The pointer's next event belongs to a gesture the Undo ended: it seeks nothing.
+        try rig.drag(rig.rulerPoint(45))
+        try await continuesExactlyFrom31(rig)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClipSwitchDuringAStuckDragHandsTheHandToTheRebuild() async throws {
+        let rig = try await rig(clips: [ClipRange(id: "both", startWordId: "s2", endWordId: "s45", origin: .ai)])
+        defer { rig.tearDown() }
+        try await stuckAt31(rig)
+        #expect(rig.model.setScope("both"))
+        try rig.drag(rig.rulerPoint(20))
+        try await continuesExactlyFrom31(rig)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSecondDragStartsWhileTheFirstWorkersSeekNeverReturns() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine
+        try rig.down(rig.rulerPoint(4))
+        try #require(await engine.waitForStartCount(1))
+        try rig.up(rig.rulerPoint(10))
+        try #require(await engine.waitForStartCount(2))
+        engine.release(1)
+        try #require(await engine.waitForCompletions(1))
+
+        // Seek #0 still has not returned. A new press seeks at once.
+        try rig.down(rig.rulerPoint(20))
+        try #require(await engine.waitForStartCount(3))
+        #expect(engine.calls[2].is(20, exact: false))
+        try rig.up(rig.rulerPoint(20))
+        try #require(await engine.waitForStartCount(4))
+        #expect(engine.calls[3].is(20, exact: true))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStalledLandingHoldsTheClockOnlyUntilPlaybackTakesOver() async throws {
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine
+        try rig.down(rig.rulerPoint(10))
+        try #require(await engine.waitForStartCount(1))
+        try rig.up(rig.rulerPoint(12))
+        try #require(await engine.waitForStartCount(2))
+        engine.tick(edited: 5)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 12) < 0.05, "The scrub holds the needle while its landing seek runs")
+
+        // L starts playback while the landing seek is stuck: playback takes over, and its ticks move the needle.
+        rig.model.transport("l")
+        engine.tick(edited: 20)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 20) < 0.05, "Playback hands the needle back to the player's clock")
 
         // A drag cut short (the canvas goes away mid-drag) hands the needle back too.
-        canvas.mouseDown(with: try mouse(.leftMouseDown, rulerPoint(edited: 30), in: canvas))
-        #expect(abs(model.playhead - 30) < 0.05)
-        canvas.tearDown()
-        engine.emitStaleTime(edited: 25)
-        await settle()
-        #expect(abs(model.playhead - 25) < 0.05, "A cancelled scrub hands the needle back to the player's clock")
+        try rig.down(rig.rulerPoint(30))
+        #expect(abs(rig.model.playhead - 30) < 0.05)
+        rig.canvas.tearDown()
+        engine.tick(edited: 25)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 25) < 0.05, "A cancelled scrub hands the needle back to the player's clock")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRebuildWithAnotherOffsetInstallsUnderARestingHand() async throws {
+        let rig = try await rig(clips: [ClipRange(id: "late", startWordId: "s40", endWordId: "s49", origin: .ai)])
+        defer { rig.tearDown() }
+        let fullTake = try #require(rig.model.renderTimeline)
+        #expect(rig.model.setScope("late"))
+        rig.engine.installedTimeline = fullTake // the clip's preview is still building
+        rig.canvas.renderContent()
+        let clip = try #require(rig.model.renderTimeline)
+        try #require(clip != fullTake)
+
+        // The hand rests at 2 s on the clip's ruler, about 42 s in the take.
+        let source = clip.sourceTime(2)
+        try #require(abs(source - 42) < 0.5 && abs(fullTake.mapTime(source) - 2) > 30, "the two clocks are far apart here")
+        try rig.down(rig.rulerPoint(2))
+        #expect(abs(rig.model.playhead - 2) < 0.05, "the needle shows the clip's own time")
+        #expect(abs(rig.model.sourceTime - source) < 0.05)
+        try #require(await rig.engine.waitForStartCount(1))
+        #expect(abs(rig.engine.calls[0].edited - fullTake.mapTime(source)) < 0.05, "only the seek goes onto the installed preview")
+
+        // The clip's preview installs and its clock reports the carried place; no pointer event follows.
+        rig.engine.installedTimeline = clip
+        rig.engine.tick(edited: 2)
+        #expect(await rig.handled())
+        #expect(abs(rig.model.playhead - 2) < 0.05 && abs(rig.model.sourceTime - source) < 0.05)
     }
 
     @Test(.timeLimit(.minutes(1))) func overviewScrubMovesNeedleEveryDragCoalescesAndLandsExactOnMouseUp() async throws {
-        let app = try makeApp()
-        defer { try? FileManager.default.removeItem(at: app.locations.root) }
-        let engine = GatedScrubPreview()
-        let model = EditorModel(document: VoxClipDocument(project: try makeProject(), demo: true), app: app, preview: engine)
-        defer { engine.releaseAll(); model.close() }
-        await model.start()
-        engine.installedTimeline = model.renderTimeline
-        let (canvas, window) = windowed(model)
-        defer { canvas.tearDown(); window.close() }
-
-        let y = canvas.overview.frame.midY
-        func overviewPoint(source: Double) -> NSPoint {
-            NSPoint(x: canvas.overview.x(source), y: y)
-        }
+        let rig = try await rig()
+        defer { rig.tearDown() }
+        let engine = rig.engine, model = rig.model, canvas = rig.canvas
 
         let startSource = 5.0
-        canvas.mouseDown(with: try mouse(.leftMouseDown, overviewPoint(source: startSource), in: canvas))
+        try rig.down(rig.overviewPoint(source: startSource))
         #expect(abs(model.sourceTime - startSource) < 0.25)
-        await engine.waitForStartCount(1)
+        try #require(await engine.waitForStartCount(1))
         #expect(engine.calls[0].exact == false)
 
         let dragSources = (1...8).map { 8.0 + Double($0) * 4.0 } // 12 .. 40
         for source in dragSources {
-            canvas.mouseDragged(with: try mouse(.leftMouseDragged, overviewPoint(source: source), in: canvas))
+            try rig.drag(rig.overviewPoint(source: source))
             #expect(abs(model.sourceTime - source) < 0.25, "Overview drag must move sourceTime on every event (\(source))")
             #expect(abs(Double(canvas.overlay.overviewPlayhead.transform.m41) - Double(canvas.overview.x(source))) < 2.0)
         }
-        await settle()
         #expect(engine.calls.count == 1)
-        #expect(engine.maxInFlight == 1)
 
-        // Release at final source time while seek #1 is still in flight.
+        // Release at the final source time while seek #0 is still in flight: the exact seek starts at once.
         let finalSource = 44.0
-        canvas.mouseUp(with: try mouse(.leftMouseUp, overviewPoint(source: finalSource), in: canvas))
+        try rig.up(rig.overviewPoint(source: finalSource))
         #expect(abs(model.sourceTime - finalSource) < 0.25)
-
-        // The exact mouse-up seek starts at once, overtaking seek #1; seek #1 completes late and is ignored.
-        await engine.waitForStartCount(2)
+        try #require(await engine.waitForStartCount(2))
         #expect(engine.maxInFlight == 2, "Mouse-up's exact seek overtakes the coarse seek in flight")
-        engine.releaseOldest()
-        await settle()
-        #expect(abs(model.sourceTime - finalSource) < 0.25, "Late overview seek must not pull needle back")
-        #expect(engine.calls.count == 2)
         #expect(engine.calls[1].exact == true, "Overview mouse-up must land with an exact seek")
         let expectedEdited = try #require(model.renderTimeline).mapTime(finalSource)
         #expect(abs(engine.calls[1].edited - expectedEdited) < 0.25)
 
-        engine.releaseOldest()
-        await settle()
-        #expect(engine.inFlight == 0)
-        #expect(abs(model.sourceTime - finalSource) < 0.25)
+        // This time the exact seek lands first and the superseded coarse one after it.
+        engine.release(1)
+        try #require(await engine.waitForCompletions(1))
+        engine.release(0)
+        try #require(await engine.waitForCompletions(2))
+        #expect(await rig.handled())
+        #expect(engine.calls.count == 2)
+        #expect(abs(model.sourceTime - finalSource) < 0.25, "A coarse seek finishing after the landing changes nothing")
     }
 
     @Test(.timeLimit(.minutes(1))) func nativePreviewUsesCoarseToleranceDuringDragAndZeroToleranceOnMouseUp() async throws {
@@ -330,35 +448,49 @@ import Testing
 
         var recordedTolerances: [CMTime] = []
         var gates: [CheckedContinuation<Void, Never>] = []
+        var finished = 0
         controller.seekPlayerForTest = { _, _, tolerance in
             recordedTolerances.append(tolerance)
             await withCheckedContinuation { gates.append($0) }
+            finished += 1
             return true
         }
         defer { let pending = gates; gates.removeAll(); pending.forEach { $0.resume() } }
-        func waitForSeeks(_ n: Int) async {
+        func waitForSeeks(_ n: Int) async -> Bool {
             await TestDeadline.until(timeout: .seconds(30)) { recordedTolerances.count >= n }
         }
 
-        let (canvas, window) = windowed(model)
+        _ = NSApplication.shared
+        let canvas = TimelineCanvasView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 1056, height: TimelineMetrics.height),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        canvas.renderContent()
         defer { canvas.tearDown(); window.close() }
-        let y = canvas.rulerRow.y + 12
-        func p(_ t: Double) -> NSPoint { NSPoint(x: canvas.headerWidth + canvas.viewport.x(t), y: y) }
+        func event(_ type: NSEvent.EventType, _ t: Double) throws -> NSEvent {
+            let point = NSPoint(x: canvas.headerWidth + canvas.viewport.x(t), y: canvas.rulerRow.y + 12)
+            return try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
+                timestamp: 0, windowNumber: canvas.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
 
-        canvas.mouseDown(with: try mouse(.leftMouseDown, p(1.0), in: canvas))
-        await waitForSeeks(1)
-        canvas.mouseDragged(with: try mouse(.leftMouseDragged, p(2.0), in: canvas))
-        canvas.mouseDragged(with: try mouse(.leftMouseDragged, p(3.0), in: canvas))
-        canvas.mouseUp(with: try mouse(.leftMouseUp, p(3.5), in: canvas))
+        canvas.mouseDown(with: try event(.leftMouseDown, 1.0))
+        try #require(await waitForSeeks(1))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, 2.0))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, 3.0))
+        canvas.mouseUp(with: try event(.leftMouseUp, 3.5))
         #expect(recordedTolerances.count == 1)
         #expect(recordedTolerances[0] == CMTime(seconds: 0.1, preferredTimescale: 600), "Scrubbing uses ±0.1 s tolerance")
 
+        try #require(!gates.isEmpty)
         gates.removeFirst().resume()
-        await waitForSeeks(2)
-        #expect(recordedTolerances.count == 2)
+        try #require(await waitForSeeks(2))
         #expect(recordedTolerances[1] == .zero, "Mouse-up uses zero tolerance for exact landing")
+        try #require(!gates.isEmpty)
         gates.removeFirst().resume()
-        await settle()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { finished == 2 })
+        #expect(recordedTolerances.count == 2)
     }
 }
 #endif
