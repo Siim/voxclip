@@ -89,6 +89,10 @@ struct ContextDemoChatLinkTests {
         // A picture link opens on Image file, and the chosen picture lands at the same position for the same length.
         let pictureLink = AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: "late", start: 0.25, end: 1.75,
                                          source: "picture")
+        // Review 3c: the finished recording isn't placed, so the link waits until the creator discards it with New Capture.
+        model.agentChat.follow(pictureLink, in: model.app.shell)
+        #expect(session.recordedAsset != nil && session.message == ContextDemoSession.placeOrDiscardFirst)
+        session.newCapture()
         model.agentChat.follow(pictureLink, in: model.app.shell)
         #expect(session.startingPoint == .picture && session.recordedAsset == nil)
         let file = model.app.locations.root.appendingPathComponent("chart-\(UUID()).png")
@@ -299,6 +303,45 @@ struct ContextDemoChatLinkTests {
         #expect(try IllustrativeCutawayAssets(root: model.app.locations.root).verifiedURL(for: asset) == placedURL)
         model.agentChat.follow(link(start: 0.25, end: 0.75, source: "picture"), in: shell)
         #expect(FileManager.default.fileExists(atPath: placedURL.path))
+    }
+
+    /// Review 3c: a link never deletes a finished recording that isn't placed yet, and never cuts into a capture. Until the
+    /// creator places or discards it, a link changes nothing (not the clip, the playhead or the draft); the panel comes
+    /// forward and says why in one line. An unplaced picture still goes with a new link (aPictureDraftGoesWithANewLink…).
+    @Test func aLinkWaitsWhileARecordingIsUnderwayOrUnplaced() async throws {
+        let (model, session, backend, _) = try await editor()
+        defer { model.close() }
+        let shell = model.app.shell
+        model.agentChat.follow(link("https://example.com/a"), in: shell)
+        backend.holdRecording = true
+        session.review()
+        try await eventually(session) { session.phase == .ready }
+        session.start()
+        try await eventually(session) { session.phase == .recording && backend.recordingRelease != nil }
+        let selection = shell.selection, playhead = model.playhead
+        let later = link("https://example.com/b", start: 0.25, end: 0.75)
+        model.agentChat.follow(later, in: shell)
+        #expect(session.message == ContextDemoSession.busyForChatLink)
+        #expect(session.phase == .recording && session.urlText == "https://example.com/a" && session.chatRange == nil)
+        #expect(shell.selection == selection && model.playhead == playhead)
+
+        backend.releaseRecording()
+        try await eventually(session) { session.phase == .result }
+        let recording = try #require(session.recordedAsset)
+        shell.choosePanelJob(.captions, for: model)
+        model.agentChat.follow(later, in: shell)
+        #expect(shell.panelJob(for: model) == .demo)
+        #expect(session.message == ContextDemoSession.placeOrDiscardFirst)
+        #expect(session.recordedAsset == recording && session.phase == .result && session.previewURL != nil)
+        #expect(session.urlText == "https://example.com/a" && session.chatRange == nil)
+        #expect(shell.selection == selection && model.playhead == playhead && backend.discarded.isEmpty)
+
+        // Discarded with New Capture, the next link is followed as usual.
+        session.newCapture()
+        #expect(backend.discarded == [recording])
+        model.agentChat.follow(later, in: shell)
+        #expect(session.urlText == "https://example.com/b" && session.chatRange == .init(clipID: "late", start: 0.25, end: 0.75))
+        #expect(shell.selection == .clip("late"))
     }
 
     /// Review 2c, findings 6, 11 and 14: a range on a removed clip, or one that starts past the clip's end, never falls back

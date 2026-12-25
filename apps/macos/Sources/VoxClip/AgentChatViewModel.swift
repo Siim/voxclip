@@ -2339,6 +2339,13 @@ import VoxClipMedia
             shell.choosePanelJob(session.task.job, for: editor)
             return
         }
+        // A link never deletes a finished recording or cuts into a capture (review 3c): while Context demo can't take it, the
+        // panel comes forward with the reason and nothing else changes, before any clip is chosen or the playhead moves.
+        if link.panel == "contextDemo", let session = editor.contextDemoSession, session.phase != .closed,
+           session.refusesChatLink() != nil {
+            editor.openContextDemoJob()
+            return
+        }
         let clip = link.target.flatMap { id in
             editor.project.edits.clips.first { $0.id == id || $0.parts?.contains(where: { $0.id == id }) == true }
         }

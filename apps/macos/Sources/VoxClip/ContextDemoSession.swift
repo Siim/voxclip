@@ -90,6 +90,9 @@ enum ContextDemoUIError: Error {
 
     static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
     /// What a saved chat link says in place of its address: the file doesn’t show who wrote it (review 3c).
+    /// What a chat link says while it waits (review 3c, `refusesChatLink`).
+    static let placeOrDiscardFirst = "Place the finished recording or discard it with New Capture first, then follow the chat’s link again."
+    static let busyForChatLink = "Context demo is still preparing or recording. Follow the chat’s link again when it’s done."
     static let pasteTheAddress = "Paste the page’s address into Webpage URL. A chat link from a saved project doesn’t fill it in."
 
     struct ChatRange: Equatable {
@@ -409,6 +412,19 @@ enum ContextDemoUIError: Error {
         invalidateReview()
         selectedWindowID = id
     }
+    /// Why a chat link can't start the draft afresh now, said in the panel's message line, or nil when it can (review 3c):
+    /// not while a capture or picture is being prepared or recorded, and not while a finished recording waits unplaced, as
+    /// it has no other copy and only the creator places or discards it. An unplaced copy of an imported picture is cleared
+    /// by the link as before. The caller then changes nothing else: not the clip, the playhead or the draft.
+    func refusesChatLink() -> String? {
+        let reason: String
+        if busy { reason = Self.busyForChatLink }
+        else if let recordedAsset, !ContextDemoOwnPicture.isPicture(recordedAsset.target) { reason = Self.placeOrDiscardFirst }
+        else { return nil }
+        message = reason
+        return reason
+    }
+
     /// Fills in what the chat's link carries, from a fresh start (`clearDraft`): its starting point (Image file for a
     /// picture, Webpage URL for a page or an address; a link with neither keeps the one shown), its address and its range.
     /// Like typing into the panel, it only changes the draft: nothing loads or records. With `asksForAddress` (a saved link
