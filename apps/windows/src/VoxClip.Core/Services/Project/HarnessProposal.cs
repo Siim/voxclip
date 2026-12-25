@@ -417,7 +417,8 @@ public sealed class HarnessProposal
         if (proposal.Font is { } font && !fonts.ContainsKey(font)) throw new HarnessException("Choose a bundled caption font.");
         var stickers = proposal.Effects is null ? null : AskClaudePrompt.Load(sharedRoot).Stickers;
         var planned = ClipAutopilotMapping.Operations(proposal, clipId, snapshot, fonts, stickers);
-        var operations = ids?.Invoke(planned, snapshot) ?? planned;
+        var operations = AvoidingDeleted((ids ?? AgentChangeContext.ProposalIds()).Invoke(planned, snapshot), timelines[index].Edits,
+            snapshot, clipId);
         var clipStyle = operations.Any(operation => operation.Decision == ClipAutopilotDecision.Captions)
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);
@@ -442,6 +443,46 @@ public sealed class HarnessProposal
             return (original, operations, result.Pending);
         }
         return (candidate, operations, result.Pending);
+    }
+
+    /// <summary><paramref name="operations"/> with no effect or motion cue under the id of one the timeline's own edits delete:
+    /// the edits run after the operations, so a new item there would be deleted in its place. As on the Mac.</summary>
+    private static IReadOnlyList<ClipAutopilotOperation> AvoidingDeleted(IReadOnlyList<ClipAutopilotOperation> operations,
+        IReadOnlyList<TimelineEditRequest> edits, Domain.Shared.Project project, string clipId)
+    {
+        if (edits.Count == 0) return operations;
+        var probe = project;
+        try { foreach (var edit in edits) probe = edit.Apply(probe, clipId).Project; }
+        catch (Exception exception) when (exception is not OperationCanceledException) { return operations; }
+        static string? Id(JsonElement effect) => effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("id", out var id) &&
+            id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        IEnumerable<string> Held(Domain.Shared.Project held) => held.ClipEffects.Select(Id).OfType<string>().Concat(held.MotionCues.Select(cue => cue.Id));
+        var deleted = Held(project).Except(Held(probe), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        if (deleted.Count == 0) return operations;
+        var used = Held(project).Concat(operations.Select(operation => operation.Action switch
+        {
+            ClipAutopilotAction.Effect { Value: var value } => Id(value),
+            ClipAutopilotAction.Motion motion => motion.Cue.Id,
+            _ => null
+        }).OfType<string>()).ToHashSet(StringComparer.Ordinal);
+        return operations.Select(operation =>
+        {
+            switch (operation.Action)
+            {
+                case ClipAutopilotAction.Effect { Value: var value } when Id(value) is { } id && deleted.Contains(id):
+                    var fresh = AgentChangeContext.UnusedId(id, used);
+                    used.Add(fresh);
+                    var fields = JsonNode.Parse(value.GetRawText())!.AsObject();
+                    fields["id"] = fresh;
+                    using (var document = JsonDocument.Parse(fields.ToJsonString()))
+                        return operation with { Action = new ClipAutopilotAction.Effect(document.RootElement.Clone()) };
+                case ClipAutopilotAction.Motion motion when deleted.Contains(motion.Cue.Id):
+                    var cueId = AgentChangeContext.UnusedId(motion.Cue.Id, used);
+                    used.Add(cueId);
+                    return operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
+                default: return operation;
+            }
+        }).ToList();
     }
 
     /// <summary>Look up an estimate for the candidate clip without contacting a provider.</summary>

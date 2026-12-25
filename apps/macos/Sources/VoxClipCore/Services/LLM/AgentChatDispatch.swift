@@ -325,11 +325,12 @@ extension AgentChatSession {
                 }
             }
             try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: snapshot)
-            /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            /// The revision's new effects and cues take the aimed change's ids; others get ids outside it. A proposal that
+            /// revises nothing never lands on another item by its number, and its text replaces the same text this turn added.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
                       let original = applied.agentThread?.turns.first(where: { $0.id == revision })?.changes.first(where: { $0.id == changeID })
-                else { return nil }
+                else { return revision == nil ? AgentChangeContext.proposalIDs(addedThisTurn: AgentChangeContext.addedEffects(turn, in: applied)) : nil }
                 return AgentChangeContext.revisionIDs(original, basis: basis, applied: applied)
             }
             let toolBasis = try revisionBasis(snapshot)

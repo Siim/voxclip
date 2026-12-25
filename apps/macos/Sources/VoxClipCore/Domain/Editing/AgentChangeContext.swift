@@ -236,9 +236,7 @@ public struct AgentChangeContext: Equatable, Sendable {
                 if let reused = added.first(where: { $0.scope == proposal.scope && !proposal.held.contains($0.id) && !taken.contains($0.id) }) {
                     id = reused.id
                 } else if taken.contains(id) || used.contains(id) && !touched.contains(id) {
-                    var suffix = 2
-                    while used.contains("\(proposal.id)-\(suffix)") || taken.contains("\(proposal.id)-\(suffix)") { suffix += 1 }
-                    id = "\(proposal.id)-\(suffix)"
+                    id = unusedID(proposal.id, used: used.union(taken))
                 }
                 taken.insert(id)
                 chosen[index] = id
@@ -250,13 +248,68 @@ public struct AgentChangeContext: Equatable, Sendable {
                     effect.id = chosen
                     return .init(id: operation.id, decision: operation.decision, action: .effect(effect), reason: operation.reason)
                 case .motion(let cue):
-                    let renamed = MotionCue(id: chosen, clipID: cue.clipID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd,
-                                            keyframes: cue.keyframes)
-                    return .init(id: operation.id, decision: operation.decision, action: .motion(renamed), reason: operation.reason)
+                    return .init(id: operation.id, decision: operation.decision, action: .motion(renamed(cue, id: chosen)), reason: operation.reason)
                 default: return operation
                 }
             }
         }
+    }
+
+    /// The ids a proposal that revises nothing gives its effects and motion cues (doc/spec/agent-chat-proposals.md, Proposal
+    /// ids). A proposal plans its ids by position, counting its own effects from 0, so a later proposal's id can name another
+    /// item. A text effect (title, lower third, sticker) with the clip, kind and text of one `addedThisTurn` holds, still in the
+    /// project, takes that one's id: a fix that proposes this turn's text again replaces it. Every other keeps its planned id
+    /// when nothing in the project uses it, and otherwise gets one nothing uses, so it never lands on the creator's effects or
+    /// those of earlier changes. Outside a chat turn `addedThisTurn` is empty.
+    static func proposalIDs(addedThisTurn: [ClipEffect] = []) -> @Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation] {
+        { operations, project in
+            var used = Set(project.clipEffects.map(\.id) + project.motionCues.map(\.id))
+            var open = addedThisTurn.filter { added in project.clipEffects.contains { $0.id == added.id } }
+            return operations.map { operation in
+                switch operation.action {
+                case .effect(var effect):
+                    if effect.kind.usesText, let index = open.firstIndex(where: {
+                        $0.clipId == effect.clipId && $0.kind == effect.kind && $0.text == effect.text
+                    }) {
+                        effect.id = open.remove(at: index).id
+                    } else {
+                        effect.id = unusedID(effect.id, used: used)
+                        used.insert(effect.id)
+                    }
+                    return .init(id: operation.id, decision: operation.decision, action: .effect(effect), reason: operation.reason)
+                case .motion(let cue):
+                    let id = unusedID(cue.id, used: used)
+                    used.insert(id)
+                    return .init(id: operation.id, decision: operation.decision, action: .motion(renamed(cue, id: id)), reason: operation.reason)
+                default: return operation
+                }
+            }
+        }
+    }
+
+    /// The effects the applied changes of `turn` added that `project` still holds, in the order they were added.
+    static func addedEffects(_ turn: AgentTurn, in project: Project) -> [ClipEffect] {
+        let ids = turn.changes.filter { $0.state == .applied }.flatMap(\.patch).compactMap { patch -> String? in
+            guard patch.beforeMissing == true, let tokens = AgentPatchPath.tokens(patch.path), tokens.count == 2,
+                  tokens[0] == .key("clipEffects"), case .member(let id) = tokens[1] else { return nil }
+            return id
+        }
+        return ids.compactMap { id in project.clipEffects.first { $0.id == id } }
+    }
+
+    /// `id` when `used` doesn't hold it, else the first of `id-2`, `id-3` … that it doesn't.
+    static func unusedID(_ id: String, used: Set<String>) -> String {
+        guard used.contains(id) else { return id }
+        var suffix = 2
+        while used.contains("\(id)-\(suffix)") { suffix += 1 }
+        return "\(id)-\(suffix)"
+    }
+
+    /// `cue` under `id`, everything else (its marked region too) as it was.
+    static func renamed(_ cue: MotionCue, id: String) -> MotionCue {
+        guard id != cue.id else { return cue }
+        return MotionCue(id: id, clipID: cue.clipID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd, keyframes: cue.keyframes,
+                         region: cue.region)
     }
 
     /// All items owned by `change`: its patch items, covered words of any bound voice segments, and offer-derived items

@@ -1,5 +1,5 @@
 {
-  "about": "Scene plan package 2, item 4: the chat proposes two titles, looks once at the finished picture where they start and in the middle, and check notes that the first covers the face and the second doesn't. One correction proposes the two titles again with the first at the bottom (a proposal's effects take the ids of the turn's earlier ones in order, so it replaces them), and only then does the chat answer; it never looks again. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose look rule the replay checks. The face is made-up geometry: high in the frame while the first title shows, lower while the second does, so the second title at the top clears it.",
+  "about": "Scene plan package 2, item 4: the chat proposes two titles, looks once at the finished picture where they start and in the middle, and check notes that the first covers the face and the second doesn't. One correction proposes only the first title, with the same words, at the bottom; it replaces the one this turn placed and the second stays. Only then does the chat answer; it never looks again. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose look rule the replay checks. The face is made-up geometry: high in the frame while the first title shows, lower while the second does, so the second title at the top clears it.",
   "project": "projects/clip-from-long-take.voxclip",
   "clipId": "clip-2f1c",
   "message": "Add a title for the main point and one for what comes next.",
@@ -20,8 +20,7 @@
     "reason": "Keep the face clear.",
     "effects": [
       {"kind": "motionTitle", "startWord": 9, "endWord": 11, "text": "The main point", "reason": "Keep the face clear.",
-       "region": {"x": 0.3, "y": 0.8, "width": 0.4, "height": 0.1}},
-      {"kind": "motionTitle", "startWord": 13, "endWord": 16, "text": "What comes next", "reason": "Name what follows."}
+       "region": {"x": 0.3, "y": 0.8, "width": 0.4, "height": 0.1}}
     ]
   },
   "say": "Two titles are on screen now. The first sat over your face, so it moved to the bottom.",

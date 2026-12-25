@@ -5,7 +5,8 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 /// `replays/finished-look.json` (scene plan, package 2, item 4): propose two titles, look once at the finished picture,
-/// check notes that the first covers the face and the second doesn't, one correction moves the first down, then the answer.
+/// check notes that the first covers the face and the second doesn't, one correction proposes only the first, lower down,
+/// then the answer.
 @Suite(.offlineFixtures) @MainActor struct AgentChatFinishedLookReplayTests {
     struct Replay: Decodable, Sendable {
         let project: String
@@ -102,6 +103,10 @@ import VoxClipTestSupport
         #expect(titles.compactMap(\.text).sorted() == ["The main point", "What comes next"])
         let moved = try #require(titles.first { $0.text == "The main point" })
         #expect(moved.rect.map(FrameMark.titlePosition) == .bottom)
+        #expect(titles.first { $0.text == "What comes next" }?.rect == nil)
+        // The fix proposed only the moved title: its change touches that title and nothing else.
+        let fix = try #require(session.project.agentThread?.turns.last?.changes.last)
+        #expect(fix.patch.allSatisfy { $0.path.hasPrefix("/clipEffects[id=\(moved.id)]") })
         let last = try #require(checks.withLock { $0.last })
         #expect(last[ai: "lines"].aiArray.filter { $0[ai: "rule"] == .string("text_over_face") }.isEmpty == replay.finalCheck.isEmpty)
         let turn = try #require(session.project.agentThread?.turns.last)

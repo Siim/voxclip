@@ -299,30 +299,97 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
                 var reused = added.FirstOrDefault(item => item.Scope == proposal.Scope && !proposal.Held.Contains(item.Id) && !taken.Contains(item.Id));
                 if (reused.Id is not null) id = reused.Id;
                 else if (taken.Contains(id) || used.Contains(id) && !touched.Contains(id))
-                {
-                    var suffix = 2;
-                    while (used.Contains(Suffixed(suffix)) || taken.Contains(Suffixed(suffix))) suffix++;
-                    id = Suffixed(suffix);
-                }
+                    id = UnusedId(proposal.Id, used.Concat(taken).ToHashSet(StringComparer.Ordinal));
                 taken.Add(id);
                 chosen[index] = id;
-                string Suffixed(int value) => string.Concat(proposal.Id, "-", value.ToString(CultureInfo.InvariantCulture));
             }
             return operations.Select((operation, index) =>
             {
                 switch (operation.Action)
                 {
                     case ClipAutopilotAction.Effect { Value: var value } when chosen[index] is { } id && id != EffectId(value):
-                        var fields = JsonNode.Parse(value.GetRawText())!.AsObject();
-                        fields["id"] = id;
-                        using (var document = JsonDocument.Parse(fields.ToJsonString()))
-                            return operation with { Action = new ClipAutopilotAction.Effect(document.RootElement.Clone()) };
+                        return operation with { Action = new ClipAutopilotAction.Effect(WithId(value, id)) };
                     case ClipAutopilotAction.Motion motion when chosen[index] is { } cueId && cueId != motion.Cue.Id:
                         return operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
                     default: return operation;
                 }
             }).ToList();
         };
+    }
+
+    private static readonly string[] TextKinds = ["title", "lowerThird", "sticker"];
+
+    private static string? Field(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object &&
+        value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+
+    private static JsonElement WithId(JsonElement value, string id)
+    {
+        var fields = JsonNode.Parse(value.GetRawText())!.AsObject();
+        fields["id"] = id;
+        using var document = JsonDocument.Parse(fields.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    /// <summary>The ids a proposal that revises nothing gives its effects and motion cues (doc/spec/agent-chat-proposals.md,
+    /// Proposal ids), as on the Mac. A proposal plans its ids by position, counting its own effects from 0, so a later
+    /// proposal's id can name another item. A text effect (title, lower third, sticker) with the clip, kind and text of one
+    /// <paramref name="addedThisTurn"/> holds, still in the project, takes that one's id: a fix that proposes this turn's text
+    /// again replaces it. Every other keeps its planned id when nothing in the project uses it, and otherwise gets one nothing
+    /// uses, so it never lands on the creator's effects or those of earlier changes. Outside a chat turn the list is empty.</summary>
+    internal static Func<IReadOnlyList<ClipAutopilotOperation>, Project, IReadOnlyList<ClipAutopilotOperation>> ProposalIds(
+        IReadOnlyList<JsonElement>? addedThisTurn = null) => (operations, project) =>
+    {
+        var used = project.ClipEffects.Select(effect => Field(effect, "id")).OfType<string>()
+            .Concat(project.MotionCues.Select(cue => cue.Id)).ToHashSet(StringComparer.Ordinal);
+        var open = (addedThisTurn ?? []).Where(added => Field(added, "id") is { } id &&
+            project.ClipEffects.Any(effect => Field(effect, "id") == id)).ToList();
+        return operations.Select(operation =>
+        {
+            switch (operation.Action)
+            {
+                case ClipAutopilotAction.Effect { Value: var value } when Field(value, "id") is { } planned:
+                    var match = TextKinds.Contains(Field(value, "kind"), StringComparer.Ordinal)
+                        ? open.FindIndex(added => Field(added, "clipId") == Field(value, "clipId") && Field(added, "kind") == Field(value, "kind")
+                            && Field(added, "text") == Field(value, "text"))
+                        : -1;
+                    string id;
+                    if (match >= 0)
+                    {
+                        id = Field(open[match], "id")!;
+                        open.RemoveAt(match);
+                    }
+                    else
+                    {
+                        id = UnusedId(planned, used);
+                        used.Add(id);
+                    }
+                    return id == planned ? operation : operation with { Action = new ClipAutopilotAction.Effect(WithId(value, id)) };
+                case ClipAutopilotAction.Motion motion:
+                    var cueId = UnusedId(motion.Cue.Id, used);
+                    used.Add(cueId);
+                    return cueId == motion.Cue.Id ? operation : operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
+                default: return operation;
+            }
+        }).ToList();
+    };
+
+    /// <summary>The effects the applied changes of <paramref name="turn"/> added that <paramref name="project"/> still holds,
+    /// in the order they were added.</summary>
+    internal static IReadOnlyList<JsonElement> AddedEffects(AgentTurn turn, Project project) =>
+        turn.Changes.Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch)
+            .Where(patch => patch.BeforeMissing == true).Select(patch => AgentPatchPath.Tokens(patch.Path))
+            .Where(tokens => tokens is [{ Name: "clipEffects", Member: false }, { Member: true }]).Select(tokens => tokens![1].Name)
+            .Select(id => project.ClipEffects.FirstOrDefault(effect => Field(effect, "id") == id))
+            .Where(effect => effect.ValueKind == JsonValueKind.Object).ToArray();
+
+    /// <summary><paramref name="id"/> when <paramref name="used"/> doesn't hold it, else the first of <c>id-2</c>, <c>id-3</c>
+    /// … that it doesn't.</summary>
+    internal static string UnusedId(string id, IReadOnlySet<string> used)
+    {
+        if (!used.Contains(id)) return id;
+        var suffix = 2;
+        while (used.Contains(string.Concat(id, "-", suffix.ToString(CultureInfo.InvariantCulture)))) suffix++;
+        return string.Concat(id, "-", suffix.ToString(CultureInfo.InvariantCulture));
     }
 
     /// <summary>The original row's items: patch-derived items, words covered by any bound voice segment, and offer-derived

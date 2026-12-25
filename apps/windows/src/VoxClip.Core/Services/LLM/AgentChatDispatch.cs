@@ -436,11 +436,13 @@ public sealed partial class AgentChatSession
                 RequireAimedChange(bounds.AimedChange, aim, source);
             }
             RequireRevisable(snapshot);
-            // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            // The revision's new effects and cues take the aimed change's ids; others get ids outside it. A proposal that
+            // revises nothing never lands on another item by its number, and its text replaces the same text this turn added.
             Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
                 revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
                     .Changes.FirstOrDefault(change => change.Id == changeId) is { } original
-                    ? AgentChangeContext.RevisionIds(original, without, applied) : null;
+                    ? AgentChangeContext.RevisionIds(original, without, applied)
+                    : revision is null ? AgentChangeContext.ProposalIds(AgentChangeContext.AddedEffects(turn, applied)) : null;
             var basis = RevisionBasis(snapshot);
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct,
                 styleKit: turn.Request.StyleKit, revisionIds: RevisionIds(snapshot, basis));

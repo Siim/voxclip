@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- Chat's fix to a title moves that title only, and a new title or zoom never overwrites one you already have.
 - Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own Context demo pictures stay out of them.
 - After adding a title or picture, chat looks once at the finished picture and moves text off your face before it answers.
 - Chat's check notes a title, caption or sticker that covers your face, and says how to move it.
