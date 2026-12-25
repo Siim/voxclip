@@ -56,7 +56,7 @@ let package = Package(
         // closed-form motion) and the scores. Optimised even in debug builds: scoring walks every pixel.
         .target(name: "PersonMaskTestSupport", path: "Tests/PersonMaskTestSupport",
                 swiftSettings: [.swiftLanguageMode(.v6), .unsafeFlags(["-O"])]),
-        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli", "PersonMaskTestSupport"],
+        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli", "PersonMaskTestSupport", "VoxClipTestSupport"],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
         // The page fixtures are in shared/fixtures/scenes; no SwiftPM resources (architecture.md section 2.2).
         .testTarget(name: "VoxClipSceneClientTests", dependencies: ["VoxClipSceneClient"], exclude: ["sandbox-no-network.entitlements"],

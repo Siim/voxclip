@@ -33,6 +33,11 @@ public enum RenderCallerInputs {
         }
     }
 
+    /// The clip's controls a render carries: none when they are the defaults.
+    public static func clipControls(project: Project, clipID: String?) -> ProjectClipControls? {
+        ClipControlsProject.controls(for: clipID, in: project).flatMap { $0.isDefault ? nil : $0 }
+    }
+
     public static func timeline(project: Project, clipID: String? = nil) throws -> RenderTimeline {
         if project.schemaVersion >= 3, project.transcript != nil {
             let output = try VoiceLabOutputPlanner.build(project, scope: clipID.map(VoiceLabOutputScope.clip) ?? .full)
@@ -153,7 +158,7 @@ public enum RenderCallerInputs {
         result.music = MusicRenderInput.resolve(project: project, clipId: clipID, dataRoot: dataRoot)
         result.effects = ClipEffectsRenderInput.resolve(project: project, clipID: clipID, dataRoot: dataRoot, shared: shared)
         result.footage = footage(project: project, clipID: clipID, resolveURL: resolveFootageURL)
-        result.clipControls = ClipControlsProject.controls(for: clipID, in: project).flatMap { $0.isDefault ? nil : $0 }
+        result.clipControls = clipControls(project: project, clipID: clipID)
         result.partReframes = []
         result.storyPictureJoins = []
         result.storyAudioJoins = []
