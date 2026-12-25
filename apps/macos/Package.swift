@@ -37,6 +37,6 @@ let package = Package(
         .target(name: "VoxClipTestSupport", dependencies: ["VoxClipCore"], path: "Tests/VoxClipTestSupport", swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipCoreTests", dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipAppTests", dependencies: ["VoxClip", "VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
-        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
     ]
 )
