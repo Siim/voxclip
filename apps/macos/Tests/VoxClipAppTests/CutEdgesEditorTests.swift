@@ -350,31 +350,35 @@ private actor CutEdgeTestSettings: SettingsStore {
         return (url, digest)
     }
 
-    /// A cut reads the Rewrite proposals saved beside the project once: the read its commit makes serves the refresh of
-    /// that same commit. A later refresh still reads them again, so a proposal saved meanwhile freezes the next cut.
-    @Test func aCutReadsSavedPaidScopesOnceAndALaterRefreshReadsThemAgain() throws {
+    /// Review 2 of 08820e1a8: a first cut on a cold memo whose one read of the saved proposals fails must not leave the
+    /// next cut without them. Every refresh reads them again, so the adjacent cut keeps the paid clip's edge and its saved
+    /// inputs stay as they were.
+    @Test func aFailedReadAtTheFirstCutDoesNotReachTheNextCut() throws {
         let app = try app()
         defer { try? FileManager.default.removeItem(at: app.locations.root) }
-        let (model, undo) = editor(app, project: try Self.projectWithClip(), levels: Self.lateBoundary)
+        let project = try Self.projectWithClip()
+        let (url, digest) = try savePaidProposal(app, project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+            RewriteSavedProposalStore.remove(url)
+        }
+        let saved = digest(project)
+        let (model, undo) = editor(app, project: project, levels: Self.lateBoundary)
         defer { model.close() }
-        let before = model.savedPaidRewriteScopeReadsForAudit
 
-        model.selectedWordIDs = ["w1", "w2"]
+        // The first cut, outside the paid clip, can't read the proposal.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        try #require((try? Data(contentsOf: url)) == nil, "the proposal is unreadable for the first cut")
+        model.selectedWordIDs = ["w1"]
         step(undo) { model.cutSelection() }
-        #expect(model.project.edits.cutEdges == ["w3": 1.205])
-        #expect(model.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 0, unloaded: []))
-        _ = model.selectedCutEdge
-        #expect(model.savedPaidRewriteScopeReadsForAudit == before + 1, "one cut, one read")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
 
-        step(undo) { model.cutSelection(restore: true) }
-        #expect(model.project.edits.cutEdges.isEmpty)
-        let (url, _) = try savePaidProposal(app, model.project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
-        defer { RewriteSavedProposalStore.remove(url) }
-        model.selectedWordIDs = ["w1", "w2"]
+        // At once, the cut next to the paid clip.
+        model.selectedWordIDs = ["w2"]
         step(undo) { model.cutSelection() }
-        #expect(model.project.edits.cutEdges.isEmpty, "the proposal saved since the last refresh freezes the edge")
-        #expect(model.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
-        #expect(model.savedPaidRewriteScopeReadsForAudit == before + 2)
+        #expect(model.project.edits.cutWordIds.sorted() == ["w1", "w2"])
+        #expect(model.project.edits.cutEdges["w3"] == nil, "the paid clip's edge stays where it was")
+        #expect(digest(model.project) == saved, "the saved Rewrite's inputs are unchanged")
     }
 
     /// An old cut inside paid work (both words of the edge in a clip with paid takes saved, or anywhere under a full-take

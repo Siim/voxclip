@@ -856,8 +856,6 @@ enum PreviewScrub { case drag, land }
     @ObservationIgnored var cutEdgeChoiceMemo: CutEdgeChoiceMemo?
     /// The Rewrite scopes with paid takes saved beside the project, read once per project change (EditorModel+CutEdges).
     @ObservationIgnored var savedPaidRewriteScopesMemo: [String]?
-    /// Set by `replace` just before its refresh when its cut read the saved scopes: that refresh keeps the read.
-    @ObservationIgnored private var refreshKeepsSavedPaidScopes = false
     var savedRewriteDrafts: [RewriteSavedProposalStore.DraftNotice] = []
     @ObservationIgnored var announcedRewriteDraftScopes: Set<String> = []
     /// "Moved N cut edges into the quiet", shown in the edit bar while the edits are the ones Fix cut edges made.
@@ -1279,9 +1277,7 @@ enum PreviewScrub { case drag, land }
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
         if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
-        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil
-        if !refreshKeepsSavedPaidScopes { savedPaidRewriteScopesMemo = nil }
-        refreshKeepsSavedPaidScopes = false
+        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
         }
@@ -1565,7 +1561,6 @@ enum PreviewScrub { case drag, land }
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
-        let cutReadsSavedPaidScopes = savedPaidRewriteScopesMemo == nil
         if !notesOnly, !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
         if !notesOnly, !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
         if !restoringSnapshot, name == "Find clips" || name == "Make it postable" {
@@ -1639,8 +1634,6 @@ enum PreviewScrub { case drag, land }
         if mediaChanged { holdCacheEntry() }
         if let onCardProjectChange { onCardProjectChange(changed) } else { recordDocumentChange() }
         error = nil
-        // A cut's read of the proposals saved beside the project serves this refresh too: one cut reads them once.
-        refreshKeepsSavedPaidScopes = cutReadsSavedPaidScopes
         refresh(activeClipAffected: previewAffected)
         if previewAffected {
             schedulePreviewUpdate(mediaChanged: mediaChanged)
@@ -1703,8 +1696,6 @@ enum PreviewScrub { case drag, land }
     #if DEBUG
     /// Preview renders the editor accepted as installed, for checks of discarded and retried builds.
     @ObservationIgnored private(set) var previewInstallCountForAudit = 0
-    /// Reads of the saved paid Rewrite scopes from disk (`savedPaidRewriteScopes`).
-    @ObservationIgnored var savedPaidRewriteScopeReadsForAudit = 0
     /// Words a drag selection's boundary lookups compared (`selectTimeline`).
     @ObservationIgnored var selectionBoundaryProbesForAudit = 0
     func waitForPendingPreviewForAudit() async {

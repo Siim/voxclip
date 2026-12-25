@@ -128,9 +128,6 @@ extension EditorModel {
     /// read without changing anything, once per project change.
     func savedPaidRewriteScopes(_ project: Project) -> [String] {
         if let memo = savedPaidRewriteScopesMemo { return memo }
-        #if DEBUG
-        savedPaidRewriteScopeReadsForAudit += 1
-        #endif
         var scopes: [String] = []
         let paidRoot = app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
         if let anyRecord = RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: project.id, scope: "full") {
