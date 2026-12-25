@@ -1184,6 +1184,12 @@ enum PreviewScrub { case drag, land }
     func close() {
         cancelEffectRetrack()
         agentChat.close()
+        // The whole video's frame pass is this project's: its decodes and Vision work stop with it. Leaving waits for Make
+        // It (`projectLeaveBlocker`), so no run reads the pass after this.
+        if let pass = makeIt.framePass {
+            makeIt.framePass = nil; makeIt.framePassKey = nil
+            Task { await pass.cancel() }
+        }
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
