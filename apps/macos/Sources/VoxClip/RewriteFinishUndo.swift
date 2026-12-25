@@ -61,10 +61,15 @@ import VoxClipCore
         draftData = nil
         reopened = nil
         reopenedTakeSelections = nil
-        if let url, FileManager.default.fileExists(atPath: url.path) {
-            guard let finishedDraftData, (try? Data(contentsOf: url)) == finishedDraftData else { return }
+        // A different draft that still loads is another version's: Undo stops there. One that no longer loads (damaged,
+        // of another schema; a read leaves it now) stays as it is, and the review comes back in memory only.
+        var keepsFile = false
+        if let url, FileManager.default.fileExists(atPath: url.path),
+           finishedDraftData == nil || (try? Data(contentsOf: url)) != finishedDraftData {
+            guard RewriteSavedProposalStore.load(url) == nil else { return }
+            keepsFile = true
         }
-        if let url, let data = try? RewriteSavedProposalStore.encode(draft) {
+        if !keepsFile, let url, let data = try? RewriteSavedProposalStore.encode(draft) {
             do {
                 try RewriteSavedProposalStore.write(data, to: url)
                 draftData = data

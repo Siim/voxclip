@@ -2645,7 +2645,11 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
     }
 
-    @Test(arguments: [false, true]) func undoPartialUseReopensTheTakeReview(bringBackFirst: Bool) async throws {
+    /// Undo of a partial Use brings the take review back with both phrases and their selections, sending nothing: after a
+    /// Bring back of the left-out phrase, and after the draft of it became unreadable (damaged, or of another schema)
+    /// and Bring back failed on it (review 4b). That draft stays as it was, through the Undo and its Redo.
+    @Test(arguments: ["plain", "bring back first", "damaged draft", "other-schema draft"])
+    func undoPartialUseReopensTheTakeReview(_ step: String) async throws {
         let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let script = draftScript()
         let (editor, session) = try await productionSession(fixture, scope: .clip("c1"), script: script) { project in
@@ -2672,7 +2676,29 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
 
         let sends = await script.requests.count
         let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] }
-        if bringBackFirst {
+        var unusable: (url: URL, data: Data)?
+        if step.hasSuffix("draft") {
+            let url = try #require(RewriteSavedProposalStore.url(paidRoot: editor.rewritePaidRoot, projectId: editor.project.id,
+                                                                 scope: session.savedProposalScope, draft: true))
+            let written = try Data(contentsOf: url)
+            let data: Data
+            if step == "damaged draft" {
+                data = Data(written.prefix(written.count / 2))
+            } else {
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                var other = try decoder.decode(RewriteSavedProposal.self, from: written)
+                other.schema = "voxclip-rewrite-proposal/0"
+                data = try RewriteSavedProposalStore.encode(other)
+            }
+            try #require(data != written)
+            try data.write(to: url)
+            unusable = (url, data)
+            try #require(editor.unappliedRewriteNotices.first).bringBack.perform()
+            await editor.rewriteOpenTask?.value
+            #expect(editor.openRewrite == nil, "Bring back can't read the draft and closes")
+        }
+        if step == "bring back first" {
             try #require(editor.unappliedRewriteNotices.first).bringBack.perform()
             await editor.rewriteOpenTask?.value
             let reopened = try #require(editor.openRewrite)
@@ -2697,6 +2723,12 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(restored.phrases.last?.leftOut == true && restored.phrases.last?.takes.map(\.id) == otherTakes)
         #expect(await script.requests.count == sends)
         #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] } == providerRequests)
+        if let unusable {
+            #expect((try? Data(contentsOf: unusable.url)) == unusable.data, "Undo leaves the unreadable draft as it was")
+            undo.redo()
+            #expect(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1, "Redo uses the phrase again")
+            #expect((try? Data(contentsOf: unusable.url)) == unusable.data, "so does Redo")
+        }
     }
 
     private func draftScript() -> ScopeStub {
