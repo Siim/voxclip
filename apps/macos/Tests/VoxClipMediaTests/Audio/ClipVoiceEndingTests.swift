@@ -98,19 +98,22 @@ import VoxClipCore
         #expect(off.allSatisfy { abs($0) < 4 }, "\(name): \(off)")
     }
 
-    /// The word after a change of speed starts where the change is, and nothing of it is heard before.
-    @Test(.timeLimit(.minutes(5)), arguments: [0.006, 0.2]) func aWordRightAfterAChangeOfSpeedKeepsItsStart(_ length: Double) async throws {
-        let change = 0.8, beep = 288
-        let voice = (0..<Int((change + length) * Double(Self.rate))).map { frame -> Float in
-            let at = frame - Int(change * Double(Self.rate))
-            return (0..<beep).contains(at) ? Float(0.5 * sin(.pi * Double(at) / Double(beep)) * sin(2 * .pi * Double(at) / 48)) : 0
+    /// A short sound right after a change of speed is where the change is, whole, and nothing of it is heard before.
+    @Test(.timeLimit(.minutes(5)), arguments: [(0.5, 1), (0.5, 2), (1, 0.5), (1, 0.75), (1, 1.25), (1, 2), (1.5, 0.75), (2, 1)], [0.03, 0.15, 0.8])
+    func aWordRightAfterAChangeOfSpeedKeepsItsStart(_ speeds: (before: Double, after: Double), _ change: Double) async throws {
+        let beep = 288, at = Int(change * Double(Self.rate))
+        let voice = (0..<(at + Self.rate / 5)).map { frame -> Float in
+            (0..<beep).contains(frame - at) ? Float(0.5 * sin(.pi * Double(frame - at) / Double(beep)) * sin(2 * .pi * Double(frame - at) / 48)) : 0
         }
-        let timing = ClipSpeedTiming(speed: 1, overrides: [.init(start: 0, end: change, rate: 0.5)])
+        let timing = ClipSpeedTiming(speed: speeds.after, overrides: [.init(start: 0, end: change, rate: speeds.before)])
         let result = try await inFolder { try await staged(voice, timing, in: $0) }
-        let at = Int(1.6 * Double(Self.rate))
-        let early = result[..<at].map(abs).max() ?? 1
-        let off = level(result[at..<(at + beep)]) - level(voice[(voice.count - Int(length * Double(Self.rate)))...].prefix(beep))
-        #expect(abs(off) < 0.5 && early < 0.01, "\(off) dB, \(early) before the change")
+        let from = Int((timing.rendered(change) * Double(Self.rate)).rounded())
+        let energy = { (samples: ArraySlice<Float>) in samples.reduce(0) { $0 + Double($1 * $1) } }
+        let off = 10 * log10(energy(result[from...]) * speeds.after / energy(voice[...]))
+        let peak = result.indices.max { abs(result[$0]) < abs(result[$1]) }! - from
+        let early = result[..<from].map(abs).max() ?? 1
+        // A stretch doesn't make so short a sound longer or shorter, so its energy need not follow the speed.
+        #expect((-5...3).contains(off) && (96..<240).contains(peak) && early < 0.01, "\(off) dB, peak at \(peak), \(early) before the change")
     }
 
     /// Two overrides side by side with the same speed are one part.

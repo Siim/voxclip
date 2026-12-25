@@ -20,11 +20,14 @@ public final class ClipVoiceLease: Sendable {
 enum ClipVoiceRenderer {
     static let rate = 48_000.0
     /// What a stretched part reads before its start and past its end, 250 ms, cut away again. The spectral stretch ends its
-    /// input in one of two ways from run to run and wears the last 40 to 85 ms down, so it must not end where the part does.
-    /// Past the end it reads the voice backwards: as loud as the ending, and the next word can't be heard early.
+    /// input in one of two ways from run to run and wears the last 40 to 85 ms down, and its start is not even either, so
+    /// neither may lie in the part. Past the end it reads the voice backwards: as loud as the ending, and the next word can't
+    /// be heard early.
     static let stretchTail = 12_000
-    /// The crossfade where the speed changes, the last 5 ms before the change, so a word that starts there keeps its start.
-    static let joinFade = 240
+    /// Where the speed changes, the voice at 1× is the bridge: it comes in over the last 5 ms before the change and gives way
+    /// to the next part's stretch over the first 10 ms after it. A stretch can move a sharp sound by some 10 ms; this way a
+    /// word that begins at the change keeps its start and its place.
+    static let bridge = (before: 240, after: 480)
 
     static func stage(composition: AVComposition, voice: AVCompositionTrack, audioMix: AVAudioMix?, editedDuration: CMTime,
                       renderedDuration: CMTime, controls: ProjectClipControls, timing: ClipSpeedTiming, scratchRoot: URL,
@@ -71,26 +74,29 @@ enum ClipVoiceRenderer {
         let parts = parts(timing, frames: flatFrames)
         var carry: [Float] = []
         for (index, part) in parts.enumerated() {
-            let held = index + 1 < parts.count ? min(joinFade, part.length / 2, parts[index + 1].skipped) : 0
+            let held = index + 1 < parts.count ? min(bridge.before, part.length / 2, parts[index + 1].start) : 0
             let before = carry
             carry = []
-            var position = -part.skipped
-            // The last frames before the change fade over to the next part, which starts early for that.
+            var position = -before.count / 2
+            var after: [Float] = []
+            if part.rate != 1, !before.isEmpty {
+                try samples(of: flat, from: part.start, to: part.start + min(bridge.after, part.length / 2, part.end - part.start)) { after += $0 }
+            }
             func take(_ samples: [Float]) throws {
                 let count = samples.count / 2, fade = before.count / 2
                 var block = samples
-                for frame in 0..<count where position + frame >= -fade && position + frame < 0 {
-                    let gain = (Float(position + frame + fade) + 0.5) / Float(fade)
-                    for side in 0..<2 {
-                        block[2 * frame + side] = block[2 * frame + side] * gain + before[2 * (position + frame + fade) + side] * (1 - gain)
-                    }
+                for frame in 0..<count where position + frame < after.count / 2 {
+                    let at = position + frame
+                    let (old, index, length) = at < 0 ? (before, at + fade, fade) : (after, at, after.count / 2)
+                    let gain = (Float(index) + 0.5) / Float(length)
+                    for side in 0..<2 { block[2 * frame + side] = block[2 * frame + side] * gain + old[2 * index + side] * (1 - gain) }
                 }
-                let from = min(count, max(0, -fade - position))
-                let hold = min(count, max(from, part.length - held - position)), to = min(count, max(from, part.length - position))
-                try write(Array(block[(from * 2)..<(hold * 2)]))
+                let hold = max(0, min(count, part.length - held - position)), to = max(hold, min(count, part.length - position))
+                try write(Array(block[0..<(hold * 2)]))
                 if to > hold { carry += block[(hold * 2)..<(to * 2)] }
                 position += count
             }
+            if !before.isEmpty { try samples(of: flat, from: part.start - before.count / 2, to: part.start, handle: take) }
             try await read(part, of: flat, ending: part.end == flatFrames, in: directory, handle: take)
             if position < part.length { try take([Float](repeating: 0, count: (part.length - position) * 2)) }
         }
@@ -106,9 +112,6 @@ enum ClipVoiceRenderer {
         var end: Int
         var length: Int
         let rate: Double
-        /// What it reads before its start, and the rendered frames of that.
-        var lead: Int { min(start, rate == 1 ? joinFade : stretchTail) }
-        var skipped: Int { Int((Double(lead) / rate).rounded()) }
     }
 
     /// The clip's parts by speed; neighbours with the same speed are one part.
@@ -131,25 +134,15 @@ enum ClipVoiceRenderer {
     /// file already; another part is staged with a tail of its own, because a stretch must read one unbroken piece.
     private static func read(_ part: Part, of flat: URL, ending: Bool, in directory: URL, isolation: isolated (any Actor)? = #isolation,
                              handle: ([Float]) throws -> Void) async throws {
-        var url = flat, first = part.start - part.lead
-        let frames = part.lead + part.end - part.start + (part.rate == 1 ? 0 : stretchTail)
+        let lead = part.rate == 1 ? 0 : min(part.start, stretchTail)
+        var url = flat, first = part.start - lead
         if part.rate != 1, !ending {
             url = directory.appendingPathComponent("voice-part.caf")
-            let file = try AVAudioFile(forReading: flat, commonFormat: .pcmFormatFloat32, interleaved: true)
-            file.framePosition = AVAudioFramePosition(first)
             let writer = try MusicCAFWriter(url: url, channels: 2)
-            var left = part.end - first
             var last: [Float] = []
-            while left > 0 {
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(min(left, 48_000))) else {
-                    throw VoxClipError.decodeFailed("Cannot stage the clip speed")
-                }
-                try file.read(into: buffer, frameCount: buffer.frameCapacity)
-                guard buffer.frameLength > 0, let data = buffer.floatChannelData else { throw VoxClipError.decodeFailed("Cannot stage the clip speed") }
-                let samples = Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength) * 2))
-                try writer.append(samples)
-                last = Array((last + samples).suffix(stretchTail * 2))
-                left -= Int(buffer.frameLength)
+            try samples(of: flat, from: first, to: part.end) {
+                try writer.append($0)
+                last = Array((last + $0).suffix(stretchTail * 2))
             }
             try writer.append(backwards(last))
             writer.close()
@@ -162,14 +155,36 @@ enum ClipVoiceRenderer {
         guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw VoxClipError.decodeFailed("Cannot stage the clip speed")
         }
+        let frames = lead + part.end - part.start + (part.rate == 1 ? 0 : stretchTail)
         try track.insertTimeRange(CMTimeRange(start: time(first), duration: time(frames)), of: source, at: .zero)
+        var skipped = Int((Double(lead) / part.rate).rounded())
         if part.rate != 1 {
             track.scaleTimeRange(CMTimeRange(start: .zero, duration: time(frames)),
-                                 toDuration: time(part.skipped + part.length + Int((Double(stretchTail) / part.rate).rounded())))
+                                 toDuration: time(skipped + part.length + Int((Double(stretchTail) / part.rate).rounded())))
         }
         try await read(composition, tracks: [track], mix: nil, range: CMTimeRange(start: .zero, duration: track.timeRange.duration),
-                       pitch: part.rate == 1 ? nil : .spectral, handle: handle)
+                       pitch: part.rate == 1 ? nil : .spectral) {
+            let dropped = min(skipped, $0.count / 2)
+            skipped -= dropped
+            try handle(dropped == 0 ? $0 : Array($0.dropFirst(dropped * 2)))
+        }
         withExtendedLifetime(asset) {}
+    }
+
+    /// Hands over the staged voice between two frames, a second at a time.
+    private static func samples(of flat: URL, from start: Int, to end: Int, handle: ([Float]) throws -> Void) throws {
+        let file = try AVAudioFile(forReading: flat, commonFormat: .pcmFormatFloat32, interleaved: true)
+        file.framePosition = AVAudioFramePosition(start)
+        var left = end - start
+        while left > 0 {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(min(left, 48_000))) else {
+                throw VoxClipError.decodeFailed("Cannot stage the clip speed")
+            }
+            try file.read(into: buffer, frameCount: buffer.frameCapacity)
+            guard buffer.frameLength > 0, let data = buffer.floatChannelData else { throw VoxClipError.decodeFailed("Cannot stage the clip speed") }
+            try handle(Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength) * 2)))
+            left -= Int(buffer.frameLength)
+        }
     }
 
     /// 250 ms that go on from `samples` as its mirror image, then silence when it is shorter.
