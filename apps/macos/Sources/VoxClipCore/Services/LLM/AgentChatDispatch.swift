@@ -315,7 +315,7 @@ extension AgentChatSession {
             let toolBasis = try revisionBasis(snapshot)
             let result = try await HarnessTools.call(tool, arguments: call.args, project: toolBasis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
+                                                     finishedFrames: finishedFrames, music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
             guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
@@ -416,10 +416,15 @@ extension AgentChatSession {
                 }
             }
             if tool == .readFrames {
-                run.images = Array(result.images.prefix(4)).compactMap { frame in
+                let finished = result.fields["picture"] == .string("finished")
+                let clipTimes = result.fields["frames"]?.aiArray.filter { $0[ai: "shown"] != .bool(false) }.map { $0[ai: "clipSeconds"] } ?? []
+                run.images = Array(result.images.prefix(4)).enumerated().compactMap { index, frame in
                     guard let jpeg = Data(base64Encoded: frame.jpeg) else { return nil }
-                    return LLMImage(label: "Source frame at \(frame.actual) seconds", mediaType: "image/jpeg",
-                                    data: jpeg, width: 0, height: 0)
+                    let label: String
+                    if finished, clipTimes.indices.contains(index), case .number(let seconds) = clipTimes[index] {
+                        label = "Finished frame of the clip at \(HarnessFinishedPicture.seconds(seconds)) seconds"
+                    } else { label = "Source frame at \(frame.actual) seconds" }
+                    return LLMImage(label: label, mediaType: "image/jpeg", data: jpeg, width: 0, height: 0)
                 }
             }
             if turn.offers.count > firstOffer {

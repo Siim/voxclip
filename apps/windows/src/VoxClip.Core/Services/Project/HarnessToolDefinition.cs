@@ -105,11 +105,14 @@ public static class HarnessToolDefinition
             HarnessTool.ReadTakes => ("Read matched beats, aligned spans, delivery signals and solo runs across spoken recordings.", ObjectSchema(new())),
             HarnessTool.ReadDecisions => ("Read the clip's saved title context, framing, cover, captions, effects and music choices.",
                 ObjectSchema(new() { ["clipId"] = new JsonObject { ["type"] = "string" } }, "clipId")),
-            HarnessTool.ReadFrames => ("Decode one to four unedited JPEG thumbnails from the project's local video at source seconds.",
+            HarnessTool.ReadFrames => ("Decode one to four JPEG frames at project seconds: unedited source thumbnails, or with picture finished and a clipId, the clip as its export draws it (crop, look, captions, titles, stickers, B-roll).",
                 ObjectSchema(new()
                 {
                     ["times"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 4,
-                        ["items"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 } }
+                        ["items"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 } },
+                    ["picture"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("source", "finished"),
+                        ["description"] = "source (the default): the recording as filmed. finished: the clip's finished frames." },
+                    ["clipId"] = new JsonObject { ["type"] = "string", ["description"] = "The clip to draw; only and always with picture finished." }
                 }, "times")),
             HarnessTool.ProposeTimeline => ("Stage one to six timelines, each for Keep or Undo in VoxClip. Use newClip and ordered parts for a story or showreel. A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Never applies edits, sends data, spends money or captures consent.", TimelineSchema(sharedRoot)),
             _ => throw new HarnessException("Unknown tool or invalid call.")

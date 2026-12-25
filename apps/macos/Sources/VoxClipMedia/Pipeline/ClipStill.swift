@@ -58,29 +58,16 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// The frame of a render's composition (an export graph's, or the preview item's asset and video composition) at
     /// `renderedSeconds`, snapped to the frame grid and kept inside the composition.
     public static func capture(_ asset: AVAsset, videoComposition: AVVideoComposition, renderedSeconds: Double) async throws -> ClipStillFrame {
-        let capture = ClipStillCapture()
-        var instructions: [RenderInstruction] = []
-        for item in videoComposition.instructions {
-            guard let instruction = item as? RenderInstruction else { throw VoxClipError.decodeFailed("A still needs the shared frame compositor") }
-            instructions.append(instruction.forStill(capture: capture))
-        }
-        guard let fps = instructions.first?.request.output.fps, fps > 0 else { throw VoxClipError.decodeFailed("A still needs a frame rate") }
-        let frameDuration = videoComposition.frameDuration
-        let duration = try await asset.load(.duration)
-        let last = max(0, Int64((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)) - 1)
-        let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
-        let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
-            colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-            customVideoCompositorClass: videoComposition.customVideoCompositorClass, frameDuration: frameDuration, instructions: instructions,
-            renderSize: videoComposition.renderSize)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.videoComposition = AVVideoComposition(configuration: config)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        _ = try await generator.image(at: CMTimeMultiply(frameDuration, multiplier: Int32(clamping: index)))
-        guard let captured = capture.taken else { throw VoxClipError.decodeFailed("Cannot read the still's frame") }
-        return ClipStillFrame(instruction: captured.instruction, frames: captured.frames, renderedTime: captured.time, size: captured.size)
+        try await ClipStillCapturer(asset, videoComposition: videoComposition).frame(at: renderedSeconds)
     }
+
+    /// The whole frame as the export draws it at this time: its own colour, captions, titles and the disclosure.
+    public func finished() async throws -> CGImage {
+        try Self.image(try await request().rendered(by: Self.compositor, instruction: instruction))
+    }
+
+    /// The creator's own Context demo picture or recording is drawn in this frame.
+    public var showsContextDemo: Bool { instruction.demoLayer != nil }
 
     /// The framed picture `o` just before the grade, at the export's output size (Core Image coordinates from the origin).
     public func stillBeforeGrade() throws -> CIImage {
@@ -238,6 +225,55 @@ public final class ClipStillFrame: @unchecked Sendable {
     }
 }
 
+/// Takes stills of one render's composition with one image generator, one time after another, so a caller that needs
+/// several frames builds the render once and holds one frame's buffers at a time. A cancelled task cancels the generator.
+public final class ClipStillCapturer: @unchecked Sendable {
+    private let asset: AVAsset
+    private let capture: ClipStillCapture
+    private let generator: AVAssetImageGenerator
+    private let frameDuration: CMTime
+    private let fps: Double
+
+    public convenience init(_ graph: RenderGraph) throws {
+        try self.init(graph.composition, videoComposition: graph.videoComposition)
+    }
+
+    public init(_ asset: AVAsset, videoComposition: AVVideoComposition) throws {
+        let capture = ClipStillCapture()
+        var instructions: [RenderInstruction] = []
+        for item in videoComposition.instructions {
+            guard let instruction = item as? RenderInstruction else { throw VoxClipError.decodeFailed("A still needs the shared frame compositor") }
+            instructions.append(instruction.forStill(capture: capture))
+        }
+        guard let fps = instructions.first?.request.output.fps, fps > 0 else { throw VoxClipError.decodeFailed("A still needs a frame rate") }
+        let frameDuration = videoComposition.frameDuration
+        let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
+            customVideoCompositorClass: videoComposition.customVideoCompositorClass, frameDuration: frameDuration, instructions: instructions,
+            renderSize: videoComposition.renderSize)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.videoComposition = AVVideoComposition(configuration: config)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        self.asset = asset; self.capture = capture; self.generator = generator; self.frameDuration = frameDuration; self.fps = fps
+    }
+
+    /// The frame at `renderedSeconds` from the render's start, snapped to the frame grid and kept inside the composition.
+    public func frame(at renderedSeconds: Double) async throws -> ClipStillFrame {
+        let duration = try await asset.load(.duration)
+        let last = max(0, Int64((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)) - 1)
+        let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
+        capture.reset()
+        nonisolated(unsafe) let generator = generator
+        _ = try await withTaskCancellationHandler {
+            try await generator.image(at: CMTimeMultiply(frameDuration, multiplier: Int32(clamping: index)))
+        } onCancel: { generator.cancelAllCGImageGeneration() }
+        try Task.checkCancellation()
+        guard let captured = capture.taken else { throw VoxClipError.decodeFailed("Cannot read the still's frame") }
+        return ClipStillFrame(instruction: captured.instruction, frames: captured.frames, renderedTime: captured.time, size: captured.size)
+    }
+}
+
 /// Keeps the frames the compositor was given for a still's capture.
 final class ClipStillCapture: @unchecked Sendable {
     struct Captured {
@@ -261,6 +297,9 @@ final class ClipStillCapture: @unchecked Sendable {
     }
 
     var taken: Captured? { lock.withLock { captured } }
+
+    /// Forgets the last capture, before the next one is asked for.
+    func reset() { lock.withLock { captured = nil } }
 }
 
 /// A still's frame for the compositor: the captured source frames, and the drawn frame handed back.

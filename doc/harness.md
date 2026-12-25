@@ -47,7 +47,7 @@ The executable finds `shared/` in its checkout or app bundle. If you relocate it
 | `read_clips` | `clips --project Talk.voxclip` | Lists clips with ids, kinds, parts in play order and their recordings, plus `footageSources` keys for companion footage. |
 | `read_takes` | `takes --project Talk.voxclip` | Returns shared beats, alternate takes, aligned spans, delivery flags and solo runs. Its word and beat ids are the ones VoxClip uses. |
 | `read_decisions` | `decisions --project Talk.voxclip --clip CLIP_ID` | Reads the clip's saved choices: Find Clips reason where available, opening lead-in, framing and cover controls, captions, effects, zooms and saved music ids. |
-| `read_frames` | `frames --project Talk.voxclip --time 2.1 --time 3` | Returns one to four unedited source thumbnails from verified local MP4, M4V or MOV recordings. Request and result times use the same project clock as `read_transcript`; gaps between recordings are rejected. CLI output includes JPEGs as base64. Relink missing media in VoxClip. |
+| `read_frames` | `frames --project Talk.voxclip --time 2.1 --time 3` | Returns one to four unedited source thumbnails from verified local MP4, M4V or MOV recordings. Request and result times use the same project clock as `read_transcript`; gaps between recordings are rejected. CLI output includes JPEGs as base64. Relink missing media in VoxClip. With `picture` `finished` and a `clipId`, it returns that clip's frames as its export draws them; see [The finished picture](#the-finished-picture). |
 | `propose_timeline` | `propose-timeline --project Talk.voxclip < timeline.json` | Stages one to six timelines for new or existing clips. It writes no project edits and returns separate estimates for requested paid actions. |
 
 You might ask: “Read the clips and the transcript. For the clip about editing faster, propose a punch-in on the strongest sentence and a short on-screen title. Don't generate anything.”
@@ -84,6 +84,21 @@ To make a new clip, use `newClip` instead of `clipId`. For example, this story p
 Use inclusive transcript indices from the current project. List nonoverlapping parts in play order: one for a `stretch`, two to twelve for a `story` or `showreel`. `read_clips` returns `kind` and `parts` in that order. Cuts change the source's shared cut list, so overlapping clips also reflect them. Effects need kept spoken-word anchors and use the complete [clip-plan entry schema](../shared/schemas/clip-plan-effect.schema.json), including `blur` (known normalized source `rect`), `bRoll`, `screenshot`, `videoStack`, `illustration`, `soundEffect`, `colourLook` and `speedForPart`. Exact `whoosh`, `pop` and `ding` `soundEffect` queries resolve locally to bundled CC0 sounds without an asset search. Footage uses a `sourceKey` from `read_clips`, with a source start in seconds.
 
 Timeline fields mirror the [shared clip proposal vocabulary](../shared/schemas/clip-proposal.schema.json), including caption font, case and word count, pause cuts, corrections, hook, speed, cover title and post text. `music: {"trackId":"…"}` reuses a saved track; `music: {"brief":"…"}` proposes generating a track. The legacy `musicTrackId` and `generateMusic` fields still work. The tool returns `pricedActions` and `freeActions` with zero-based `timelineIndex` values. A `rewrite` quote is a local list-price estimate for one voice take, not the final price. Rewrites, illustrations and generated music require approval in VoxClip; **Find sound · free** needs its own click. No tool sends an asset request.
+
+### The finished picture
+
+`read_frames` with `"picture": "finished"` and a `clipId` draws the clip as its export would: the crop and turns, the look, zooms, captions, titles, lower thirds, stickers, B-roll, lip sync and the AI voice label. Use it to see whether a title covers a face or text runs off the edge. `times` stay on the project clock that `read_transcript` uses. Each frame in the answer carries `requested` and `actual` on that clock and `clipSeconds`, its time in the finished clip. A time that is cut from the clip or outside it is refused with the nearest time that plays, so the answer never shows another moment in its place. The JPEGs have the source thumbnails' size and quality, 480 px on the long edge. A call draws at most four frames from one render and holds nothing open after it ends or is stopped.
+
+```json
+{"times": [12.4, 14.0], "picture": "finished", "clipId": "clip-2f1c"}
+```
+
+```json
+{"picture": "finished", "clipId": "clip-2f1c",
+ "frames": [{"requested": 12.4, "actual": 12.4, "clipSeconds": 3.2}, {"requested": 14.0, "actual": 14.0, "clipSeconds": 4.8}]}
+```
+
+The agent never sees the creator's own Context demo picture or recording in a finished frame: the chat doesn't read the creator's files, and only the creator's own Send shares an edited frame with a mark. A frame where one is on screen is listed with `"shown": false`, without its picture, and `notShown` says so. A missing recording, a caption style that can't load or a frame that can't be drawn is refused in the app's words. Windows has no route to draw a finished frame yet: there the call answers `needsMac`, “This step needs VoxClip for Mac: the finished picture of a clip isn't available on Windows.”
 
 ### Make a story from two recordings
 

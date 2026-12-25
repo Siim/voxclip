@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own Context demo pictures stay out of them.
 - Context demo can place your own picture, such as a chart screenshot, over your narration, shown whole in 16:9, 9:16 and 1:1.
 - Chat links to Context demo with the page address you wrote and the time range filled in, for a web page, an app window or your own picture. Nothing records until you press Start.
 - Chat answers a request to put a page or picture over your video in one sentence with that link, instead of file steps the app doesn't have.

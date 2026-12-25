@@ -17,7 +17,7 @@ public enum HarnessTool: String, CaseIterable, Sendable {
         case .readTranscript: ["offset", "limit", "recordingKey"]
         case .readClips, .readTakes: []
         case .readDecisions: ["clipId"]
-        case .readFrames: ["times"]
+        case .readFrames: ["times", "picture", "clipId"]
         case .proposeTimeline: HarnessTimeline.keys.union(["timelines"])
         case .check: ["clipId", "targets"]
         case .findMusic: ["mood", "lengthSeconds"]
@@ -32,6 +32,7 @@ public enum HarnessTools {
     public static func call(_ tool: HarnessTool, arguments: JSONValue, project: Project, shared: SharedResources?,
                             projectURL: URL? = nil, cache: URL? = nil,
                             decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
+                            finishedFrames: HarnessFinishedDraw? = nil,
                             music: HarnessMusicLibrary? = nil,
                             check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                             postableCap: Decimal? = nil, chat: Bool = true, styleKit: StyleKit? = nil,
@@ -113,7 +114,15 @@ public enum HarnessTools {
                                        "text": effect.text.map(JSONValue.string) ?? .null, "rect": try Self.json(effect.rect)])
                           }), "zooms": try Self.json(project.motionCues.filter { $0.clipID == clipId })])
         case .readFrames:
-            return try await readFrames(fields["times"], project: project, projectURL: projectURL, decodeFrames: decodeFrames)
+            switch fields["picture"] {
+            case nil, .string("source")?:
+                guard fields["clipId"] == nil else { throw HarnessError.invalid("Give clipId only with picture finished.") }
+                return try await readFrames(fields["times"], project: project, projectURL: projectURL, decodeFrames: decodeFrames)
+            case .string("finished")?:
+                return try await HarnessFinishedPicture.read(fields, times: try frameTimes(fields["times"]), project: project,
+                                                             draw: finishedFrames)
+            default: throw HarnessError.invalid("Choose source or finished for picture.")
+            }
         case .proposeTimeline:
             let timelines = try HarnessTimeline.readSeries(arguments).map { timeline in
                 guard let key = timeline.recordingKey,
@@ -291,9 +300,20 @@ public enum HarnessTools {
         })
     }
 
+    /// One to four numbers, the times of a `read_frames` call.
+    private static func frameTimes(_ value: JSONValue?) throws -> [Double] {
+        guard case .array(let requested) = value, (1...4).contains(requested.count) else { throw invalidFrameTime }
+        return try requested.map { item in
+            guard case .number(let time) = item, time.isFinite, time >= 0 else { throw invalidFrameTime }
+            return time
+        }
+    }
+
+    private static let invalidFrameTime = HarnessError.invalid("Give one to four project times inside a recording.")
+
     private static func readFrames(_ value: JSONValue?, project: Project, projectURL: URL?,
                                    decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?) async throws -> HarnessResult {
-        let invalidTime = HarnessError.invalid("Give one to four project times inside a recording.")
+        let invalidTime = invalidFrameTime
         guard case .array(let requested) = value, (1...4).contains(requested.count) else { throw invalidTime }
         let clock = ProjectClock.build(project)
         let rate = Double(clock.sampleRate)

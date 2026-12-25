@@ -27,6 +27,30 @@ public sealed class HarnessChatToolsTests
         Assert.Contains("only the creator", hint);
     }
 
+    /// <summary>The finished picture's schema and description are the shared vector's, word for word, as on the Mac; drawing
+    /// one needs the Mac app, said in the words of the other Mac-only steps.</summary>
+    [Fact]
+    public async Task ReadFramesOffersTheFinishedPictureAndSaysItNeedsTheMac()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/tool-cases.json");
+        var vector = fixture.RootElement.GetProperty("readFramesFinished");
+        var frames = HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot).Single(tool => tool?["name"]?.GetValue<string>() == "read_frames")!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(vector.GetProperty("inputSchema").GetRawText()), frames["inputSchema"]));
+        Assert.Equal(vector.GetProperty("description").GetString(), frames["description"]!.GetValue<string>());
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture.RootElement.GetProperty("project").GetString()!));
+        var result = await HarnessTools.Call(HarnessTool.ReadFrames, vector.GetProperty("arguments"), project, FixtureLoader.SharedRoot,
+            ct: TestContext.Current.CancellationToken);
+        Assert.Equal(vector.GetProperty("windows").GetString(), result.Fields["needsMac"]!.GetValue<string>());
+        Assert.Empty(Assert.IsType<JsonArray>(result.Fields["frames"]));
+        Assert.Empty(result.Frames ?? []);
+        var withoutClip = JsonElement.Parse("""{"times":[10.5],"picture":"finished"}""");
+        Assert.Equal("Choose a clip id from read_clips.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
+            HarnessTool.ReadFrames, withoutClip, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken))).Message);
+        var sourceWithClip = JsonElement.Parse("""{"times":[10.5],"clipId":"clip-2f1c"}""");
+        Assert.Equal("Give clipId only with picture finished.", (await Assert.ThrowsAsync<HarnessException>(() => HarnessTools.Call(
+            HarnessTool.ReadFrames, sourceWithClip, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken))).Message);
+    }
+
     [Fact]
     public void ProposalDescriptionListsExactlyTheBundledCaptionFonts()
     {

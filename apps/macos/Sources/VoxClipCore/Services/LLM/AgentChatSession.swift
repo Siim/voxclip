@@ -392,6 +392,8 @@ public enum BillingRecency {
     private func approvalKey(_ bindingKey: String) -> String { threadID + "\n" + bindingKey }
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
+    /// Draws `read_frames`' finished picture through the export's route; the Mac app supplies it.
+    let finishedFrames: HarnessFinishedDraw?
     let music: HarnessMusicLibrary?
     let check: (@Sendable (Project, String, [String]) async throws -> JSONValue)?
     private let delay: @Sendable (Duration) async throws -> Void
@@ -683,12 +685,14 @@ public enum BillingRecency {
     public init(project: Project, shared: SharedResources, provider: @escaping @MainActor () -> AgentChatProvision,
                 stepBudget: Int = 8, context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
+                finishedFrames: HarnessFinishedDraw? = nil,
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.provider = provider
+        self.finishedFrames = finishedFrames
         // It starts unbound: only an idle → busy edge reads the provider (#112).
         connector = UnboundConnector(reason: ""); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
         self.agentWorkers = agentWorkers
@@ -706,6 +710,7 @@ public enum BillingRecency {
                             estimatedUSD: ClosedRange<Decimal>? = nil,
                             context: Context = .init(), projectURL: URL? = nil,
                             decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
+                            finishedFrames: HarnessFinishedDraw? = nil,
                             music: HarnessMusicLibrary? = nil,
                             check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                             now: @Sendable @escaping () -> Date = { Date() },
@@ -714,7 +719,8 @@ public enum BillingRecency {
         let fixed = AgentChatBinding(connectorID: connector.id, model: model, effort: effort, estimatedUSD: estimatedUSD,
                                      defaultMode: defaultMode)
         try self.init(project: project, shared: shared, provider: { .bound(fixed, connector) }, stepBudget: stepBudget,
-                      context: context, projectURL: projectURL, decodeFrames: decodeFrames, music: music, check: check,
+                      context: context, projectURL: projectURL, decodeFrames: decodeFrames, finishedFrames: finishedFrames,
+                      music: music, check: check,
                       now: now, delay: delay, agentWorkers: agentWorkers)
     }
 

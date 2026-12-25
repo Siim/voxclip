@@ -117,7 +117,9 @@ public static class HarnessTools
                 HarnessTimeline.RequireObject(arguments, ["clipId"]);
                 return Decisions(project, arguments.TryGetProperty("clipId", out var clip) && clip.ValueKind == JsonValueKind.String ? clip.GetString() : null);
             case HarnessTool.ReadFrames:
-                HarnessTimeline.RequireObject(arguments, ["times"]);
+                HarnessTimeline.RequireObject(arguments, ["times", "picture", "clipId"]);
+                if (FinishedPicture(arguments)) return FinishedNeedsMac(project, arguments);
+                if (arguments.TryGetProperty("clipId", out _)) throw new HarnessException("Give clipId only with picture finished.");
                 return await FramesAsync(project, arguments, projectPath, decodeFrames, ct).ConfigureAwait(false);
             case HarnessTool.ProposeTimeline:
                 string? revises = null;
@@ -373,6 +375,34 @@ public static class HarnessTools
             })]),
             ["zooms"] = JsonSerializer.SerializeToNode(project.MotionCues.Where(cue => cue.ClipID == clipId).ToArray(), Wire.MotionCueArray)
         });
+    }
+
+    /// <summary>The Mac app's words for a finished frame on Windows, which has no route to draw one yet.</summary>
+    public const string FinishedNeedsMacText = "This step needs VoxClip for Mac: the finished picture of a clip isn't available on Windows.";
+
+    private static bool FinishedPicture(JsonElement arguments)
+    {
+        if (!arguments.TryGetProperty("picture", out var picture)) return false;
+        return picture.ValueKind == JsonValueKind.String ? picture.GetString() switch
+        {
+            "finished" => true,
+            "source" => false,
+            _ => throw new HarnessException("Choose source or finished for picture.")
+        } : throw new HarnessException("Choose source or finished for picture.");
+    }
+
+    /// <summary>A finished frame is drawn only by the Mac app: the call is checked as there and answers that it needs the Mac.</summary>
+    private static HarnessResult FinishedNeedsMac(ClipProject project, JsonElement arguments)
+    {
+        if (!arguments.TryGetProperty("times", out var requested) || requested.ValueKind != JsonValueKind.Array ||
+            requested.GetArrayLength() is < 1 or > 4 ||
+            requested.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Number || !double.IsFinite(item.GetDouble()) || item.GetDouble() < 0))
+            throw new HarnessException("Give one to four project times inside a recording.");
+        if (!arguments.TryGetProperty("clipId", out var clip) || clip.ValueKind != JsonValueKind.String ||
+            project.Edits.Clips.All(item => item.Id != clip.GetString()))
+            throw new HarnessException("Choose a clip id from read_clips.");
+        return new(new() { ["picture"] = "finished", ["clipId"] = clip.GetString(), ["frames"] = new JsonArray(),
+            ["needsMac"] = FinishedNeedsMacText });
     }
 
     private static async Task<HarnessResult> FramesAsync(ClipProject project, JsonElement arguments, string? projectPath,

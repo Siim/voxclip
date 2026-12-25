@@ -31,11 +31,24 @@ struct HarnessProject {
         let project = try Self.read(url)
         guard project.id == id else { throw HarnessError.invalid("The selected project changed. Restart the connection.") }
         let result = try await HarnessTools.call(tool, arguments: arguments, project: project, shared: nil, projectURL: url,
-                                               decodeFrames: HarnessFrameDecoder.decode, check: { project, clipID, names in
+                                               decodeFrames: HarnessFrameDecoder.decode,
+                                               finishedFrames: { [url] project, clipID, times in
+                                                   try await Self.finishedFrames(project, clipID: clipID, times: times, projectURL: url)
+                                               }, check: { project, clipID, names in
                                                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: nil, projectURL: url)
                                                }, chat: false)
         if let proposal = result.proposal { try HarnessInbox.stage(proposal, for: url) }
         return result
+    }
+
+    /// `clipID`'s finished frames, prepared exactly as `voxclip-cli --open PROJECT --clip CLIP --export` prepares its
+    /// render (the clip's own frame, captions and look), then drawn through the export's compositor.
+    static func finishedFrames(_ project: Project, clipID: String, times: [Double], projectURL: URL) async throws -> [HarnessFinishedFrame] {
+        do { _ = try CLIWorkflow.style(project.captionSettings(forClip: clipID).styleId) }
+        catch { throw HarnessFinishedPicture.Failure.captionStyle }
+        let options = try Export.parse(["--clip", clipID])
+        let prepared = try await CLIWorkflow.prepare(options, input: projectURL.path, checkingOutputs: false, project: project)
+        return try await HarnessFinishedFrames.draw(prepared.render, renderedSeconds: times)
     }
 
     static func apply(path: String, arguments: JSONValue) async throws -> (applied: [JSONValue], refusals: [JSONValue]) {

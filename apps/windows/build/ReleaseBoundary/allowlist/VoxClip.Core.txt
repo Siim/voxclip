@@ -25268,10 +25268,13 @@ member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private Wit
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method public Create(string,VoxClip.Core.Services.Project.HarnessTool,string)
 member VoxClip.Core.Services.Project.HarnessTools :: field private Empty
 member VoxClip.Core.Services.Project.HarnessTools :: field private Wire
+member VoxClip.Core.Services.Project.HarnessTools :: field public FinishedNeedsMacText
 member VoxClip.Core.Services.Project.HarnessTools :: method internal CheckTimeline(VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,string,string)
 member VoxClip.Core.Services.Project.HarnessTools :: method private .cctor()
 member VoxClip.Core.Services.Project.HarnessTools :: method private Clips(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.Project.HarnessTools :: method private Decisions(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Services.Project.HarnessTools :: method private FinishedNeedsMac(VoxClip.Core.Domain.Shared.Project,System.Text.Json.JsonElement)
+member VoxClip.Core.Services.Project.HarnessTools :: method private FinishedPicture(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessTools :: method private FramesAsync(VoxClip.Core.Domain.Shared.Project,System.Text.Json.JsonElement,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.HarnessTools :: method private Integer(System.Text.Json.JsonElement,string,long,long,long)
 member VoxClip.Core.Services.Project.HarnessTools :: method private Recordings(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.ProjectClock)
