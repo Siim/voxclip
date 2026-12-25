@@ -6,8 +6,8 @@ import AppKit
 
 /// Limits, crashes and the helper's lifetime. Every process here was started by the code under test or by the test,
 /// and is ended only by the number its start returned.
-// 30 minutes, not 10: the opt-in 5,000-frame run took more than 10 at load 150 to 215 (2026-12-25).
-@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(30))) struct LimitTests {
+// 45 minutes, not 10: the opt-in 5,000-frame run took 17 to 28 at load 120 to 215 (2026-12-25).
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(45))) struct LimitTests {
     func runaway(_ mode: String, limits: SceneLimits = .standard) async throws -> SceneSession {
         try await SceneSession.open(SceneSpec(folder: Fixture.page("runaway"), width: 1080, height: 1920, frameCount: 10,
                                               sceneJSON: Fixture.json(["mode": mode]), layers: [.front]), helper: Fixture.helper, limits: limits)
@@ -277,26 +277,31 @@ import AppKit
 
     /// 5,000 frames in a row without growing memory: the helper, the snapshots, the matte and the shared memory keep
     /// nothing. A static page, so the page's own garbage doesn't blur the result (scene-bench long measures the graphics
-    /// page too). Opt-in (one to three minutes): VOXCLIP_SCENE_LONG_TESTS=1.
+    /// page too). Both are compared with themselves at frame 1,000: before the first frame the helper hasn't touched its
+    /// shared frames yet, so a start taken there counts them as growth. Opt-in (one to three minutes on a quiet Mac, 17 to
+    /// 28 at load 120 to 215): VOXCLIP_SCENE_LONG_TESTS=1.
     @Test(.enabled(if: SceneTestHost.longTests, "a long run (5,000 frames, one to three minutes); set VOXCLIP_SCENE_LONG_TESTS=1"))
     func fiveThousandFrames() async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("patches"), width: 1080, height: 1920, frameCount: 844, views: 4),
                                             helper: Fixture.helper)
-        let helper0 = Double(ProcStats.footprint(s.helperPID) ?? 0) / 1048576
-        let pids = s.watchedProcesses
+        let pids = s.watchedProcesses, helperPID = s.helperPID
         func footprint() -> Double { Double(pids.compactMap { ProcStats.footprint($0) }.reduce(0, +)) / 1048576 }
-        var done = 0, at1000 = 0.0, samples: [String] = []
+        func helper() -> Double { Double(ProcStats.footprint(helperPID) ?? 0) / 1048576 }
+        let helperAtOpen = helper()
+        var done = 0, at1000 = 0.0, helperAt1000 = 0.0, samples: [String] = []
         while done < 5000 {
             for try await _ in s.exportFrames(0..<min(844, 5000 - done), layers: [.behind, .front], makeBuffer: { _, _ in makeBuffer() }) {
                 done += 1
-                if done % 500 == 0 { samples.append("\(done): \(Int(footprint())) MB") }
-                if done == 1000 { at1000 = footprint() }
+                if done % 500 == 0 { samples.append("\(done): \(Int(footprint())) MB, helper \(Int(helper())) MB") }
+                if done == 1000 { at1000 = footprint(); helperAt1000 = helper() }
             }
         }
-        let end = footprint()
-        print("5000 frames: " + samples.joined(separator: ", "))
+        let end = footprint(), helperEnd = helper()
+        print("5000 frames: helper \(Int(helperAtOpen)) MB at open; " + samples.joined(separator: "; "))
         #expect(end - at1000 < 64, Comment(rawValue: String(format: "grew %.0f MB from frame 1000 to 5000", end - at1000)))
-        #expect(Double(ProcStats.footprint(s.helperPID) ?? 0) / 1048576 - helper0 < 32)
+        #expect(helperEnd - helperAt1000 < 32,
+                Comment(rawValue: String(format: "the helper grew %.0f MB from frame 1000 to 5000 (%.0f to %.0f MB)",
+                                         helperEnd - helperAt1000, helperAt1000, helperEnd)))
         await s.close()
     }
 }
