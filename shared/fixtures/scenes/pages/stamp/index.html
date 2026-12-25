@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- Race check: seek(n) waits for an image decode and a font, then writes n as 12 bits three ways
+     (DOM squares, 2D canvas squares, SVG rects). data.late = '0'|'50'|'raf' resolves seek before drawing (a broken page). -->
+<style>
+@font-face{font-family:Anton;src:url(Anton-Regular.ttf)}
+html,body{margin:0;background:#000;overflow:hidden}
+.b{position:absolute;width:40px;height:40px;top:100px}
+#num{position:absolute;left:60px;top:600px;font:300px Anton;color:#fff}
+#pic{position:absolute;left:60px;top:1000px;width:400px}
+canvas,svg{position:absolute;left:0}
+</style></head><body>
+<div id="dom"></div><canvas id="cv" width="1080" height="60" style="top:200px"></canvas>
+<svg id="sv" width="1080" height="60" style="top:300px"></svg><div id="num"></div><img id="pic">
+<script>
+let late=null;  // from init(data).late: null | '0' (setTimeout 0) | '50' (ms) | 'raf'
+const dom=document.getElementById('dom');
+const bits=[];for(let i=0;i<12;i++){const e=document.createElement('div');e.className='b';e.style.left=(60+i*80)+'px';dom.appendChild(e);bits.push(e)}
+window.ready=document.fonts.load('300px Anton');
+let gen=0;
+function draw(n,src){
+  bits.forEach((e,i)=>e.style.background=(n>>i)&1?'#fff':'#000');
+  const c=document.getElementById('cv').getContext('2d');c.fillStyle='#000';c.fillRect(0,0,1080,60);c.fillStyle='#fff';
+  for(let i=0;i<12;i++)if((n>>i)&1)c.fillRect(60+i*80,10,40,40);
+  let s='';for(let i=0;i<12;i++)if((n>>i)&1)s+=`<rect x="${60+i*80}" y="10" width="40" height="40" fill="#fff"/>`;
+  document.getElementById('sv').innerHTML=s;
+  document.getElementById('num').textContent=n;
+  document.getElementById('pic').src=src;
+}
+window.seek=async n=>{
+  // a picture that differs per frame, decoded before drawing (like a video frame)
+  const cv=document.createElement('canvas');cv.width=64;cv.height=64;const x=cv.getContext('2d');x.fillStyle=`hsl(${n*37%360},80%,50%)`;x.fillRect(0,0,64,64);
+  const src=cv.toDataURL();const im=new Image();im.src=src;await im.decode();
+  await document.fonts.ready;
+  if(late==='raf'){requestAnimationFrame(()=>draw(n,src));return n}
+  if(late!==null){setTimeout(()=>draw(n,src),+late);return n}
+  draw(n,src);await document.getElementById('pic').decode();return n;
+};
+window.scene={ready:window.ready,init(d){late=d.late??null},seek:window.seek};
+</script></body></html>

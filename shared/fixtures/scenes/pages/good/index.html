@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- A scene that follows the contract: every text, place, time and colour comes from init(data); seek(frame) draws
+     synchronously from the frame number alone. -->
+<style>@font-face{font-family:Anton;src:url(Anton-Regular.ttf)}
+html,body{margin:0;background:transparent;overflow:hidden}
+[data-layer]{position:absolute;left:0;top:0;width:100%;height:100%;isolation:isolate;overflow:hidden}
+.t{position:absolute;font-family:Anton;white-space:nowrap;line-height:1}
+.bar{position:absolute}</style></head><body>
+<div data-layer="behind" id="behind"></div><div data-layer="front" id="front"></div>
+<script>
+let D, fps=30, title, beats=[], bars=[];
+const $=id=>document.getElementById(id), clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+const text=(parent,s,x,y,size,color)=>{const e=document.createElement('div');e.className='t';e.textContent=s;e.style.cssText+=`;left:${x}px;top:${y}px;font-size:${size}px;color:${color}`;parent.appendChild(e);return e};
+window.scene={
+  ready: document.fonts.load('80px Anton'),
+  init(data, info){
+    D=data; fps=info.fps;
+    title=text($('front'),D.title.text,D.title.x,D.title.y,D.title.size,D.colors.text);
+    beats=D.beats.map(b=>({b,e:text($('behind'),b.text,b.x,b.y,b.size,D.colors.accent)}));
+    const c=D.chart, w=c.w/c.values.length;
+    bars=c.values.map((v,i)=>{const e=document.createElement('div');e.className='bar';e.style.cssText=`left:${c.x+i*w+4}px;width:${w-8}px;background:${D.colors.accent}`;$('front').appendChild(e);return {v,e}});
+  },
+  async seek(n){
+    const t=n/fps, on=(s,e)=>t>=s&&t<e;
+    title.style.opacity=on(D.title.start,D.title.end)?1:0;
+    for(const {b,e} of beats){const p=clamp((t-b.start)/(b.end-b.start));e.style.opacity=on(b.start,b.end)?1:0;e.style.transform=`scale(${0.9+0.1*p})`}
+    const c=D.chart, p=clamp((t-c.start)/(c.end-c.start)), max=Math.max(...c.values);
+    for(const {v,e} of bars){const h=c.h*v/max*p;e.style.top=(c.y+c.h-h)+'px';e.style.height=h+'px';e.style.opacity=on(c.start,c.end+5)?1:0}
+    return n;
+  }};
+</script></body></html>

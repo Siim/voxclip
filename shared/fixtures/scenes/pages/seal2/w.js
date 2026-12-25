@@ -1,0 +1,1 @@
+try{postMessage("hi")}catch(e){}

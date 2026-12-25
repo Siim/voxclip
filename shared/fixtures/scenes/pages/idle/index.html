@@ -1,0 +1,5 @@
+<!doctype html><html><body style="margin:0"><div data-layer="front" style="position:absolute;inset:0;isolation:isolate"></div><script>
+// Draws at once, then keeps one core busy between frames through a message port, not a timer. Ends itself after 45 s (long enough for 5 s of processor time on a busy Mac).
+const mc=new MessageChannel();let end=0;mc.port1.onmessage=()=>{const t=performance.now();while(performance.now()-t<200);if(performance.now()<end)mc.port2.postMessage(1)};
+window.scene={ready:Promise.resolve(),init(){},async seek(){if(!end){end=performance.now()+45000;mc.port2.postMessage(1)}}};
+</script></body></html>

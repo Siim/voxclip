@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body>
+<!-- data.mode=loop: seek never returns (busy loop). data.mode=memory: seek allocates until stopped (synchronously).
+     data.mode=memory-async: allocates in timers, so the page stays responsive while it grows. -->
+<script>
+let mode=null;
+const keep=[];
+window.ready=Promise.resolve(1);
+window.seek=async n=>{
+  if(mode==='loop'){for(;;){}}
+  if(mode==='hang')return new Promise(r=>{window.keep=r});           // never resolves (resolver kept), uses no processor time
+  if(mode==='wait'){await new Promise(r=>setTimeout(r,1500));return n} // slow but idle (test only: timers are forbidden)
+  // test safety: the eaters stop growing at 3 GB (then the sync one just spins), so a failed stop can't swap the Mac
+  if(mode==='memory'){for(;;){if(keep.length<48){const a=new Float64Array(8*1024*1024);for(let i=0;i<a.length;i+=512)a[i]=Math.random();keep.push(a)}}}
+  if(mode==='memory-async'){const grow=()=>{if(keep.length>=48)return;for(let i=0;i<4;i++){const a=new Float64Array(8*1024*1024);for(let j=0;j<a.length;j+=512)a[j]=Math.random();keep.push(a)}setTimeout(grow,0)};grow();return n}
+  return n;
+};
+window.scene={ready:window.ready,init(d){mode=d.mode;if(mode==='initloop')for(;;){}},seek:window.seek};
+</script></body></html>

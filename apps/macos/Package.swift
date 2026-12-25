@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "VoxClip", targets: ["VoxClip"]),
         .executable(name: "voxclip-cli", targets: ["voxclip-cli"]),
+        .executable(name: "voxclip-scene", targets: ["voxclip-scene"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", exact: "1.8.2"),
@@ -34,9 +35,26 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Sources/VoxClip/Info.plist"])]
         ),
+        // Scenes (doc/spec/scenes.md). VoxClipSceneClient is what VoxClip links: process control, shared memory, the
+        // checker, and no WebKit. voxclip-scene is the sealed helper it starts (Contents/Helpers in the app); its
+        // Info.plist gives the App Sandbox a bundle identifier.
+        .target(name: "CSceneShim"),
+        .target(name: "VoxClipSceneClient", dependencies: ["CSceneShim"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .executableTarget(
+            name: "voxclip-scene", dependencies: ["VoxClipSceneClient"], exclude: ["Info.plist"],
+            swiftSettings: [.swiftLanguageMode(.v6)],
+            linkerSettings: [.linkedFramework("WebKit"), .linkedFramework("AppKit"),
+                             .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Sources/voxclip-scene/Info.plist"])]
+        ),
+        // Test only: stands in for VoxClip (opens a scene, waits to be killed) to show that its helper ends with it.
+        .executableTarget(name: "scene-test-parent", dependencies: ["VoxClipSceneClient"], path: "Tests/SceneTestParent",
+                          swiftSettings: [.swiftLanguageMode(.v6)]),
         .target(name: "VoxClipTestSupport", dependencies: ["VoxClipCore"], path: "Tests/VoxClipTestSupport", swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipCoreTests", dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipAppTests", dependencies: ["VoxClip", "VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        // The page fixtures are in shared/fixtures/scenes; no SwiftPM resources (architecture.md section 2.2).
+        .testTarget(name: "VoxClipSceneClientTests", dependencies: ["VoxClipSceneClient"], exclude: ["sandbox-no-network.entitlements"],
+                    swiftSettings: [.swiftLanguageMode(.v6)]),
     ]
 )

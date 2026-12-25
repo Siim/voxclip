@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}[data-layer]{position:absolute;inset:0;isolation:isolate}#out div{font:28px monospace;color:#fff;white-space:nowrap;height:34px}</style></head><body>
+<div data-layer="front" id="out"></div><script>
+// What the page can still load in seek: a picture from data:, from the folder, a fetch of a file, a font, a style sheet.
+const R={};
+const img=async(k,src)=>{try{const i=new Image();i.src=src;await i.decode();R[k]='ok '+i.naturalWidth}catch(e){R[k]='FAILED '+e.name+' '+e.message}};
+window.scene={ready:Promise.resolve(),init(){},
+  async seek(n){
+    const c=document.createElement('canvas');c.width=8;c.height=8;c.getContext('2d').fillRect(0,0,8,8);
+    await img('data img',c.toDataURL());
+    await img('file img','pic.png?'+n);
+    try{R['fetch file']='ok '+(await (await fetch('asset.txt?'+n)).text()).slice(0,5)}catch(e){R['fetch file']='FAILED '+e.name+' '+e.message}
+    try{const f=new FontFace('x'+n,'url(data:font/ttf;base64,AAEAAAAKAIAAAwAgT1MvMgAAAAAAAAAA)');await f.load();R.font='ok'}catch(e){R.font='threw '+e.name}
+    await new Promise(r=>{const l=document.createElement('link');l.rel='stylesheet';l.href='data:text/css,body{}';l.onload=()=>{R.css='ok';r()};l.onerror=()=>{R.css='FAILED';r()};document.head.appendChild(l)});
+    const o=document.getElementById('out');o.textContent='';for(const k of Object.keys(R).sort()){const e=document.createElement('div');e.textContent=k+'='+R[k];o.appendChild(e)}}};
+</script></body></html>
