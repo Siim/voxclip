@@ -1610,7 +1610,8 @@ import VoxClipTestSupport
         let reopened = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         #expect(reopened.motionCues.map(\.region) == [replay.region, replay.region])
         #expect(reopened.media.footage.map(\.region) == [replay.region])
-        #expect(reopened.schemaVersion == ProjectMigrations.currentVersion)
+        // Marked regions are v10 fields (ADR-R61); v11 is only for scenes and generated sounds (ADR-R64).
+        #expect(reopened.schemaVersion == ProjectMigrations.agentFieldsVersion)
     }
 
     @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {

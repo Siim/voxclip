@@ -33,6 +33,8 @@ internal sealed class ExportDialog : InlineEditorJob
     private readonly Action<string>? locate;
     private CaptionStyleLibrary? captionStyles;
     private readonly TextBlock disclosure = Ui.Text("This video contains AI-modified speech. It will show AI MODIFIED.", "HelperText");
+    /// <summary>A clip's scene (schema v11) is drawn only by the Mac app: the export goes on without it and says so first.</summary>
+    private readonly TextBlock sceneNote = Ui.Text("", "HelperText");
     private readonly TextBox caption = new() { Header = "Share caption", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90 };
     private readonly StackPanel share = Ui.Stack();
     private readonly StackPanel exportedFiles = Ui.Stack(4);
@@ -99,7 +101,7 @@ internal sealed class ExportDialog : InlineEditorJob
         }, "Caption styles");
         form.Children.Add(target); form.Children.Add(aspect); form.Children.Add(quality); form.Children.Add(styles); form.Children.Add(srt); form.Children.Add(folder);
         form.Children.Add(Ui.Button("Choose folder…", () => _ = Ui.RunAsync(notice, ChooseFolderAsync, "Export folder")));
-        form.Children.Add(disclosure); body.Children.Add(form);
+        form.Children.Add(disclosure); form.Children.Add(sceneNote); body.Children.Add(form);
         form.Children.Add(preflight);
         aspect.SelectionChanged += (_, _) => UpdateTargetAvailability();
         target.SelectionChanged += (_, _) => { UpdateDisclosure(); UpdateTargetAvailability(); };
@@ -216,6 +218,10 @@ internal sealed class ExportDialog : InlineEditorJob
     {
         var contains = Targets().Any(item => model.ContainsAiSpeech(item is ExportTarget.Clip clip ? clip.Id : null));
         disclosure.Visibility = contains ? Visibility.Visible : Visibility.Collapsed;
+        var scenes = VoxClip.Core.Domain.Scenes.ProjectScenes.MacOnlyNoticeForTargets(model.Project,
+            Targets().Select(item => item is ExportTarget.Clip clip ? clip.Id : null).ToArray());
+        sceneNote.Text = scenes is null ? "" : scenes + ".";
+        sceneNote.Visibility = scenes is null ? Visibility.Collapsed : Visibility.Visible;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, VoiceLabDisclosure.AccessibleName("Export video", contains));
     }
     /// <summary>Copy caption, Open X and Open LinkedIn. With AI-modified speech, a caption that lost its disclosure line first

@@ -83,6 +83,8 @@ enum EffectAudio {
         }
         var sounds: [(start: Int, samples: [Float], gain: Float, shape: ItemShape?, length: Double)] = []
         for effect in input.audio where effect.kind == .sound {
+            // A sound the Mac makes from its settings is silent until package 6c plays it (`silentSounds` says so).
+            if effect.sound?.source == .generated { continue }
             guard let url = input.soundURLs[effect.id] else { throw VoxClipError.sharedResourcesMissing }
             let start = Int((mapTime(effect.start) * rate).rounded())
             guard start < outputFrames else { continue }

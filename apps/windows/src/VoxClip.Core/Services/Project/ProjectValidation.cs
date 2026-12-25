@@ -35,7 +35,8 @@ internal static class ProjectValidation
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
             (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
         var supportsNotes = schemaVersion >= ProjectSerialization.RecordingNotesVersion;
-        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
+        var supportsScenes = schemaVersion >= ProjectSerialization.ScenesVersion;
+        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : "") + (supportsScenes ? " scenes" : ""), path: "/");
         if (root.TryGetProperty("agentThread", out var thread))
         {
             ExpectObject(thread, "agentThread");
@@ -360,7 +361,8 @@ internal static class ProjectValidation
         }
         if (root.TryGetProperty("motionCues", out var cues)) MotionCue.ValidateWire(cues, supportsAgentFields);
         if (root.TryGetProperty("music", out var music)) VoxClip.Core.Domain.Music.MusicProject.ValidateWire(music, supportsTimelineEdits);
-        if (root.TryGetProperty("clipEffects", out var effects)) VoxClip.Core.Domain.Effects.ClipEffects.ValidateWire(effects, supportsTimelineEdits);
+        if (root.TryGetProperty("clipEffects", out var effects)) VoxClip.Core.Domain.Effects.ClipEffects.ValidateWire(effects, supportsTimelineEdits, supportsScenes);
+        if (root.TryGetProperty("scenes", out var scenes)) VoxClip.Core.Domain.Scenes.ProjectScenes.ValidateWire(scenes);
         if (root.TryGetProperty("clipControls", out var controls)) ClipControlsProject.ValidateWire(controls);
         if (root.TryGetProperty("captionTranslations", out var translations)) VoxClip.Core.Domain.Captions.CaptionTranslations.ValidateWire(translations);
     }

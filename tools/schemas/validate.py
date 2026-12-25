@@ -106,6 +106,7 @@ def main(argv):
         *fixtures.joinpath("recordings").glob("*.voxclip"),
         *fixtures.joinpath("agent-chat").glob("*.voxclip"),
         *fixtures.joinpath("learnings").glob("*.voxclip"),
+        *fixtures.joinpath("scenes").glob("*.voxclip"),
         *fixtures.joinpath("media").glob("*.transcript.json"),
     ]) + [ROOT / "shared" / "catalog" / "voice-lab.json",
           ROOT / "shared" / "voice-lab" / "statements.json",

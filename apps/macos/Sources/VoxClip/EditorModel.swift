@@ -1971,6 +1971,7 @@ enum ScrubEnd {
             next.motionCues.removeAll { $0.clipID == id }; next.music.removeAll { $0.clipId == id }
             next.clipEffects.removeAll { $0.clipId == id }; next.clipControls.removeAll { $0.clipId == id }
             next.captionTranslations.removeAll { $0.clipId == id }
+            next.scenes.removeAll { $0.clipId == id }
         }
         let clipIDs = Set(changed.clips.map(\.id))
         next.share.captions = next.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
@@ -2004,6 +2005,7 @@ enum ScrubEnd {
         next.music.removeAll { $0.clipId.map(removedClips.contains) ?? false }
         next.clipControls.removeAll { removedClips.contains($0.clipId) }
         next.captionTranslations.removeAll { $0.clipId.map(removedClips.contains) ?? false }
+        next.scenes.removeAll { removedClips.contains($0.clipId) }
         let clipIDs = Set(changed.clips.map(\.id))
         next.share.captions = next.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
         if onlyScopeDiffers(next) { return setScope(next.edits.activeClipId) }

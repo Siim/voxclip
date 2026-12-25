@@ -11,12 +11,15 @@ enum ProjectMigrations {
     /// The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
     /// previous label, a picture-mark aim, the marked region on footage and motion cues, and a queued chat turn (#112).
     static let agentFieldsVersion = 10
-    static let currentVersion = agentFieldsVersion
+    /// The v11 step (ADR-R64): a clip's scene, and an effect's sound made on the Mac (`source: generated`).
+    static let scenesVersion = 11
+    static let currentVersion = scenesVersion
 
-    /// The version the fields present need: 10 with a v10 field, 9 with recording notes, 8 with cut edges, an agent
-    /// thread or a clip's colour grade, 7 with spoken recordings, otherwise none (1); story parts and timeline edit fields
-    /// promote on their own.
+    /// The version the fields present need: 11 with a scene or a generated sound, 10 with a v10 field, 9 with recording
+    /// notes, 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken recordings, otherwise none (1);
+    /// story parts and timeline edit fields promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
+        if usesSceneFields(project) { return scenesVersion }
         if usesAgentFields(project) { return agentFieldsVersion }
         if !project.notes.isEmpty { return recordingNotesVersion }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {
@@ -40,14 +43,21 @@ enum ProjectMigrations {
             project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })
     }
 
+    /// Whether the project holds a v11 field: a scene, or a sound effect made on the Mac.
+    static func usesSceneFields(_ project: Project) -> Bool {
+        !project.scenes.isEmpty || project.clipEffects.contains { $0.sound?.source == .generated }
+    }
+
     private static func hasMarkFields(_ aim: AgentAim) -> Bool { aim.kind == .mark || aim.shape != nil || aim.sourceSeconds != nil }
 
-    /// The version written: raised to `requiredVersion`; lowered from 10 once its fields are gone, to 9 with recording
-    /// notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are gone; and lowered from 7 or 8
-    /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.
+    /// The version written: raised to `requiredVersion`; lowered from 11 or 10 once their fields are gone, to 10 with a
+    /// v10 field, 9 with recording notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are
+    /// gone; and lowered from 7 or 8 to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or
+    /// v8 project already meets.
     static func writtenVersion(_ project: Project) -> Int {
         let required = requiredVersion(project)
         if (1..<required).contains(project.schemaVersion) { return required }
+        if project.schemaVersion == scenesVersion && required < scenesVersion { return max(required, frameVersion) }
         if project.schemaVersion == agentFieldsVersion && required < agentFieldsVersion { return max(required, frameVersion) }
         if project.schemaVersion == recordingNotesVersion && required < recordingNotesVersion { return frameVersion }
         if project.schemaVersion >= spokenSourcesVersion, project.schemaVersion > required { return max(required, TimelineEditFields.version) }

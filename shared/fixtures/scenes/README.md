@@ -22,3 +22,13 @@ of the page (`Fixture.pageFonts`). `loads/pic.png` is a generated 1 by 1 picture
   its wall time per frame (925 and 750 ms, 237 and 117 ms, three layers at 1080x1920, load 111). Its places are fractions
   of the frame, so the same data fits every size. Its glows are blurred copies and wide see-through strokes, not coloured
   shadows, which recompose up to 3/255 off (doc/spec/scenes.md section 16).
+
+## Schema v11 (ADR-R64)
+
+`v11-project.voxclip` is the v10 change-row project (`agent-chat/change-clip-v10.voxclip`) with a second clip, a scene on
+the first clip (two beats, variants for 9:16 and 16:9) and a sound effect made on the Mac (`source: generated`, a riser).
+`v11-cases.json` says which version each mix of those fields is written at from v10 and v11, lists the malformed scenes
+and generated sounds both readers refuse, and gives the heaviest variant either accepts (`heaviestVariant`: weight
+262,144 in two-byte characters; one more is refused). Both Cores (`SceneSchemaTests` on each side) and the project schema
+(`tools/schemas/test_v11_fields_schema.py`) replay them. Remake both files with `python3 tools/fixtures/scenes/generate_v11.py`;
+never edit them by hand.
