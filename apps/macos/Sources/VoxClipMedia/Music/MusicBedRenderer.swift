@@ -55,7 +55,9 @@ enum MusicBedRenderer {
                       durationSeconds: Double, scratchRoot: URL, mapTime: (Double) -> Double = { $0 },
                       isolation: isolated (any Actor)? = #isolation) async throws -> MusicBedLease {
         try Task.checkCancellation()
-        let outputFrames = MusicBedLayout.outputFrames(seconds: durationSeconds)
+        guard let outputFrames = MusicBedLayout.outputFrames(seconds: durationSeconds) else {
+            throw VoxClipError.exportFailed("The clip's length cannot be used for music")
+        }
         guard outputFrames > 0 else { throw VoxClipError.exportFailed("The clip is too short for music") }
         let speech = try await speechLevels(composition: composition, track: voiceTrack, durationSeconds: durationSeconds)
         let entry = input.entry

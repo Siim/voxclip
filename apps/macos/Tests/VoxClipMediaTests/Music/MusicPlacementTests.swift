@@ -272,4 +272,29 @@ import VoxClipTestSupport
         facts.beat.bars[0].section = -1
         #expect(try place(MusicMomentRequest(trackSeconds: 0.25, clipSeconds: 0.25), facts, project: project).quality == .failed)
     }
+
+    /// Review 3, finding 4: the app opens and times a project whose source says 2 × 10¹⁴ s at 1 Hz; its bed would be
+    /// 9.6 × 10¹⁸ frames, more than an Int holds. The 30-minute limit is checked on the bed's seconds before they are
+    /// counted in frames, so the answer is a sentence, never a trap.
+    @Test func aHugeClipIsRefusedBeforeItsFramesAreCounted() throws {
+        var input = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/music/music-project.voxclip")) as? [String: Any])
+        var media = try #require(input["media"] as? [String: Any]), source = try #require(media["source"] as? [String: Any])
+        source["durationSeconds"] = 2.0e14
+        source["audio"] = ["sampleRate": 1, "channels": 1]
+        media["source"] = source
+        input["media"] = media
+        input.removeValue(forKey: "music")
+        let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: input))
+        #expect(try MusicBedClock.of(project: project, clipId: nil).seconds > 1e14)
+        let facts = try Self.constant(1_000)
+        var track = MusicMomentProject.track(facts)
+        track.clipId = nil
+        let answer = MusicPlacer.place(MusicMomentRequest(trackSeconds: 2, clipSeconds: 2), track: track, facts: facts, project: project, clipId: nil)
+        #expect(answer.quality == .failed)
+        #expect(answer.reasons == ["The clip must be 0.2 s to 30 minutes long for music."])
+        // The renderer's conversion says so too, instead of trapping, and the clock counts no frames.
+        #expect(try MusicBedClock.of(project: project, clipId: nil).outputFrames == 0)
+        for seconds in [2.0e14, .infinity, .nan, -1] { #expect(MusicBedLayout.outputFrames(seconds: seconds) == nil, "\(seconds)") }
+        #expect(MusicBedLayout.outputFrames(seconds: 1_800) == 86_400_000 && MusicBedLayout.outputFrames(seconds: 0) == 0)
+    }
 }

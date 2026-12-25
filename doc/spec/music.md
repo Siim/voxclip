@@ -166,7 +166,8 @@ The rules that say what plays where live in Core (`MusicBedLayout`, `MusicBedClo
 pipeline call them: the bed's length (the clip's rendered samples on the timeline's clock, rounded to 48 kHz frames), its
 clock (the edit, then the clip's speed), how far the track is decoded, the trim, loop or segments, and each passage's own
 fade and hand-off weight. A music placement (§9.5) asks the same functions. Preview and export play every saved bed,
-however many loops a short track makes.
+however many loops a short track makes. A length that is no number of frames (malformed metadata: not finite, or more
+than an Int holds) stops the bed with a sentence instead of a trap.
 
 The bed is a 48 kHz stereo float CAF in the render's scratch folder, kept by a lease while a player or reader uses it.
 Without music nothing changes: no second track, the same audio mix, so every golden and bit-exact test is unchanged.
@@ -301,7 +302,8 @@ pass, in a measuring slot, and a missing or changed file is refused. Otherwise t
 the two times and the rules — and are checked at the door: finite, inside half-open ranges, before any conversion. The
 rest is what the app already holds: the project, the clip and the track's entry. The clip's clock is `MusicBedClock.of`:
 its timeline (`RenderCallerInputs.timeline`), its speed and its timed speeds, as a render carries them. Clips with a
-retimed Voice Lab voice are declined with a sentence. The point must be heard: inside the track's sound, outside every
+retimed Voice Lab voice are declined with a sentence. The clip must be 0.2 s to 30 minutes long, checked on the bed's
+seconds before they are counted in frames. The point must be heard: inside the track's sound, outside every
 gap, listed or not: both the time and the frame it rounds to must fall in a 10 ms frame above the sound gate
 (`MusicFacts.sounds(atFrame:)`). That is as fine as the facts know sound: where a gap starts or ends inside a frame, a
 moment there may land up to 10 ms from the first or last sound, and a gap shorter than two frames may fill none and is

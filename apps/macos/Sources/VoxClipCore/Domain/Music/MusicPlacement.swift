@@ -171,10 +171,12 @@ package enum MusicPlacer {
         case .success(let value): clock = value
         case .failure(let refusal): return failed([refusal.reason])
         }
-        let clipLength = clock.seconds, outputFrames = clock.outputFrames
-        guard outputFrames > 0, clipLength > 0.2, clipLength <= ProjectMusic.maximumDuration else {
+        // The 30-minute limit is checked on the bed's seconds before they are counted in frames.
+        let clipLength = clock.seconds
+        guard clipLength.isFinite, clipLength > 0.2, clipLength <= ProjectMusic.maximumDuration else {
             return failed(["The clip must be 0.2 s to 30 minutes long for music."])
         }
+        let outputFrames = clock.outputFrames
         guard target >= 0, target < clipLength else {
             return failed(["Clip time \(Levels.threeDecimals(target)) s is outside the clip (0 to \(Levels.threeDecimals(clipLength)) s, the end excluded)."])
         }

@@ -7,8 +7,13 @@ public enum MusicBedLayout {
     /// The bed's sample rate.
     public static let rate = 48_000.0
 
-    /// The bed's frames for a rendered length of `seconds`.
-    public static func outputFrames(seconds: Double) -> Int { Int((seconds * rate).rounded()) }
+    /// The bed's frames for a rendered length of `seconds`; nil when that is no number of frames (not finite, below zero,
+    /// or more than an Int holds). Where there is a length limit, check it on the seconds first.
+    public static func outputFrames(seconds: Double) -> Int? {
+        let frames = (seconds * rate).rounded()
+        guard frames.isFinite, frames >= 0 else { return nil }
+        return Int(exactly: frames)
+    }
 
     /// How far into the track the renderer decodes for a bed of `durationSeconds` (it reads 0.05 s more).
     public static func decodeSeconds(_ entry: ProjectMusic, durationSeconds: Double) -> Double {
@@ -120,7 +125,8 @@ public struct MusicBedClock: Sendable, Equatable {
     public var renderedSamples: Int64 { timing.renderedSamples(of: timeline) }
     /// The bed's length in seconds: the rendered samples over the timeline's rate as a whole number, as CMTime keeps it.
     public var seconds: Double { Double(renderedSamples) / Double(Int32(timeline.sampleRate)) }
-    public var outputFrames: Int { MusicBedLayout.outputFrames(seconds: seconds) }
+    /// The bed's frames; 0 when `seconds` is no number of frames. A placement checks `seconds` against its limit first.
+    public var outputFrames: Int { MusicBedLayout.outputFrames(seconds: seconds) ?? 0 }
 
     /// The bed's time of a source time.
     public func time(_ source: Double) -> Double { timing.rendered(timeline.mapTime(source)) }
