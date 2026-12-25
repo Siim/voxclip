@@ -99,6 +99,8 @@ enum ContextDemoUIError: Error {
         let clipID: String?
         let start: Double
         var end: Double?
+        /// False for times on a clock nobody knows (review 3c): they show with the reason, never placed.
+        var clockKnown = true
     }
 
     private(set) var phase = Phase.choosing
@@ -430,7 +432,7 @@ enum ContextDemoUIError: Error {
     /// Like typing into the panel, it only changes the draft: nothing loads or records. With `asksForAddress` (a saved link
     /// whose address nobody in this session gave) it opens Webpage URL empty and says in one line to paste the address.
     func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, source: StartingPoint? = nil,
-                      asksForAddress: Bool = false) {
+                      asksForAddress: Bool = false, clockKnown: Bool = true) {
         guard !busy, phase != .closed else { return }
         clearDraft()
         chatFills += 1
@@ -440,7 +442,7 @@ enum ContextDemoUIError: Error {
             chatAddress = address
         }
         if let start, let end {
-            let range = ChatRange(clipID: clipID, start: start, end: end)
+            let range = ChatRange(clipID: clipID, start: start, end: end, clockKnown: clockKnown)
             // An unusable range stays, so the panel says why beside Use the playhead.
             if case .usable(_, let length?)? = chatResult(range) { setCaptureSeconds(min(30, max(1, length.rounded(.up)))) }
             chatRange = range
@@ -453,6 +455,7 @@ enum ContextDemoUIError: Error {
     /// the project revision it was worked out for.
     private func chatResult(_ range: ChatRange? = nil) -> ContextDemoChatLink.Placement? {
         guard let range = range ?? chatRange, let model else { return nil }
+        guard range.clockKnown else { return .unusable(ContextDemoChatLink.unknownClock) }
         if let cached = chatCache, cached.revision == model.projectRevision, cached.range == range { return cached.result }
         let result = ContextDemoChatLink.placement(project: model.project, clipID: range.clipID, start: range.start, end: range.end)
         chatCache = (model.projectRevision, range, result)

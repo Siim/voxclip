@@ -414,10 +414,15 @@ public enum BillingRecency {
         var turnID: String?
         var answers: AskedQuestion? = nil
         var steer: Steer? = nil
-        /// The clip open when the creator sent it, whatever its aim schedules against: the clock a range in its reply is on
-        /// (review 2c). Unknown for a row reopened from the saved queue.
-        var clockClipID: String? = nil
+        /// What was open when the creator sent it, whatever its aim schedules against: the clock a range in its reply is on
+        /// (review 2c, 3c). Not known for a row reopened from the saved queue or a steer turned into a request.
+        var clock: RequestClock = .unknown
     }
+
+    /// The clock the times in a request's reply are on (review 2c, 3c): the clip open when the creator sent it, Full Take, or
+    /// not known (a request reopened from the saved queue, a steer turned into a request). Not known is never guessed: a range
+    /// on it places nothing until the creator uses the playhead.
+    enum RequestClock: Equatable, Sendable { case clip(String), fullTake, unknown }
 
     /// An accepted steer, with its aimed row as it was then (#114 V3). The steered revision is checked against it: a row
     /// kept, chosen or undone meanwhile makes the revision stale. Its acceptance number is the request's.
@@ -565,8 +570,8 @@ public enum BillingRecency {
         var question: String?
         /// The card whose question `question` is (r20 Z4).
         var answers: TurnKey?
-        /// The clip open when the creator sent the request (`PendingRequest.clockClipID`): times in a reply are on its clock.
-        var clockClipID: String?
+        /// What was open when the creator sent the request (`PendingRequest.clock`): times in a reply are on its clock.
+        var clock: RequestClock = .unknown
         /// The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the message
         /// whatever aim a steer moves the run to, so "this" still has its place (#114 J3).
         var ownAim: AgentAim?
@@ -1244,7 +1249,9 @@ public enum BillingRecency {
         // A new request to an idle chat leaves what stopped before it behind.
         if !isBusy && approvalNeeded == nil && !awaitingResume { workPeriod &+= 1 }
         let requestID = allocateRequestID()
-        pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers, clockClipID: openClipID)
+        // The live view's clip, or Full Take when none is open: never the first selected clip (review 3c).
+        pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers,
+                                           clock: context.clipID.map(RequestClock.clip) ?? .fullTake)
         entryEpochs[requestID] = stopEpoch
         let entry = AgentChatScheduler.Entry(id: requestID, request: stamped, scope: scope)
         let started: [AgentChatScheduler.Entry]
@@ -1943,7 +1950,7 @@ public enum BillingRecency {
         let savedEvents = existing?.events ?? []
         let preservedEvents = savedEvents + AgentTurns.unfiled(live.run.turn.events, in: savedEvents)
         pendingRequests[id] = .init(request: request, turnID: turnID, answers: live.unsentAnswers, steer: live.unsentSteer,
-                                    clockClipID: live.run.clockClipID)
+                                    clock: live.run.clock)
         let beforeRemove = project
         let beforeRevision = projectRevision
         if var thread = project.agentThread, thread.turns.contains(where: { $0.id == turnID && $0.state != .queued }) {
@@ -2190,7 +2197,7 @@ public enum BillingRecency {
                           range: AgentAimBounds.resolveRange(request.aim, project: project))
             run.question = question
             run.answers = question == nil ? nil : pending.answers?.turn
-            run.clockClipID = pending.clockClipID
+            run.clock = pending.clock
             // A steer that waited keeps the row it took when it was accepted (#114 V3).
             run.aimedChange = pending.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
             run.ownAim = pending.request.aim?.kind == .mark ? request.aim : nil

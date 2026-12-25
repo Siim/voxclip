@@ -382,14 +382,31 @@ extension AgentChatSession {
                 } else if address != nil {
                     fields["pageScripts"] = .string("Page JavaScript stays off until the creator allows it in the panel. Charts are often drawn by it.")
                 }
-                let start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
-                // The range is on the clock of the clip open when the creator sent the request (also when words were
-                // selected, which schedules against the whole project) unless the call names a clip.
-                let target = result.fields["target"]?.aiString ?? (start == nil ? nil : run.clockClipID ?? run.scope.clipID)
+                var start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
+                // The range is on the clock of what was open when the creator sent the request, a clip or Full Take (also
+                // when words were selected, which schedules against the whole project), unless the call names a clip. When
+                // that isn't known it is never guessed: the link holds the range in memory only, so the panel shows it with
+                // the reason beside Use the playhead, and the file keeps the link without it.
+                var target = result.fields["target"]?.aiString
+                var unknownClock: ClosedRange<Double>? = nil
+                if target == nil, let from = start, let to = end, from <= to {
+                    switch run.clock {
+                    case .clip(let clip): target = clip
+                    case .fullTake: break
+                    case .unknown:
+                        unknownClock = from...to
+                        start = nil
+                        end = nil
+                        fields["start"] = nil
+                        fields["end"] = nil
+                        fields["rangeUnknown"] = .string("Which clip these times are on isn't known for this request, so Context demo shows them without placing them and asks the creator to use the playhead.")
+                    }
+                }
                 if start != nil, let target { fields["target"] = .string(target) }
                 // Only an address that passed the check fills in the panel, and only while this session holds the link.
                 turn.addLink(.init(panel: panel, label: label, target: target, url: address, start: start, end: end,
-                                   source: result.fields["source"]?.aiString, addressFromCreator: address != nil))
+                                   source: result.fields["source"]?.aiString, addressFromCreator: address != nil,
+                                   unknownClockRange: unknownClock))
             }
             if tool == .check {
                 turn.check = Self.readCheck(result.fields["checks"] ?? .null)

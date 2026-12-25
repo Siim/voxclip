@@ -150,6 +150,10 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         /// (review 3c). Memory only, like `Request.writtenByCreator`: never saved and never makes two links differ, so a link
         /// read back from the file is false and opens the panel without its address.
         public var addressFromCreator = false
+        /// A range the reply gave on a clock nobody knows (review 3c): its request was reopened from the saved queue or was a
+        /// steer turned into a request. Memory only: the file keeps the link without a range, and the panel shows these
+        /// times with the reason beside Use the playhead, never on a guessed clip or Full Take.
+        public var unknownClockRange: ClosedRange<Double>? = nil
 
         private enum CodingKeys: String, CodingKey { case panel, label, target, url, start, end, source }
 
@@ -159,9 +163,9 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         }
 
         public init(panel: String, label: String, target: String?, url: String? = nil, start: Double? = nil, end: Double? = nil,
-                    source: String? = nil, addressFromCreator: Bool = false) {
+                    source: String? = nil, addressFromCreator: Bool = false, unknownClockRange: ClosedRange<Double>? = nil) {
             self.panel = panel; self.label = label; self.target = target; self.url = url; self.start = start; self.end = end
-            self.source = source; self.addressFromCreator = addressFromCreator
+            self.source = source; self.addressFromCreator = addressFromCreator; self.unknownClockRange = unknownClockRange
         }
 
         var hasContextDemoFields: Bool { url != nil || start != nil || end != nil || source != nil }

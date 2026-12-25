@@ -2390,9 +2390,11 @@ import VoxClipMedia
         guard let session = editor.contextDemoSession else { return }
         // The address fills in only while this session knows the creator gave it (review 3c); a link read back from a
         // file, perhaps saved by someone else, asks for a paste instead.
-        session.fillFromChat(address: link.addressFromCreator ? link.url : nil, clipID: link.target, start: link.start, end: link.end,
-                             source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)),
-                             asksForAddress: link.url != nil && !link.addressFromCreator)
+        // Times on a clock nobody knows show with the reason beside Use the playhead: no Full Take switch and no seek.
+        let unknown = link.unknownClockRange
+        session.fillFromChat(address: link.addressFromCreator ? link.url : nil, clipID: link.target, start: link.start ?? unknown?.lowerBound,
+                             end: link.end ?? unknown?.upperBound, source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)),
+                             asksForAddress: link.url != nil && !link.addressFromCreator, clockKnown: unknown == nil)
         if let start = link.start, session.chatProblem == nil,
            let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: link.target) {
             editor.seek(source: scoped.sourceTime(start))

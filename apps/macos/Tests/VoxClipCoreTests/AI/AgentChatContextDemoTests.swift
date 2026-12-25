@@ -75,6 +75,8 @@ import VoxClipTestSupport
             ])
             let session = try AgentChatSession(project: project(selecting: replay.clipId, from: replay.project), shared: SharedResources.locate(),
                 connector: connector, model: "fixture")
+            // The owner had the clip open in the viewer, which the live view tells the session (review 3c).
+            session.context = .init(clipID: replay.clipId)
             await session.send(.init(text: item.message, writtenByCreator: true))
             let requests = await connector.requests
             try #require(requests.count == 2, "\(item.name)")
@@ -149,6 +151,8 @@ import VoxClipTestSupport
             let connector = ScriptedConnector(replies: replies)
             let session = try AgentChatSession(project: project(selecting: replay.clipId, from: replay.project), shared: SharedResources.locate(),
                 connector: connector, model: "fixture")
+            // The owner had the clip open in the viewer, which the live view tells the session (review 3c).
+            session.context = .init(clipID: replay.clipId)
             for (index, turn) in conversation.turns.enumerated() {
                 let sent = await connector.requests.count
                 await session.send(.init(text: turn.message, writtenByCreator: true))
@@ -409,12 +413,61 @@ import VoxClipTestSupport
         ])
         let session = try AgentChatSession(project: project(selecting: "clip-9a0b"), shared: SharedResources.locate(),
             connector: connector, model: "fixture")
+        // The clip open in the live view (review 3c: the view's clip, not the first selected one).
+        session.context = .init(clipID: "clip-9a0b")
         let request = AgentTurn.Request(text: "Put my chart over 0:01 to 0:03 of this clip.", aim: .words("source", ids: ["w19", "w20"]),
                                         writtenByCreator: true)
         #expect(AgentChatScope.resolve(request: request, in: session.project) == .wholeProject)
         await session.send(request)
         let link = try #require(session.project.agentThread?.turns.last?.links?.first)
         #expect(link.target == "clip-9a0b" && link.start == 1 && link.end == 3 && link.source == "picture")
+    }
+
+    private func pointingAtOneToThree() -> ScriptedConnector {
+        let call: JSONValue = .object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "source": .string("picture"),
+                                                                                     "start": .number(1), "end": .number(3)])])
+        return ScriptedConnector(replies: [
+            .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([call])]),
+            .object(["say": .string("Open Context Demo to add your picture over 0:01–0:03."), "done": .bool(true), "calls": .array([])]),
+        ])
+    }
+
+    /// Review 3c: a request sent with Full Take open is on Full Take's clock, even with a kept clip selected that starts later,
+    /// so 0:01 to 0:03 stays 0:01 to 0:03 of the full take instead of landing on that clip.
+    @Test func aRangeAskedForOnFullTakeStaysOnFullTake() async throws {
+        let connector = pointingAtOneToThree()
+        let session = try AgentChatSession(project: project(selecting: "clip-9a0b"), shared: SharedResources.locate(),
+            connector: connector, model: "fixture")
+        session.context = .init()
+        await session.send(.init(text: "Put my chart over 0:01 to 0:03.", writtenByCreator: true))
+        let link = try #require(session.project.agentThread?.turns.last?.links?.first)
+        #expect(link.target == nil && link.start == 1 && link.end == 3 && link.unknownClockRange == nil)
+    }
+
+    /// Review 3c: nothing says what was open when a request that waited in the saved queue was sent, so its range is never
+    /// guessed onto a clip or Full Take. The link holds it in memory only, the tool result says so, and the file keeps the
+    /// link without a range.
+    @Test(.timeLimit(.minutes(5))) func aRangeFromARequestReopenedFromTheSavedQueueIsNeverGuessed() async throws {
+        let connector = pointingAtOneToThree()
+        var project = try project(selecting: "clip-9a0b")
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                      request: .init(text: "Put my chart over 0:01 to 0:03.", aim: .words("source", ids: ["w19", "w20"])),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        // What is open now says nothing about when it was sent.
+        session.context = .init(clipID: "clip-9a0b")
+        try #require(session.queuedRequests.count == 1)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        try #require(requests.count == 2, "Chat stopped at \(session.status)")
+        #expect(requests[1].instruction.contains("rangeUnknown"))
+        let link = try #require(session.project.agentThread?.turns.last?.links?.first)
+        #expect(link.target == nil && link.start == nil && link.end == nil && link.unknownClockRange == 1...3)
+        let saved = try #require(JSONProjectStore.decode(JSONProjectStore.encode(session.project)).agentThread?.turns.last?.links?.first)
+        #expect(saved == link && saved.start == nil && saved.unknownClockRange == nil)
     }
 
     @Test func pointToChecksWhatAContextDemoLinkMayCarry() async throws {

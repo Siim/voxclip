@@ -375,6 +375,23 @@ struct ContextDemoChatLinkTests {
         #expect(await panelMarkers(model)["demo.chatProblem"] == nil)
     }
 
+    /// Review 3c: times on a clock nobody knows (a request reopened from the saved queue) show with the reason beside Use the
+    /// playhead, never on Full Take or the clip on show.
+    @Test func aRangeOnAnUnknownClockSaysWhyInsteadOfGuessing() async throws {
+        let (model, session, _, _) = try await editor()
+        defer { model.close() }
+        let shell = model.app.shell
+        shell.choose(.clip("late"), byClick: false)
+        model.agentChat.follow(AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: nil, source: "picture",
+                                              unknownClockRange: 0.25...0.75), in: shell)
+        #expect(shell.selection == .clip("late"))
+        #expect(session.startingPoint == .picture && session.chatRange?.start == 0.25 && session.chatRange?.end == 0.75)
+        #expect(session.chatProblem == ContextDemoChatLink.unknownClock && !session.canChoosePicture)
+        #expect(await panelMarkers(model)["demo.chatProblem"] != nil)
+        session.useThePlayhead()
+        #expect(session.chatProblem == nil && session.chatRange == nil && session.canChoosePicture)
+    }
+
     /// Review 2c, finding 14: a range with no clip is on the full take's clock, so following it opens Full Take, and the
     /// picture lands at that time on the full narration.
     @Test func aFullTakeRangeOpensFullTake() async throws {
