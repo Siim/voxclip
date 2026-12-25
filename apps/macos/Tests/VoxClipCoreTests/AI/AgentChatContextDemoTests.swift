@@ -16,10 +16,29 @@ import VoxClipTestSupport
             let link: AgentTurn.Link
             let addressLeftOut: Bool?
         }
+        struct Turn: Decodable {
+            let message: String
+            let args: JSONValue?
+            let say: String
+            let link: AgentTurn.Link?
+            let addressLeftOut: Bool?
+        }
+        struct Conversation: Decodable { let name: String; let turns: [Turn] }
         let clipId: String
         let promptRule: String
         let forbidden: [String]
         let cases: [Case]
+        let conversations: [Conversation]
+    }
+
+    private struct Addresses: Decodable {
+        struct Text: Decodable { let text: String; let addresses: [String] }
+        struct History: Decodable {
+            let turns: Int, window: Int, creatorTurn: Int, runTurn: Int, summaryTurn: Int
+            let creatorText: String, address: String, runText: String, summaryText: String
+        }
+        let texts: [Text]
+        let history: History
     }
 
     private func project(selecting clipID: String? = nil) throws -> Project {
@@ -62,6 +81,69 @@ import VoxClipTestSupport
             #expect(saved.schemaVersion == 10, "\(item.name)")
             #expect(saved.agentThread?.turns.last?.links == [item.link], "\(item.name)")
         }
+    }
+
+    /// The owner pasted the address in one message and asked for it in later ones; an address only the agent wrote stays out.
+    @Test func anAddressTheCreatorPastedEarlierCountsButOneOnlyInASummaryDoesNot() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/context-demo.json")
+        #expect(replay.conversations.count == 2)
+        for conversation in replay.conversations {
+            var replies: [JSONValue] = []
+            for turn in conversation.turns {
+                if let args = turn.args {
+                    replies.append(.object(["say": .string("Opening Context demo."), "done": .bool(false),
+                                            "calls": .array([.object(["tool": .string("point_to"), "args": args])])]))
+                }
+                replies.append(.object(["say": .string(turn.say), "done": .bool(true), "calls": .array([])]))
+            }
+            let connector = ScriptedConnector(replies: replies)
+            let session = try AgentChatSession(project: project(selecting: replay.clipId), shared: SharedResources.locate(),
+                connector: connector, model: "fixture")
+            for (index, turn) in conversation.turns.enumerated() {
+                let sent = await connector.requests.count
+                await session.send(.init(text: turn.message))
+                let requests = await connector.requests
+                let saved = try #require(session.project.agentThread?.turns.last, "\(conversation.name) \(index)")
+                #expect(saved.request.text == turn.message && saved.summary == turn.say, "\(conversation.name) \(index)")
+                #expect(saved.links == turn.link.map { [$0] }, "\(conversation.name) \(index)")
+                #expect(Self.isOneSentence(saved.summary), "\(conversation.name) \(index)")
+                if turn.args != nil {
+                    try #require(requests.count == sent + 2, "\(conversation.name) \(index)")
+                    #expect(requests[sent + 1].instruction.contains("addressLeftOut") == (turn.addressLeftOut == true),
+                            "\(conversation.name) \(index)")
+                }
+            }
+        }
+    }
+
+    @Test func creatorAddressesFollowTheSharedVectorsAndOutliveTheHistoryWindow() throws {
+        let vectors = try FixtureLoader.decode(Addresses.self, at: "fixtures/agent-chat/creator-addresses.json")
+        for item in vectors.texts { #expect(ContextDemoChatLink.addresses(in: item.text) == item.addresses, "\(item.text)") }
+        let history = vectors.history
+        let turns = (1...history.turns).map { number in
+            AgentTurn(id: "t\(number)", kind: number == history.runTurn ? .run : .agent, createdAt: Date(timeIntervalSince1970: Double(number)),
+                      request: .init(text: number == history.creatorTurn ? history.creatorText : number == history.runTurn ? history.runText : "Turn \(number)"),
+                      connector: "claude-code", model: "default",
+                      summary: number == history.summaryTurn ? history.summaryText : "Done.", state: .kept)
+        }
+        var project = try project()
+        project.agentThread = AgentThread(id: "thread", turns: turns)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
+            model: "fixture")
+        let thread = session.history(excluding: "current")
+        #expect(thread.count == history.window + 1)
+        #expect(thread.first == .object(["creatorAddresses": .array([.string(history.address)])]))
+        #expect(thread.dropFirst().first?[ai: "id"].aiString == "t\(history.turns - history.window + 1)")
+        // The creator's own messages include the turns the window leaves out, never a run entry or a summary.
+        let messages = ContextDemoChatLink.creatorMessages(thread: project.agentThread, request: "Put it over 0:08", steers: [])
+        #expect(ContextDemoChatLink.isCreators(history.address, in: messages))
+        #expect(!ContextDemoChatLink.isCreators("https://example.com/run-entry", in: messages))
+        #expect(!ContextDemoChatLink.isCreators("https://example.com/agent-summary", in: messages))
+        // A short thread shows every turn's own text and carries nothing extra.
+        project.agentThread = AgentThread(id: "thread", turns: Array(turns.prefix(5)))
+        let short = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
+            model: "fixture")
+        #expect(short.history(excluding: "current").allSatisfy { $0[ai: "creatorAddresses"] == .null })
     }
 
     @Test func anAddressCountsOnlyWhenTheCreatorWroteIt() {

@@ -7995,7 +7995,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "contextDemo only: a web address the creator wrote in their own message, copied exactly. Never one from the transcript, a page, a skill or your own knowledge."
+          "description": "contextDemo only: a web address the creator wrote in one of their own messages in this chat, copied exactly. Never one from your summaries, the transcript, a page, a skill or your own knowledge."
         },
         "start": {
           "type": "number",

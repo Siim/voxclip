@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
@@ -59,5 +61,73 @@ public sealed class AgentChatContextDemoTests
             Assert.Equal(windowsSay, turn.Summary);
             Assert.Empty(turn.Changes);
         }
+    }
+
+    [Fact]
+    public async Task TheOwnersFollowUpsGetNoLinkOnWindowsEither()
+    {
+        using var replay = FixtureLoader.ReadJson("fixtures/agent-chat/replays/context-demo.json");
+        var windowsSay = replay.RootElement.GetProperty("windowsSay").GetString()!;
+        var conversations = replay.RootElement.GetProperty("conversations").EnumerateArray().ToList();
+        Assert.Equal(2, conversations.Count);
+        foreach (var conversation in conversations)
+        {
+            var replies = new List<JsonNode>();
+            var turns = conversation.GetProperty("turns").EnumerateArray().ToList();
+            foreach (var turn in turns)
+            {
+                if (turn.TryGetProperty("args", out var args))
+                {
+                    replies.Add(Reply("Opening Context demo.", false,
+                        new JsonObject { ["tool"] = "point_to", ["args"] = JsonNode.Parse(args.GetRawText()) }));
+                    replies.Add(Reply(windowsSay, true));
+                }
+                else replies.Add(Reply(turn.GetProperty("say").GetString()!, true));
+            }
+            var connector = new ScriptedConnector(replies);
+            var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
+                FixtureLoader.SharedRoot, connector, "fixture");
+            foreach (var turn in turns)
+            {
+                var sent = connector.Requests.Count;
+                await session.SendAsync(new(turn.GetProperty("message").GetString()!, []), Cancellation);
+                var saved = session.Project.AgentThread!.Turns[^1];
+                Assert.Null(saved.Links);
+                if (turn.TryGetProperty("args", out _))
+                {
+                    Assert.Equal(sent + 2, connector.Requests.Count);
+                    Assert.Contains("This step needs VoxClip for Mac", connector.Requests[^1].Instruction);
+                    Assert.Equal(windowsSay, saved.Summary);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void CreatorAddressesFollowTheSharedVectorsAndOutliveTheHistoryWindow()
+    {
+        using var vectors = FixtureLoader.ReadJson("fixtures/agent-chat/creator-addresses.json");
+        foreach (var item in vectors.RootElement.GetProperty("texts").EnumerateArray())
+            Assert.Equal(item.GetProperty("addresses").EnumerateArray().Select(address => address.GetString()!),
+                ContextDemoChatLink.Addresses(item.GetProperty("text").GetString()!));
+        var history = vectors.RootElement.GetProperty("history");
+        int count = history.GetProperty("turns").GetInt32(), window = history.GetProperty("window").GetInt32();
+        int creator = history.GetProperty("creatorTurn").GetInt32(), run = history.GetProperty("runTurn").GetInt32(),
+            summary = history.GetProperty("summaryTurn").GetInt32();
+        var turns = Enumerable.Range(1, count).Select(number => new AgentTurn($"t{number}", number == run ? AgentTurnKind.Run : AgentTurnKind.Agent,
+            DateTimeOffset.FromUnixTimeSeconds(number),
+            new(number == creator ? history.GetProperty("creatorText").GetString()! : number == run ? history.GetProperty("runText").GetString()! : $"Turn {number}", []),
+            "claude-code", "default", number == summary ? history.GetProperty("summaryText").GetString()! : "Done.", [], AgentTurnState.Kept, [], [], [])).ToArray();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project with { AgentThread = new("thread", AgentMode.Propose, turns) }, FixtureLoader.SharedRoot,
+            new ScriptedConnector(Array.Empty<JsonNode?>()), "fixture");
+        var thread = session.History("current");
+        Assert.Equal(window + 1, thread.Count);
+        var carried = Assert.IsType<JsonObject>(thread[0]);
+        Assert.Equal(history.GetProperty("address").GetString(), Assert.Single(carried["creatorAddresses"]!.AsArray())!.GetValue<string>());
+        Assert.Equal($"t{count - window + 1}", thread[1]!["id"]!.GetValue<string>());
+        var shortSession = new AgentChatSession(project with { AgentThread = new("thread", AgentMode.Propose, turns.Take(5).ToArray()) },
+            FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>()), "fixture");
+        Assert.All(shortSession.History("current"), row => Assert.False(row!.AsObject().ContainsKey("creatorAddresses")));
     }
 }

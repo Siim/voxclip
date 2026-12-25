@@ -34,5 +34,38 @@
       "link": {"panel": "contextDemo", "label": "Open Context Demo", "target": "clip-2f1c", "start": 8, "end": 13},
       "addressLeftOut": true
     }
+  ],
+  "conversations": [
+    {
+      "name": "the owner's follow-ups after pasting the address",
+      "turns": [
+        {"message": "https://example.com/startups/revenue", "say": "Thanks; tell me where in the clip the chart should go."},
+        {
+          "message": "I think we had some kind of URL place to put this to the timeline",
+          "args": {"panel": "contextDemo", "url": "https://example.com/startups/revenue", "source": "webPage"},
+          "say": "Yes: Open Context Demo has your address filled in.",
+          "link": {"panel": "contextDemo", "label": "Open Context Demo", "url": "https://example.com/startups/revenue", "source": "webPage"}
+        },
+        {
+          "message": "I still don't understand why you didn't add the preview of the URL I gave",
+          "args": {"panel": "contextDemo", "url": "https://example.com/startups/revenue", "start": 8, "end": 13},
+          "say": "I can't record pages myself, but Open Context Demo records yours over 0:08–0:13 with the address filled in.",
+          "link": {"panel": "contextDemo", "label": "Open Context Demo", "target": "clip-2f1c", "url": "https://example.com/startups/revenue", "start": 8, "end": 13}
+        }
+      ]
+    },
+    {
+      "name": "an address that appears only in an agent summary",
+      "turns": [
+        {"message": "Find me a chart of startup revenue", "say": "A chart like the one at https://example.com/agent-summary would fit here."},
+        {
+          "message": "Put that chart over 0:08 to 0:13",
+          "args": {"panel": "contextDemo", "url": "https://example.com/agent-summary", "start": 8, "end": 13},
+          "say": "Open Context Demo and paste the page address there; the times 0:08–0:13 are filled in.",
+          "link": {"panel": "contextDemo", "label": "Open Context Demo", "target": "clip-2f1c", "start": 8, "end": 13},
+          "addressLeftOut": true
+        }
+      ]
+    }
   ]
 }

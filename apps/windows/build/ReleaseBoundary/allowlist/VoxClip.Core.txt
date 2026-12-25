@@ -6546,6 +6546,9 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method publi
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Revision(int)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Target(VoxClip.Core.Domain.ContextDemo.ContextDemoTarget)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Window(VoxClip.Core.Domain.ContextDemo.ContextDemoWindowBinding)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Leading
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Trailing
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public Addresses(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method private WriteSorted(System.Text.Json.Utf8JsonWriter,System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Decode(System.ReadOnlySpan`1<byte>)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Encode(VoxClip.Core.Domain.ContextDemo.ContextDemoDocument)
@@ -27310,6 +27313,7 @@ type VoxClip.Core.Domain.Clips.TightenVerifier
 type VoxClip.Core.Domain.Clips.TranscriptLine
 type VoxClip.Core.Domain.ContextDemo.ContextDemoAsset
 type VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest
+type VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink
 type VoxClip.Core.Domain.ContextDemo.ContextDemoCodec
 type VoxClip.Core.Domain.ContextDemo.ContextDemoDocument
 type VoxClip.Core.Domain.ContextDemo.ContextDemoError

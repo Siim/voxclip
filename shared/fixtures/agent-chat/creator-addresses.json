@@ -1,0 +1,21 @@
+{
+  "about": "The creator's own web addresses in chat text (spec/agent-chat-proposals.md, \"Open Context Demo\"). texts: the addresses each message holds, in order and once each, without surrounding punctuation. history: a thread longer than the 30 turns the agent sees; the addresses the creator wrote in the turns left out come first as {creatorAddresses}, never one from a run entry or an agent summary.",
+  "texts": [
+    {"text": "https://example.com/startups/revenue", "addresses": ["https://example.com/startups/revenue"]},
+    {"text": "Put the chart from https://example.com/a, and this one (https://example.com/b).", "addresses": ["https://example.com/a", "https://example.com/b"]},
+    {"text": "Twice: https://example.com/a https://example.com/a", "addresses": ["https://example.com/a"]},
+    {"text": "HTTPS://Example.com/Caps and http://localhost:3000/chart", "addresses": ["HTTPS://Example.com/Caps", "http://localhost:3000/chart"]},
+    {"text": "example.com/no-scheme, www.example.com and https:// stay out", "addresses": []}
+  ],
+  "history": {
+    "turns": 35,
+    "window": 30,
+    "creatorTurn": 1,
+    "creatorText": "The chart is at https://example.com/startups/revenue.",
+    "address": "https://example.com/startups/revenue",
+    "runTurn": 2,
+    "runText": "Find Clips https://example.com/run-entry",
+    "summaryTurn": 3,
+    "summaryText": "A chart like https://example.com/agent-summary would fit."
+  }
+}
