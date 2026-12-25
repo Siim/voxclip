@@ -211,6 +211,7 @@ public struct IllustrativeCutawayAssets: Sendable {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(gray: 0, alpha: 1)
         context.fill(bounds)
-        context.draw(image, in: bounds)
+        // At its own size from the top left: an odd side gets one black row or column instead of a stretch (review 2c).
+        context.draw(image, in: CGRect(x: 0, y: height - image.height, width: image.width, height: image.height))
     }
 }

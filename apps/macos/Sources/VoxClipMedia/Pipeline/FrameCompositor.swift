@@ -172,17 +172,15 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
             image = replacement.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: image, kCIInputTimeKey: 1 - weight])
         }
-        if let layer = instruction.demoLayer {
+        if let layer = instruction.demoLayer, !layer.whole {
             // A context demo (a screen recording) keeps its own orientation: the clip's flip and quarter turns correct
             // the camera's picture, and a mirrored or sideways screen would be unreadable (design.md §6.9). It fills the
-            // clip's frame, turned or not, like any other shape.
+            // clip's frame, turned or not, like any other shape. The creator's own picture goes on top later (`compose`).
             guard let demo = request.sourceFrame(byTrackID: layer.trackID) else {
                 throw FrameFailure(reason: .demoFrame, error: VoxClipError.decodeFailed("Missing context-demo video frame"))
             }
             let captured = CIImage(cvPixelBuffer: demo).oriented(layer.orientation)
-            // The creator's own picture shows whole, never cropped: a chart with its axis cut off is useless.
-            image = layer.whole ? CompositionFrameGeometry.whole(captured, output: size)
-                : CompositionFrameGeometry.fill(captured, crop: Self.centerCrop(source: captured.extent, output: size), output: size)
+            image = CompositionFrameGeometry.fill(captured, crop: Self.centerCrop(source: captured.extent, output: size), output: size)
         }
         let sourceTime = instruction.request.timeline.sourceTime(editedTime)
         if let illustration = instruction.effects?.illustration(at: sourceTime, output: size, over: image) { image = illustration }
@@ -208,7 +206,8 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
     }
 
     /// The whole picture before captions and the disclosure: the framed picture, the grade, Ask Claude's picture effects,
-    /// the motion crop, companion footage, the finish (vignette and grain) and the frame effects (titles and stickers).
+    /// the motion crop, companion footage, the finish (vignette and grain), the creator's own picture and the frame effects
+    /// (titles and stickers).
     static func compose(_ request: any CompositorFrame, instruction: RenderInstruction) throws -> CIImage {
         let size = request.renderSize
         let framed = try framedPicture(request, instruction: instruction)
@@ -272,6 +271,14 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 }
                 image = try ClipPicture.finish(image, recipe: recipe, width: width, height: height, frameIndex: index, hole: hole)
             }
+        }
+        if let layer = instruction.demoLayer, layer.whole {
+            // The creator's own picture shows whole and as it is: over the clip's look, its zoom, the footage and the finish,
+            // before titles, captions and the disclosure, so a chart keeps its colours and its edges (review 2c).
+            guard let demo = request.sourceFrame(byTrackID: layer.trackID) else {
+                throw FrameFailure(reason: .demoFrame, error: VoxClipError.decodeFailed("Missing context-demo video frame"))
+            }
+            image = CompositionFrameGeometry.whole(CIImage(cvPixelBuffer: demo).oriented(layer.orientation), output: size)
         }
         if let effects = instruction.effects {
             let timeline = instruction.request.timeline

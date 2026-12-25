@@ -15,7 +15,7 @@ import VoxClipCore
 @Suite("Your own picture in Context demo", .serialized,
        .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), .offlineFixtures)
 struct ContextDemoPictureTests {
-    private func editor(media: URL? = nil) async throws -> (EditorModel, UndoManager) {
+    private func editor(media: URL? = nil, adjusting adjust: (inout Project) throws -> Void = { _ in }) async throws -> (EditorModel, UndoManager) {
         _ = NSApplication.shared
         let app = AppModel()
         let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")
@@ -25,6 +25,7 @@ struct ContextDemoPictureTests {
             project.media.source.contentKey = try JSONProjectStore.contentKey(for: media)
             project.media.source.sizeBytes = Int64(try #require(media.resourceValues(forKeys: [.fileSizeKey]).fileSize))
         }
+        try adjust(&project)
         await app.shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: .fullTake)
         let model = try #require(app.shell.editor)
         model.mediaResolved = true
@@ -172,6 +173,82 @@ struct ContextDemoPictureTests {
         #expect(model.contextDemoDocument == nil)
         undo.redo()
         #expect(model.contextDemoDocument == placed)
+    }
+
+    /// Review 2c, finding 5: the creator's picture goes over the clip's look and zoom. With a black-and-white look and a
+    /// centred 1.25x zoom over the whole clip, the clip's own picture is grey and cropped, but the chart keeps its green left
+    /// band (the outer 10% the zoom would cut) and its colours in the clip's final frame.
+    @Test func theOwnPictureSitsOverTheClipsLookAndItsZoom() async throws {
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let (model, _) = try await editor(media: source) { project in
+            project = try ContextDemoProject.upgradeToV4(project)
+            project.edits.clips = [ClipRange(id: "chart-clip", startWordId: "w1", endWordId: "w9", origin: .manual)]
+            project.clipControls = [ProjectClipControls(clipId: "chart-clip", look: .bw)]
+            project.motionCues = [MotionCue(id: "zoom", clipID: "chart-clip", sourceStart: 0.3, sourceEnd: 5.9,
+                                            keyframes: [.init(progress: 0, scale: 1.25), .init(progress: 1, scale: 1.25)])]
+        }
+        defer { model.close() }
+        let root = model.app.locations.root
+        let file = root.appendingPathComponent("chart-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try picture(at: file, width: 1280, height: 720)
+        let session = ContextDemoSession(model: model, backend: ContextDemoRecordingProbe(), permissions: ContextDemoPermissionProbe())
+        model.contextDemoSession = session
+        model.playhead = 1
+        session.chooseStartingPoint(.picture)
+        session.setCaptureSeconds(1)
+        session.choosePicture(file)
+        try await waitForResult(session)
+        #expect(session.apply(), "\(session.placementReason ?? "no reason") / \(session.message ?? "no message")")
+        let placement = try #require(model.contextDemoDocument?.placements.first)
+        let scope = try RenderCallerInputs.contextDemoScope(project: model.project, clipID: "chart-clip")
+        guard case .legacy(let plan) = scope.selected else { Issue.record("Expected a single-range clip"); return }
+        let request = RenderRequest(sourceURL: source, plan: plan,
+            output: OutputSpec(size: PixelSize(width: 320, height: 180), fps: 30, videoBitrate: 2_000_000), forPreview: true)
+        let graph = try await CompositionBuilder().build(RenderCallerInputs.prepare(request, project: model.project, clipID: "chart-clip", dataRoot: root))
+        // Halfway through the picture, on the clip's own clock.
+        let image = try await frame(graph, at: placement.editedStartSeconds + 0.5 - scope.scope.start)
+        let left = try rgb(image, x: 320 * 0.05, y: 90), middle = try rgb(image, x: 320 * 0.3, y: 90), right = try rgb(image, x: 320 * 0.95, y: 90)
+        #expect(left.1 > 120 && left.0 < 90 && left.2 < 90, "left band \(left)")
+        #expect(middle.0 > 150 && middle.1 < 90 && middle.2 < 90, "red band \(middle)")
+        #expect(right.0 > 190 && right.1 > 190 && right.2 > 190, "right band \(right)")
+        // Before the picture the clip's own frame takes the look: no colour.
+        let before = try rgb(try await frame(graph, at: 0.2), x: 160, y: 90)
+        #expect(abs(before.0 - before.1) <= 6 && abs(before.1 - before.2) <= 6, "graded source \(before)")
+    }
+
+    /// Review 2c, finding 17: an odd-sized picture keeps its shape. The even video frame gets one black column of padding;
+    /// the picture is never stretched into it.
+    @Test func anOddSizedPictureGetsABlackColumnInsteadOfAStretch() async throws {
+        let (model, _) = try await editor()
+        defer { model.close() }
+        let root = model.app.locations.root
+        let file = root.appendingPathComponent("narrow-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // 65 × 1000: dark grey with a white stripe in its last five columns.
+        let context = try #require(CGContext(data: nil, width: 65, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.2, blue: 0.2, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 65, height: 1000))
+        context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 60, y: 0, width: 5, height: 1000))
+        let destination = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(destination))
+        let pictures = IllustrativeCutawayAssets(root: root)
+        let draft = try await pictures.preparePicture(IllustrativeCutawayAssets.readImage(at: file), projectID: model.project.id,
+                                                      reviewID: UUID(), duration: 1)
+        defer { try? pictures.discard(draft.asset) }
+        #expect((draft.asset.pixelWidth, draft.asset.pixelHeight) == (66, 1000))
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: draft.url))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)
+        #expect((image.width, image.height) == (66, 1000))
+        let body = try rgb(image, x: 30, y: 500), stripe = try rgb(image, x: 62, y: 500), padding = try rgb(image, x: 65, y: 500)
+        #expect(body.0 < 90 && body.0 > 20, "body \(body)")
+        #expect(stripe.0 > 200 && stripe.1 > 200 && stripe.2 > 200, "stripe \(stripe)")
+        #expect(padding.0 < 100 && padding.1 < 100 && padding.2 < 100, "padding \(padding)")
     }
 
     @Test func aChosenPictureIsRemovedUnlessPlacedAndABadFileSaysWhy() async throws {
