@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import Synchronization
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -54,7 +55,7 @@ extension HeavyMediaTests {
         try FileManager.default.removeItem(at: request.sourceURL)
         try FileManager.default.copyItem(at: other, to: request.sourceURL)
         do {
-            _ = try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, renderedSeconds: [0.5])
+            _ = try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, times: [.init(seconds: 0.5, piece: 0..<Double.infinity)])
             Issue.record("a swapped recording was drawn")
         } catch {
             #expect(error.localizedDescription == "The project's source video is missing. Relink it in VoxClip.")
@@ -79,10 +80,10 @@ extension HeavyMediaTests {
                                               audio: project.media.source.audio)
         request.sourceURL = pointer
         request.sourceContentKey = project.media.source.contentKey
-        let open = try await HarnessFinishedFrames.render(request, readableFootage: [], renderedSeconds: [0.5])
+        let open = try await HarnessFinishedFrames.render(request, readableFootage: [], times: [.init(seconds: 0.5, piece: 0..<Double.infinity)])
         #expect(open.count == 1 && !open[0].jpeg.isEmpty)
         await #expect(throws: (any Error).self) {
-            try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, renderedSeconds: [0.5])
+            try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, times: [.init(seconds: 0.5, piece: 0..<Double.infinity)])
         }
         #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
     }
@@ -96,9 +97,30 @@ extension HeavyMediaTests {
         let companion = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/media/counter-1080p.mp4")
         let (project, request) = try await Self.plainProject(in: directory, companion: companion)
         try #require(request.footage.count == 1)
-        let frames = try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, renderedSeconds: [0.3, 1.15])
+        let frames = try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, times: [.init(seconds: 0.3, piece: 0..<Double.infinity), .init(seconds: 1.15, piece: 0..<Double.infinity)])
         try #require(frames.count == 2)
         #expect(!frames[0].showsPrivatePicture && !frames[0].jpeg.isEmpty)
         #expect(frames[1].showsPrivatePicture && frames[1].jpeg.isEmpty)
+    }
+
+    /// A stretch that starts between output frames shows its own first frame, never the frame before it, which can be
+    /// another shot; a stretch shorter than a frame is refused before anything is built or drawn (review cause 3).
+    @Test(.timeLimit(.minutes(3)))
+    func aStretchStartingBetweenFramesShowsItsOwnFirstFrame() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (_, request) = try await Self.plainProject(in: directory)
+        let fps = request.output.fps
+        let start = 30.3 / fps
+        let frames = try await HarnessFinishedFrames.render(request, readableFootage: [], times: [.init(seconds: start, piece: start..<start + 1)])
+        let drawn = try #require(frames.first)
+        #expect(abs(drawn.renderedSeconds - 31 / fps) < 0.000_1, "\(drawn.renderedSeconds)")
+        let calls = Mutex(0)
+        await #expect(throws: HarnessFinishedPicture.Failure.noFrame(0)) {
+            try await HarnessFinishedFrames.render(request, readableFootage: [], times: [.init(seconds: start, piece: start..<start + 0.2 / fps)],
+                                                   drawn: { _ in calls.withLock { $0 += 1 } })
+        }
+        #expect(calls.withLock { $0 } == 0)
+        #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
     }
 }

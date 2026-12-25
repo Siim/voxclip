@@ -512,7 +512,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
                                            model: "fixture", finishedFrames: { _, clip, times in
             drawn.withLock { $0.append(clip) }
-            return times.map { .init(renderedSeconds: $0, jpeg: "AA==") }
+            return times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
         })
         var run = AgentChatSession.Run(turn: AgentTurn(id: "t1", createdAt: Date(), request: .init(text: replay.still.message, writtenByCreator: true),
                                                        connector: "fixture", model: "fixture"))

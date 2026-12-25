@@ -18,7 +18,7 @@ import VoxClipTestSupport
             { [self] project, clip, times in
                 projects.withLock { $0.append(project) }
                 clips.withLock { $0.append(clip) }
-                return times.map { .init(renderedSeconds: $0, jpeg: "AA==") }
+                return times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
             }
         }
     }

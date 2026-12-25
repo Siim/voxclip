@@ -71,7 +71,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
             finishedFrames: { _, _, times in
                 looks.withLock { $0 += 1 }
-                return times.map { .init(renderedSeconds: $0, jpeg: "AA==") }
+                return times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
             },
             check: { project, clipID, _ in
                 let result = try Self.check(replay, project: project, clipID: clipID)

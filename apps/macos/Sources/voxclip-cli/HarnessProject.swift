@@ -34,7 +34,7 @@ struct HarnessProject {
                                                decodeFrames: HarnessFrameDecoder.decode,
                                                finishedFrames: { [url] project, clipID, times in
                                                    try await HarnessFinishedFrames.draw(Self.finishedRender(project, clipID: clipID, projectURL: url),
-                                                                                        project: project, projectURL: url, renderedSeconds: times)
+                                                                                        project: project, projectURL: url, times: times)
                                                }, check: { project, clipID, names in
                                                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: nil, projectURL: url,
                                                                                 render: { try await Self.finishedRender($0, clipID: $1, projectURL: url) })

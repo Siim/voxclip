@@ -45,7 +45,7 @@ extension HeavyMediaTests {
         let drawn = Mutex<[Int]>([])
         let (started, signal) = AsyncStream<Void>.makeStream()
         let task = Task {
-            try await HarnessFinishedFrames.render(request, readableFootage: [], renderedSeconds: [0.2, 0.6, 1.0, 1.4]) { index in
+            try await HarnessFinishedFrames.render(request, readableFootage: [], times: [.init(seconds: 0.2, piece: 0..<Double.infinity), .init(seconds: 0.6, piece: 0..<Double.infinity), .init(seconds: 1.0, piece: 0..<Double.infinity), .init(seconds: 1.4, piece: 0..<Double.infinity)]) { index in
                 drawn.withLock { $0.append(index) }
                 if index == 0 {
                     signal.yield()

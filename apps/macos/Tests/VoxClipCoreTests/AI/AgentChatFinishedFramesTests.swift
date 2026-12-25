@@ -20,8 +20,8 @@ import VoxClipTestSupport
         let drawn = Mutex<[[Double]]>([])
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
             finishedFrames: { _, _, times in
-                drawn.withLock { $0.append(times) }
-                return times.map { .init(renderedSeconds: $0, jpeg: Data([255, 216, 255, 217]).base64EncodedString()) }
+                drawn.withLock { $0.append(times.map(\.seconds)) }
+                return times.map { .init(renderedSeconds: $0.seconds, jpeg: Data([255, 216, 255, 217]).base64EncodedString()) }
             })
         var saved = 0
         session.saveProposal = { _ in saved += 1; return nil }
@@ -51,7 +51,7 @@ import VoxClipTestSupport
         var draw: HarnessFinishedDraw {
             { [self] project, _, times in
                 projects.withLock { $0.append(project) }
-                return times.map { .init(renderedSeconds: $0, jpeg: "AA==") }
+                return times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
             }
         }
     }

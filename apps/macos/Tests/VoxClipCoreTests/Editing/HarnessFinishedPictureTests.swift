@@ -26,11 +26,11 @@ import Testing
         let projects = Mutex<[Project]>([])
         var draw: HarnessFinishedDraw {
             { [self] project, clip, times in
-                calls.withLock { $0.append((clip, times)) }
+                calls.withLock { $0.append((clip, times.map(\.seconds))) }
                 projects.withLock { $0.append(project) }
                 if let failure { throw failure }
                 return times.enumerated().map { index, time in
-                    .init(renderedSeconds: time, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsPrivatePicture: contextDemo.contains(index))
+                    .init(renderedSeconds: time.seconds, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsPrivatePicture: contextDemo.contains(index))
                 }
             }
         }
@@ -86,16 +86,26 @@ import Testing
         let pieces = TimelinePieces(timeline).pieces
         let last = try #require(pieces.max { $0.source.upperBound < $1.source.upperBound })
         let host = Host()
-        // 30 s is in the next clip; the clip's last kept frame is the nearest time that plays.
-        let nearest = HarnessFinishedPicture.seconds(last.source.upperBound - 1 / timeline.sampleRate)
-        #expect(await Self.refusal(["times": .array([.number(1), .number(30)]), "picture": .string("finished"), "clipId": .string(vector.clipId)],
-                                project: project, host: host) == "Time 30 is cut from this clip or outside it; the nearest time that plays is \(nearest).")
+        // 30 s is in the next clip; the clip's last kept moment is the nearest time that plays, and it plays when asked for.
+        func named(_ refusal: String?, prefix: String) throws -> Double {
+            let text = try #require(refusal)
+            try #require(text.hasPrefix(prefix) && text.hasSuffix("."), "\(text)")
+            return try #require(Double(text.dropFirst(prefix.count).dropLast()), "\(text)")
+        }
+        let end = try named(await Self.refusal(["times": .array([.number(1), .number(30)]), "picture": .string("finished"), "clipId": .string(vector.clipId)],
+                                               project: project, host: host),
+                            prefix: "Time 30 is cut from this clip or outside it; the nearest time that plays is ")
+        #expect(end < last.source.upperBound && last.source.upperBound - end <= 1 / timeline.sampleRate + 0.000_001)
+        #expect(await Self.refusal(["times": .array([.number(end)]), "picture": .string("finished"), "clipId": .string(vector.clipId)],
+                                project: project, host: Host()) == nil)
         // A cut word inside the clip: the gap between two kept pieces names the closer edge.
         let sorted = pieces.sorted { $0.source.lowerBound < $1.source.lowerBound }
         let gap = try #require(zip(sorted, sorted.dropFirst()).first { $0.source.upperBound < $1.source.lowerBound - 0.2 })
         let inside = gap.1.source.lowerBound - 0.05
-        #expect(await Self.refusal(["times": .array([.number(inside)]), "picture": .string("finished"), "clipId": .string(vector.clipId)],
-                                project: project, host: host) == "Time \(HarnessFinishedPicture.seconds(inside)) is cut from this clip or outside it; the nearest time that plays is \(HarnessFinishedPicture.seconds(gap.1.source.lowerBound)).")
+        let start = try named(await Self.refusal(["times": .array([.number(inside)]), "picture": .string("finished"), "clipId": .string(vector.clipId)],
+                                                 project: project, host: host),
+                              prefix: "Time \(HarnessFinishedPicture.seconds(inside)) is cut from this clip or outside it; the nearest time that plays is ")
+        #expect(start >= gap.1.source.lowerBound && start - gap.1.source.lowerBound < 0.000_01)
         #expect(host.calls.withLock { $0.isEmpty })
     }
 

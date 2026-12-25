@@ -17,9 +17,33 @@ public struct HarnessFinishedFrame: Sendable, Equatable {
     }
 }
 
-/// A host's drawing of `clipID` in `project` at rendered seconds, in order, through the export's own route; the render is
+/// One moment a host draws: where it plays in the finished clip, and the rendered span of the kept stretch it is in.
+public struct HarnessFinishedTime: Sendable, Equatable {
+    /// Seconds into the finished clip.
+    public let seconds: Double
+    /// The rendered span of the stretch `seconds` is in, half open.
+    public let piece: Range<Double>
+
+    public init(seconds: Double, piece: Range<Double>) {
+        self.seconds = seconds
+        self.piece = piece
+    }
+
+    /// The output frame nearest `seconds` that starts inside `piece`, on a grid of `fps` frames a second, so the start of a
+    /// stretch never shows the frame of the stretch before it, which can be another shot; nil when the stretch holds no
+    /// frame of its own.
+    public func frame(fps: Double) -> Double? {
+        guard fps.isFinite, fps > 0, seconds.isFinite else { return nil }
+        let first = (piece.lowerBound * fps - 1e-9).rounded(.up)
+        let last = (piece.upperBound * fps - 1e-9).rounded(.up) - 1
+        guard first <= last else { return nil }
+        return min(max((seconds * fps + 0.5).rounded(.down), first), last) / fps
+    }
+}
+
+/// A host's drawing of `clipID` in `project` at the given moments, in order, through the export's own route; the render is
 /// built once for the call and let go of when it returns.
-public typealias HarnessFinishedDraw = @Sendable (_ project: Project, _ clipID: String, _ renderedSeconds: [Double]) async throws
+public typealias HarnessFinishedDraw = @Sendable (_ project: Project, _ clipID: String, _ times: [HarnessFinishedTime]) async throws
     -> [HarnessFinishedFrame]
 
 /// `read_frames` with `picture` finished (scene plan, package 2): the times Claude already knows, on the project clock,
@@ -32,8 +56,9 @@ public enum HarnessFinishedPicture {
     /// "Open Context Demo"), so a frame that shows one is left out and the answer says so. This one line turns them on.
     public static let showsPrivatePictures = false
 
-    /// What a host says when it can't draw, beyond the errors the render itself throws.
-    public enum Failure: Error, Sendable { case captionStyle }
+    /// What a host says when it can't draw, beyond the errors the render itself throws: a caption style that can't load, or
+    /// the moment at `noFrame`'s index whose stretch holds no output frame of its own (said before anything is drawn).
+    public enum Failure: Error, Sendable, Equatable { case captionStyle, noFrame(Int) }
 
     /// The words the app already uses for what stopped the drawing: a missing recording, a caption style that can't load,
     /// or a picture that can't be drawn.
@@ -51,50 +76,109 @@ public enum HarnessFinishedPicture {
         }
     }
 
-    /// Where one requested project-clock time plays in the clip.
+    /// A stretch of the clip that plays without a cut: its project-clock span and its rendered span, both half open.
+    struct Span: Equatable {
+        let source: Range<Double>
+        let rendered: Range<Double>
+    }
+
+    /// Where one requested project-clock time plays in the clip, and the stretch it plays in.
     struct Target: Equatable {
         let requested: Double
         let edited: Double
         let rendered: Double
+        let span: Span
     }
 
-    static func targets(_ times: [Double], clipID: String, project: Project) throws -> (targets: [Target], timeline: RenderTimeline, timing: ClipSpeedTiming) {
+    /// The clip's kept stretches, with the picture cut out of revoiced footage split off first: a time in such a cut plays
+    /// no picture of its own, so it is cut like any other.
+    static func spans(_ timeline: RenderTimeline, timing: ClipSpeedTiming) -> [Span] {
+        var stretches: [(source: Range<Double>, edited: Range<Double>)] = []
+        switch timeline {
+        case .legacy:
+            stretches = TimelinePieces(timeline).pieces.map { ($0.source, $0.edited) }
+        case .voiceLab(let plan):
+            let rate = plan.sampleRate
+            for piece in plan.pieces where piece.outputEndSample > piece.outputStartSample {
+                let end = max(piece.sourceStartSample, piece.sourceEndSample)
+                let edited = Double(piece.outputStartSample) / rate..<Double(piece.outputEndSample) / rate
+                let cuts = (piece.segmentId.flatMap { plan.videoCuts[$0] } ?? []).sorted { $0.startSample < $1.startSample }
+                guard !cuts.isEmpty else {
+                    stretches.append((Double(piece.sourceStartSample) / rate..<Double(end) / rate, edited))
+                    continue
+                }
+                var start = piece.sourceStartSample
+                func keep(_ upper: Int64) {
+                    guard upper > start else { return }
+                    let lower = start == piece.sourceStartSample ? edited.lowerBound : plan.mapTime(Double(start) / rate)
+                    let higher = upper == end ? edited.upperBound : plan.mapTime(Double(upper) / rate)
+                    stretches.append((Double(start) / rate..<Double(upper) / rate, lower..<max(lower, higher)))
+                }
+                for cut in cuts where cut.endSample > start && cut.startSample < end {
+                    keep(max(start, cut.startSample))
+                    start = max(start, cut.endSample)
+                }
+                keep(end)
+            }
+        }
+        return stretches.filter { !$0.source.isEmpty }.map { stretch in
+            let lower = timing.rendered(stretch.edited.lowerBound), upper = timing.rendered(stretch.edited.upperBound)
+            return Span(source: stretch.source, rendered: lower..<max(lower, upper))
+        }
+    }
+
+    /// The stretch `time` plays in, or nil when it is cut or outside the clip. A cut or outside time maps to a kept edge,
+    /// which maps back to another moment: never shown in its place.
+    static func span(of time: Double, in spans: [Span], timeline: RenderTimeline) -> Span? {
+        guard time.isFinite, abs(timeline.sourceTime(timeline.mapTime(time)) - time) < AgentAim.markFrameTolerance else { return nil }
+        return spans.first { $0.source.contains(time) }
+    }
+
+    static func targets(_ times: [Double], clipID: String, project: Project) throws -> (targets: [Target], timeline: RenderTimeline, timing: ClipSpeedTiming, spans: [Span]) {
         guard let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID), timeline.outputSamples > 0 else {
             throw HarnessError.invalid("The clip has nothing to play.")
         }
         let speed = ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1
         let timing = ClipSpeedTiming(speed: speed, timeline: timeline, effects: ClipEffects.rendered(in: project, clipID: clipID))
-        let pieces = TimelinePieces(timeline).pieces.filter { !$0.source.isEmpty }
+        let spans = spans(timeline, timing: timing)
         let targets = try times.map { time in
-            let edited = timeline.mapTime(time)
-            // A cut or outside time maps to a kept edge, which maps back to another moment: never shown in its place.
-            guard abs(timeline.sourceTime(edited) - time) < AgentAim.markFrameTolerance,
-                  pieces.contains(where: { $0.source.contains(time) }) else {
-                throw HarnessError.invalid(refusal(time, nearest: nearest(time, in: pieces, rate: timeline.sampleRate)))
+            guard let span = span(of: time, in: spans, timeline: timeline) else {
+                throw HarnessError.invalid(refusal(time, nearest: nearest(time, in: spans, timeline: timeline)))
             }
-            return Target(requested: time, edited: edited, rendered: timing.rendered(edited))
+            let edited = timeline.mapTime(time)
+            return Target(requested: time, edited: edited, rendered: timing.rendered(edited), span: span)
         }
-        return (targets, timeline, timing)
+        return (targets, timeline, timing, spans)
     }
 
     /// The refusal for a time that doesn't play in the clip, naming the nearest one that does.
-    static func refusal(_ time: Double, nearest: Double?) -> String {
+    static func refusal(_ time: Double, nearest: String?) -> String {
         guard let nearest else { return "Time \(seconds(time)) is cut from this clip or outside it." }
-        return "Time \(seconds(time)) is cut from this clip or outside it; the nearest time that plays is \(seconds(nearest))."
+        return "Time \(seconds(time)) is cut from this clip or outside it; the nearest time that plays is \(nearest)."
     }
 
-    /// The project-clock time nearest `time` that plays in the clip: inside a kept piece, its last frame for a later one.
-    static func nearest(_ time: Double, in pieces: [TimelinePiece], rate: Double) -> Double? {
-        pieces.map { piece in
-            let last = max(piece.source.lowerBound, piece.source.upperBound - 1 / rate)
-            return min(max(time, piece.source.lowerBound), last)
-        }.min { abs($0 - time) < abs($1 - time) }
+    /// The project-clock time nearest `time` that plays in the clip, written so that it plays when it is asked for: inside
+    /// a stretch other than `excluding`, with as many decimals as staying inside takes.
+    static func nearest(_ time: Double, in spans: [Span], timeline: RenderTimeline, excluding: Span? = nil) -> String? {
+        var best: (distance: Double, text: String)?
+        for span in spans where span != excluding {
+            let last = max(span.source.lowerBound, span.source.upperBound - 1 / timeline.sampleRate)
+            let candidate = min(max(time, span.source.lowerBound), last)
+            for decimals in 2...6 {
+                let text = seconds(candidate, decimals: decimals)
+                guard let value = Double(text), Self.span(of: value, in: spans, timeline: timeline) == span else { continue }
+                if best.map({ abs(value - time) < $0.distance }) ?? true { best = (abs(value - time), text) }
+                break
+            }
+        }
+        return best?.text
     }
 
-    /// Seconds as the tool's numbers read: at most two decimals, no trailing zeros.
-    static func seconds(_ value: Double) -> String {
-        var text = String(format: "%.2f", (value * 100).rounded() / 100)
-        while text.hasSuffix("0") { text.removeLast() }
+    /// Seconds as the tool's numbers read: at most `decimals` decimals (two unless more are needed), no trailing zeros.
+    static func seconds(_ value: Double, decimals: Int = 2) -> String {
+        let scale = pow(10, Double(decimals))
+        var text = String(format: "%.\(decimals)f", (value * scale).rounded() / scale)
+        while text.contains("."), text.hasSuffix("0") { text.removeLast() }
         if text.hasSuffix(".") { text.removeLast() }
         return text
     }
@@ -189,11 +273,17 @@ public enum HarnessFinishedPicture {
         guard let clipID = basis.clipID, project.edits.clips.contains(where: { $0.id == clipID }) else {
             throw HarnessError.invalid("Choose a clip id from read_clips.")
         }
-        let (targets, timeline, timing) = try targets(times, clipID: clipID, project: project)
+        let (targets, timeline, timing, spans) = try targets(times, clipID: clipID, project: project)
         guard let draw else { throw HarnessError.invalid("The finished picture isn’t available in this host.") }
         let drawn: [HarnessFinishedFrame]
-        do { drawn = try await draw(project, clipID, targets.map(\.rendered)) }
+        do { drawn = try await draw(project, clipID, targets.map { HarnessFinishedTime(seconds: $0.rendered, piece: $0.span.rendered) }) }
         catch is CancellationError { throw CancellationError() }
+        catch Failure.noFrame(let index) where targets.indices.contains(index) {
+            let target = targets[index]
+            let nearest = nearest(target.requested, in: spans, timeline: timeline, excluding: target.span)
+            throw HarnessError.invalid("Time \(seconds(target.requested)) plays for less than one frame of the finished clip"
+                + (nearest.map { "; the nearest time that plays is \($0)." } ?? "."))
+        }
         catch { throw HarnessError.invalid(reason(error)) }
         guard drawn.count == targets.count else { throw HarnessError.invalid("VoxClip couldn’t draw the finished picture.") }
         var entries: [JSONValue] = []

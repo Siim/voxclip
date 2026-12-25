@@ -14,24 +14,34 @@ public enum HarnessFinishedFrames {
     /// Renders built by `draw` and not yet let go of; a finished or stopped call leaves none.
     static let openRenders = Mutex(0)
 
-    /// `request`'s frames at `renderedSeconds` (seconds into the finished clip), in order, for `project` saved at
-    /// `projectURL`. Every recording and footage file the render opens is first checked by the source read's own rule
+    /// `request`'s frames at `times`, in order, for `project` saved at `projectURL`: each the output frame nearest its
+    /// moment inside its stretch. Every recording and footage file the render opens is first checked by the source read's own rule
     /// (`HarnessMedia.binding`, on an I/O queue) and opened only at the address that rule gives, with outside references
     /// forbidden; a file that fails is refused. A frame showing the creator's own picture or footage a source read can't
     /// show is marked and never composited or encoded.
-    public static func draw(_ request: RenderRequest, project: Project, projectURL: URL?, renderedSeconds: [Double],
+    public static func draw(_ request: RenderRequest, project: Project, projectURL: URL?, times: [HarnessFinishedTime],
                             drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
+        _ = try frames(times, fps: request.output.fps)
         let bound = try await MediaIO.run { try HarnessMedia.binding(request, project: project, projectURL: projectURL) }
-        return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), renderedSeconds: renderedSeconds,
-                                drawn: drawn)
+        return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), times: times, drawn: drawn)
+    }
+
+    /// The output frame each moment shows, on the render's own frame grid; a stretch without a frame of its own is refused
+    /// before anything is built or drawn.
+    static func frames(_ times: [HarnessFinishedTime], fps: Double) throws -> [Double] {
+        try times.enumerated().map { index, time in
+            guard let frame = time.frame(fps: fps) else { throw HarnessFinishedPicture.Failure.noFrame(index) }
+            return frame
+        }
     }
 
     /// The drawing of an already checked request. The render is built once for the call and released when it returns; a
     /// stopped task ends between or inside frames and draws nothing more. `drawn` hears each frame's index once it is done.
-    static func render(_ request: RenderRequest, readableFootage: Set<String>, renderedSeconds: [Double],
+    static func render(_ request: RenderRequest, readableFootage: Set<String>, times: [HarnessFinishedTime],
                        drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
+        let renderedSeconds = try frames(times, fps: request.output.fps)
         let graph = try await CompositionBuilder().build(request)
         openRenders.withLock { $0 += 1 }
         defer { openRenders.withLock { $0 -= 1 } }
