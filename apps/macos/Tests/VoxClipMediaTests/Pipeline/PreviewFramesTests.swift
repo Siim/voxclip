@@ -101,6 +101,20 @@ import VoxClipCore
         #expect(luma > 20, "speed=\(String(describing: speed)) cuts=\(cuts) luma=\(luma)")
     }
 
+    /// Playing on from these jumps often kept the picture frozen until the clip's end (3 of 12 here, 7 of 24 in the test above).
+    @MainActor @Test(.timeLimit(.minutes(2)), arguments: [(1.1, 0.5), (0.9, 1.0), (1.3, 1.0)])
+    func thePictureMovesOnAfterAJump(speed: Double, at seconds: Double) async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        try await controller.load(Self.request(source, speed: speed, cuts: false))
+        for jump in 1...4 {
+            try await controller.seek(to: 0.2 * Double(jump), exact: true)
+            let luma = try await Self.meanLuma(controller, at: seconds)
+            #expect(luma > 20, "jump \(jump) to \(seconds) s at \(speed)x: \(luma)")
+        }
+    }
+
     @MainActor @Test(.timeLimit(.minutes(2)))
     func aSeekIntoARestoredCutLandsAtTheClickedTimeAfterTheUpdate() async throws {
         let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
