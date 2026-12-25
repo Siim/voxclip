@@ -236,22 +236,96 @@ import VoxClipTestSupport
         #expect(!ContextDemoChatLink.isCreators("", in: [""]))
     }
 
+    private func usable(_ placement: ContextDemoChatLink.Placement) throws -> (position: Double, length: Double?) {
+        guard case .usable(let position, let length) = placement else {
+            Issue.record("unusable: \(placement)")
+            throw ContextDemoError.invalidPlacement
+        }
+        return (position, length)
+    }
+
+    private func reason(_ placement: ContextDemoChatLink.Placement) -> String? {
+        if case .unusable(let reason) = placement { return reason }
+        return nil
+    }
+
     @Test func aRangeOnALateClipWithCutsBeforeItLandsOnTheFullNarration() throws {
         let project = try project()
         // clip-2f1c starts at w10, 5.9 seconds into the take, and w9 before it is cut.
         #expect(project.edits.cutWordIds.contains("w9"))
         let scoped = try RenderCallerInputs.timeline(project: project, clipID: "clip-2f1c")
         let full = try RenderCallerInputs.timeline(project: project)
-        let mapped = try ContextDemoChatLink.narrationRange(project: project, clipID: "clip-2f1c", start: 0.5, end: 1.5)
+        let mapped = try usable(ContextDemoChatLink.placement(project: project, clipID: "clip-2f1c", start: 0.5, end: 1.5))
         // As the panel maps the clip-local playhead: through source time into the full edited narration.
         #expect(abs(mapped.position - full.mapTime(scoped.sourceTime(0.5))) < 0.000_001)
         #expect(mapped.position > 5)
         #expect(mapped.position < scoped.sourceTime(0.5) - 0.1)
-        #expect(abs(mapped.length - 1) < 0.001)
-        let take = try ContextDemoChatLink.narrationRange(project: project, clipID: nil, start: 0.5, end: 1.5)
-        #expect(abs(take.position - 0.5) < 0.000_001 && abs(take.length - 1) < 0.001)
-        #expect(throws: (any Error).self) { _ = try ContextDemoChatLink.narrationRange(project: project, clipID: "clip-2f1c", start: 2, end: 1) }
-        #expect(throws: (any Error).self) { _ = try ContextDemoChatLink.narrationRange(project: project, clipID: "gone", start: 0, end: 1) }
+        #expect(abs((mapped.length ?? 0) - 1) < 0.001)
+        let take = try usable(ContextDemoChatLink.placement(project: project, clipID: nil, start: 0.5, end: 1.5))
+        #expect(abs(take.position - 0.5) < 0.000_001 && abs((take.length ?? 0) - 1) < 0.001)
+        #expect(reason(ContextDemoChatLink.placement(project: project, clipID: "clip-2f1c", start: 2, end: 1)) != nil)
+        #expect(reason(ContextDemoChatLink.placement(project: project, clipID: "gone", start: 0, end: 1))?.contains("removed") == true)
+    }
+
+    /// Review 2c, findings 6 and 14: a clip ends where its last kept part ends, not where the recording does. An exact or
+    /// overshooting end stops there, a start at or past it is a reason, and so is a removed clip, never the full take.
+    @Test func aRangeStopsAtTheClipsLastKeptPartAndAStartPastItIsAReason() throws {
+        let project = try project()
+        let scoped = try RenderCallerInputs.timeline(project: project, clipID: "clip-2f1c")
+        let full = try RenderCallerInputs.timeline(project: project)
+        let clipEnd = scoped.duration
+        #expect(clipEnd > 2 && clipEnd < 5, "w10 to w17 is about 3.3 seconds")
+        #expect(full.duration > clipEnd + 5, "the take goes on well past the clip")
+        let exact = try usable(ContextDemoChatLink.placement(project: project, clipID: "clip-2f1c", start: 1, end: clipEnd))
+        let over = try usable(ContextDemoChatLink.placement(project: project, clipID: "clip-2f1c", start: 1, end: 13))
+        #expect(abs((exact.length ?? 0) - (clipEnd - 1)) < 0.000_001)
+        #expect(over == exact)
+        // The picture ends with the clip's last word on the full narration, not after the rest of the take.
+        #expect(abs(over.position + (over.length ?? 0) - full.mapTime(scoped.sourceTime(clipEnd - 0.000_1))) < 0.001)
+        for start in [clipEnd, clipEnd + 4] {
+            let why = reason(ContextDemoChatLink.placement(project: project, clipID: "clip-2f1c", start: start, end: start + 2))
+            #expect(why?.hasSuffix("Use the playhead.") == true && why?.contains("past the end of this clip") == true, "\(start)")
+        }
+        // The full take has its own clock and end.
+        let take = try usable(ContextDemoChatLink.placement(project: project, clipID: nil, start: 8, end: 13))
+        #expect(take.position == 8 && take.length == 5)
+        #expect(reason(ContextDemoChatLink.placement(project: project, clipID: nil, start: full.duration, end: full.duration + 1)) != nil)
+    }
+
+    /// Review 2c, finding 7: a story whose parts play out of order, or forward with a gap, can't take Context demo in preview
+    /// or export, so its range is a reason, the renderer's own check says so, and Full Take still works.
+    @Test func aStoryThePreviewCannotDrawOverIsAReason() throws {
+        var project = try project()
+        let reordered = ClipRange(id: "story-back", startWordId: "w18", endWordId: "w23", origin: .manual,
+                                  parts: [ClipPart(id: "later", startWordId: "w18", endWordId: "w20"), ClipPart(id: "earlier", startWordId: "w10", endWordId: "w12")])
+        let gapped = ClipRange(id: "story-gap", startWordId: "w10", endWordId: "w20", origin: .manual,
+                               parts: [ClipPart(id: "first", startWordId: "w10", endWordId: "w12"), ClipPart(id: "second", startWordId: "w18", endWordId: "w20")])
+        project.edits.clips += [reordered, gapped]
+        for clip in ["story-back", "story-gap"] {
+            #expect(throws: (any Error).self, "\(clip)") { _ = try RenderCallerInputs.contextDemoScope(project: project, clipID: clip) }
+            #expect(reason(ContextDemoChatLink.placement(project: project, clipID: clip, start: 0.5, end: 1)) == ContextDemoChatLink.unrenderable, "\(clip)")
+        }
+        #expect(try RenderCallerInputs.contextDemoScope(project: project, clipID: "clip-2f1c").scope.end > 5)
+        _ = try usable(ContextDemoChatLink.placement(project: project, clipID: nil, start: 0.5, end: 1))
+    }
+
+    /// Review 2c, finding 13: a request sent with words selected on a late clip schedules against the whole project, but the
+    /// times in its reply are still on that clip's clock, so the link names the clip.
+    @Test func aRangeFromAWordsRequestIsOnTheOpenClipsClock() async throws {
+        let call: JSONValue = .object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "source": .string("picture"),
+                                                                                     "start": .number(1), "end": .number(3)])])
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([call])]),
+            .object(["say": .string("Open Context Demo to add your picture over 0:01–0:03."), "done": .bool(true), "calls": .array([])]),
+        ])
+        let session = try AgentChatSession(project: project(selecting: "clip-9a0b"), shared: SharedResources.locate(),
+            connector: connector, model: "fixture")
+        let request = AgentTurn.Request(text: "Put my chart over 0:01 to 0:03 of this clip.", aim: .words("source", ids: ["w19", "w20"]),
+                                        writtenByCreator: true)
+        #expect(AgentChatScope.resolve(request: request, in: session.project) == .wholeProject)
+        await session.send(request)
+        let link = try #require(session.project.agentThread?.turns.last?.links?.first)
+        #expect(link.target == "clip-9a0b" && link.start == 1 && link.end == 3 && link.source == "picture")
     }
 
     @Test func pointToChecksWhatAContextDemoLinkMayCarry() async throws {

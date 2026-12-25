@@ -41,6 +41,36 @@ public enum RenderCallerInputs {
         return .legacy(try editPlan(project: project, clipID: clipID))
     }
 
+    /// The part of the full edited narration that preview and export draw Context demo over for `clipID` (the whole narration
+    /// for the full take), checked as they check it: a clip whose parts play out of order or with gaps throws, as its clock
+    /// doesn't run straight through the narration. Context demo's Place and the chat's ranges ask this same check.
+    public static func contextDemoScope(document: ContextDemoDocument, clipID: String?, selected: RenderTimeline,
+                                        rendered: RenderTimeline? = nil, full: RenderTimeline) throws -> TimeRange {
+        let scope: TimeRange
+        if clipID != nil {
+            let narration = try ContextDemoNarrationSnapshot(timeline: selected)
+            guard let first = narration.pieces.first, let last = narration.pieces.last else {
+                throw ContextDemoError.invalidNarration
+            }
+            scope = TimeRange(start: full.mapTime(first.source.start), end: full.mapTime(last.source.end))
+        } else { scope = TimeRange(start: 0, end: full.duration) }
+        let binding = ContextDemoRenderInput(projectId: document.projectId, planId: document.planId,
+            revision: document.revision, narration: document.narration, sourceContentKey: document.sourceContentKey,
+            scope: scope, placements: [], assets: [])
+        try binding.verifyRenderedTimeline(rendered ?? selected)
+        return scope
+    }
+
+    /// `contextDemoScope` for a clip of `project`, with its own timelines and the project's Context demo document (or a
+    /// fresh one when it has none yet).
+    public static func contextDemoScope(project: Project, clipID: String?) throws
+        -> (scope: TimeRange, selected: RenderTimeline, full: RenderTimeline, document: ContextDemoDocument) {
+        let full = try timeline(project: project)
+        let selected = clipID == nil ? full : try timeline(project: project, clipID: clipID)
+        let document = try project.contextDemo ?? ContextDemoDocument(project: project, planId: "scope-check", timeline: full)
+        return (try contextDemoScope(document: document, clipID: clipID, selected: selected, full: full), selected, full, document)
+    }
+
     public static func editPlan(project: Project, clipID: String? = nil) throws -> EditPlan {
         let clip: ClipRange?
         if let clipID {
@@ -154,18 +184,7 @@ public enum RenderCallerInputs {
             }
             let full = try timeline(project: project)
             guard document.isCurrent(project: project, timeline: full) else { throw ContextDemoError.staleNarration }
-            let scope: TimeRange
-            if clipID != nil {
-                let narration = try ContextDemoNarrationSnapshot(timeline: selected)
-                guard let first = narration.pieces.first, let last = narration.pieces.last else {
-                    throw ContextDemoError.invalidNarration
-                }
-                scope = TimeRange(start: full.mapTime(first.source.start), end: full.mapTime(last.source.end))
-            } else { scope = TimeRange(start: 0, end: full.duration) }
-            let binding = ContextDemoRenderInput(projectId: document.projectId, planId: document.planId,
-                revision: document.revision, narration: document.narration, sourceContentKey: document.sourceContentKey,
-                scope: scope, placements: [], assets: [])
-            try binding.verifyRenderedTimeline(request.timeline)
+            let scope = try contextDemoScope(document: document, clipID: clipID, selected: selected, rendered: request.timeline, full: full)
             guard dataRoot.isFileURL else { throw ContextDemoError.unsafePath }
             let prepared = try ContextDemoPlanner.prepare(document: document, project: project, timeline: full,
                 scope: scope, expectedRevision: document.revision, isCancelled: isCancelled)

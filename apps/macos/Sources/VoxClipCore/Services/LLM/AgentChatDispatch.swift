@@ -383,8 +383,9 @@ extension AgentChatSession {
                     fields["pageScripts"] = .string("Page JavaScript stays off until the creator allows it in the panel. Charts are often drawn by it.")
                 }
                 let start = result.fields["start"]?.aiDouble, end = result.fields["end"]?.aiDouble
-                // The range is on the open clip's clock unless the call names a clip.
-                let target = result.fields["target"]?.aiString ?? (start == nil ? nil : run.scope.clipID)
+                // The range is on the clock of the clip open when the creator sent the request (also when words were
+                // selected, which schedules against the whole project) unless the call names a clip.
+                let target = result.fields["target"]?.aiString ?? (start == nil ? nil : run.clockClipID ?? run.scope.clipID)
                 if start != nil, let target { fields["target"] = .string(target) }
                 turn.addLink(.init(panel: panel, label: label, target: target, url: address, start: start, end: end,
                                    source: result.fields["source"]?.aiString))

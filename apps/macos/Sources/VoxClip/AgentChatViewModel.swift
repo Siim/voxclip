@@ -2356,7 +2356,7 @@ import VoxClipMedia
         case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
         case "settingsAI": openVoxClipSettings(pane: "ai")
         case "outline": shell.layout.explorerVisible = true
-        case "contextDemo": followContextDemo(link, clipID: clip?.id)
+        case "contextDemo": followContextDemo(link, in: shell)
         default: break
         }
     }
@@ -2364,13 +2364,17 @@ import VoxClipMedia
     /// Opens Context demo with the chat's address and range filled in (spec/agent-chat-proposals.md, "Open Context Demo"): the
     /// playhead moves to the range's start so the creator sees it. Nothing loads, records or asks for permission until the
     /// creator presses the panel's own buttons.
-    private func followContextDemo(_ link: AgentTurn.Link, clipID: String?) {
+    private func followContextDemo(_ link: AgentTurn.Link, in shell: WorkspaceShell) {
+        // The target is an exact clip ID: a removed clip is a reason in the panel, never the full take. A range with no
+        // target is on the full take's clock, so Full Take opens.
+        if link.target == nil, link.start != nil { shell.choose(.fullTake, byClick: false) }
         editor.openContextDemoJob()
         guard let session = editor.contextDemoSession else { return }
-        session.fillFromChat(address: link.url, clipID: clipID, start: link.start, end: link.end,
+        session.fillFromChat(address: link.url, clipID: link.target, start: link.start, end: link.end,
                              source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)))
-        if let start = link.start, let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: clipID) {
-            editor.seek(source: scoped.sourceTime(min(start, scoped.duration)))
+        if let start = link.start, session.chatProblem == nil,
+           let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: link.target) {
+            editor.seek(source: scoped.sourceTime(start))
         }
     }
 

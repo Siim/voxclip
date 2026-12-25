@@ -17,13 +17,13 @@ import VoxClipTestSupport
        .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), .offlineFixtures)
 struct ContextDemoChatLinkTests {
     /// interview-take with a clip that starts late in the take (w4, 2.6 s in) and a cut before it (w2, "um,").
-    private func editor() async throws -> (EditorModel, ContextDemoSession, ContextDemoRecordingProbe, ContextDemoPermissionProbe) {
+    private func editor(adding extra: [ClipRange] = []) async throws -> (EditorModel, ContextDemoSession, ContextDemoRecordingProbe, ContextDemoPermissionProbe) {
         _ = NSApplication.shared
         let app = AppModel()
         let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")
         var project = try JSONProjectStore.decode(Data(contentsOf: fixture))
         #expect(project.edits.cutWordIds.contains("w2"))
-        project.edits.clips = [ClipRange(id: "late", startWordId: "w4", endWordId: "w9", origin: .manual)]
+        project.edits.clips = [ClipRange(id: "late", startWordId: "w4", endWordId: "w9", origin: .manual)] + extra
         await app.shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: .fullTake)
         let model = try #require(app.shell.editor)
         model.mediaResolved = true
@@ -228,7 +228,10 @@ struct ContextDemoChatLinkTests {
         #expect(session.chatRange == .init(clipID: "late", start: 1, end: 1.5))
         session.choosePicture(file)
         try await eventually(session) { session.phase == .result }
-        let expected = try ContextDemoChatLink.narrationRange(project: model.project, clipID: "late", start: 1, end: 1.5).position
+        guard case .usable(let expected, _) = ContextDemoChatLink.placement(project: model.project, clipID: "late", start: 1, end: 1.5) else {
+            Issue.record("the late clip's range should place")
+            return
+        }
         #expect(abs(session.editedStart - expected) <= 1 / rate)
         undo.beginUndoGrouping()
         let placed = session.apply()
@@ -267,6 +270,84 @@ struct ContextDemoChatLinkTests {
         #expect(try IllustrativeCutawayAssets(root: model.app.locations.root).verifiedURL(for: asset) == placedURL)
         model.agentChat.follow(link(start: 0.25, end: 0.75, source: "picture"), in: shell)
         #expect(FileManager.default.fileExists(atPath: placedURL.path))
+    }
+
+    /// Review 2c, findings 6, 11 and 14: a range on a removed clip, or one that starts past the clip's end, never falls back
+    /// to the playhead or the full take in silence. The panel says why in one sentence beside Use the playhead, and nothing
+    /// can be reviewed or chosen until the creator uses it.
+    @Test func aRangeThatCantPlaceSaysWhyUntilTheCreatorUsesThePlayhead() async throws {
+        let (model, session, backend, _) = try await editor()
+        defer { model.close() }
+        let shell = model.app.shell
+        let file = model.app.locations.root.appendingPathComponent("chart-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try picture(at: file)
+        model.agentChat.follow(AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: "gone", start: 0.25, end: 0.75,
+                                              source: "picture"), in: shell)
+        let removed = try #require(session.chatProblem)
+        #expect(removed.contains("removed") && removed.hasSuffix("Use the playhead."))
+        #expect(!session.canChoosePicture)
+        session.choosePicture(file)
+        #expect(session.recordedAsset == nil && session.phase == .choosing && session.message == removed)
+        #expect(await panelMarkers(model)["demo.chatProblem"] != nil)
+
+        // A start past the end of the clip (w4 to w9, about 3 seconds) is a reason too, not the playhead.
+        model.agentChat.follow(link("https://example.com/chart", start: 12, end: 14), in: shell)
+        let past = try #require(session.chatProblem)
+        #expect(past.contains("past the end of this clip") && !session.canReview)
+        session.review()
+        #expect(backend.prepared.isEmpty && session.request == nil)
+
+        session.useThePlayhead()
+        #expect(session.chatProblem == nil && session.chatRange == nil && session.canReview)
+        #expect(await panelMarkers(model)["demo.chatProblem"] == nil)
+    }
+
+    /// Review 2c, finding 14: a range with no clip is on the full take's clock, so following it opens Full Take, and the
+    /// picture lands at that time on the full narration.
+    @Test func aFullTakeRangeOpensFullTake() async throws {
+        let (model, session, _, _) = try await editor()
+        defer { model.close() }
+        let shell = model.app.shell
+        shell.choose(.clip("late"), byClick: false)
+        #expect(shell.selection == .clip("late"))
+        model.agentChat.follow(AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: nil, start: 0.5, end: 1.5,
+                                              source: "picture"), in: shell)
+        #expect(shell.selection == .fullTake)
+        #expect(session.chatRange == .init(clipID: nil, start: 0.5, end: 1.5) && session.chatProblem == nil)
+        let file = model.app.locations.root.appendingPathComponent("chart-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try picture(at: file)
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        let rate = try RenderCallerInputs.timeline(project: model.project).sampleRate
+        #expect(abs(session.editedStart - 0.5) <= 1 / rate && abs(session.trimEnd - 1) <= 2 / rate)
+    }
+
+    /// Review 2c, finding 7: on a story whose parts play out of order, Place asks the renderer's own check and stays off with
+    /// the reason, so nothing is committed that its preview and export couldn't draw.
+    @Test func placeStaysOffOnAStoryThePreviewCannotDrawOver() async throws {
+        let story = ClipRange(id: "story", startWordId: "w3", endWordId: "w9", origin: .manual,
+                              parts: [ClipPart(id: "later", startWordId: "w7", endWordId: "w9"), ClipPart(id: "earlier", startWordId: "w3", endWordId: "w5")])
+        let (model, session, _, _) = try await editor(adding: [story])
+        defer { model.close() }
+        model.app.shell.choose(.clip("story"), byClick: false)
+        #expect(model.renderedActiveClipID == "story")
+        let file = model.app.locations.root.appendingPathComponent("chart-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try picture(at: file)
+        session.chooseStartingPoint(.picture)
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        #expect(session.placementReason == ContextDemoChatLink.unrenderable)
+        #expect(!session.canApply && !session.apply())
+        #expect(model.contextDemoDocument == nil)
+        // The plain clip still places.
+        model.app.shell.choose(.clip("late"), byClick: false)
+        session.followEditor()
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        #expect(session.placementReason == nil && session.canApply)
     }
 }
 #endif

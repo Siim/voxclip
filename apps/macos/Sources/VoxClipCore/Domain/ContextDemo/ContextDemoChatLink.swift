@@ -125,19 +125,43 @@ public enum ContextDemoChatLink {
         return token.count >= mark.count && (0...(token.count - mark.count)).contains { Array(token[$0..<$0 + mark.count]) == mark }
     }
 
-    /// The range `start`..`end` seconds on a clip's edited clock (the full take's with no clip) as a position and length on the
-    /// full edited narration: each end goes through source time, as the panel maps the clip-local playhead. A length the
-    /// mapping can't give (the range crosses a reordered part) stays the clip's.
-    public static func narrationRange(project: Project, clipID: String?, start: Double, end: Double) throws -> (position: Double, length: Double) {
-        guard start.isFinite, end.isFinite, start >= 0, end > start else { throw ContextDemoError.invalidPlacement }
-        let scoped = try RenderCallerInputs.timeline(project: project, clipID: clipID)
-        let full = try RenderCallerInputs.timeline(project: project)
-        func narration(_ seconds: Double) -> Double {
-            min(full.duration, max(0, full.mapTime(scoped.sourceTime(min(seconds, scoped.duration)))))
+    /// Where a range from the chat goes on the full edited narration, or why it can't go anywhere.
+    public enum Placement: Equatable, Sendable {
+        /// The position, and the length for a range with an end (nil once the creator picked a duration).
+        case usable(position: Double, length: Double?)
+        /// One plain sentence with a way on.
+        case unusable(String)
+    }
+
+    /// The reason for a clip that preview and export can't draw Context demo over.
+    public static let unrenderable = "This clip plays parts out of order or with gaps, which Context demo can't draw over yet. Open Full Take to place it there."
+
+    /// The one way from a range on a clip's clock (the full take's with no clip) to the full edited narration (review 2c). The
+    /// clip must still be in the project, and preview and export must be able to draw Context demo over it
+    /// (`RenderCallerInputs.contextDemoScope`), so its clock runs straight through the narration from where the clip starts.
+    /// The clip ends where its last kept part ends: an end past it is cut there, and a start at or after it is a reason, as are
+    /// an empty range and a removed clip. Never a silent fallback to the playhead. At most `maximumSeconds` long.
+    public static func placement(project: Project, clipID: String?, start: Double, end: Double?) -> Placement {
+        guard start.isFinite, start >= 0, end.map({ $0.isFinite && $0 > start }) ?? true else {
+            return .unusable("The chat's time range is empty. Use the playhead.")
         }
-        let position = narration(start), mappedEnd = narration(end)
-        let length = mappedEnd > position ? mappedEnd - position : min(end, scoped.duration) - min(start, scoped.duration)
-        guard length > 0 else { throw ContextDemoError.invalidPlacement }
-        return (position, min(length, maximumSeconds))
+        if let clipID, !project.edits.clips.contains(where: { $0.id == clipID }) {
+            return .unusable("The clip this link was made for has been removed. Use the playhead.")
+        }
+        let scope: TimeRange, clip: RenderTimeline
+        do { (scope, clip, _, _) = try RenderCallerInputs.contextDemoScope(project: project, clipID: clipID) }
+        catch { return .unusable(clipID == nil ? "Context demo can't match this narration right now. Use the playhead." : unrenderable) }
+        // The clip's own length, on its sample grid: the end of its last kept part.
+        let duration = clip.duration
+        guard (duration - start) * clip.sampleRate >= 1 else {
+            return .unusable("\(clock(start)) is past the end of \(clipID == nil ? "Full Take" : "this clip"), which is \(clock(duration)) long. Use the playhead.")
+        }
+        return .usable(position: scope.start + start, length: end.map { min(min($0, duration) - start, maximumSeconds) })
+    }
+
+    /// m:ss, as the chat writes times.
+    public static func clock(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds.rounded(.down)))
+        return "\(whole / 60):" + String(format: "%02d", whole % 60)
     }
 }

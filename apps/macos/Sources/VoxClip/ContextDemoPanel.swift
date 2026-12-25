@@ -161,17 +161,21 @@ import VoxClipMedia
             }
             .accessibilityIdentifier("voxclip.demo.duration")
             if let range = session.chatRange {
-                Text(range.end.map { "From the chat: \(Self.clock(range.start))–\(Self.clock($0))." } ?? "From the chat: starts at \(Self.clock(range.start)).")
+                let clock = ContextDemoChatLink.clock
+                Text(range.end.map { "From the chat: \(clock(range.start))–\(clock($0))." } ?? "From the chat: starts at \(clock(range.start)).")
                     .foregroundStyle(DesignValues.color("text.secondary"))
                     .accessibilityIdentifier("voxclip.demo.chatRange")
+                if let problem = session.chatProblem {
+                    // Never a silent fallback: the creator chooses the playhead instead.
+                    Text(problem)
+                        .foregroundStyle(DesignValues.color("text.secondary"))
+                        .columnLayoutEvidence("demo.chatProblem", text: problem)
+                    Button("Use the playhead") { session.useThePlayhead() }
+                        .disabled(session.busy)
+                        .accessibilityIdentifier("voxclip.demo.usePlayhead")
+                }
             }
         }
-    }
-
-    /// m:ss, as the chat writes times.
-    static func clock(_ seconds: Double) -> String {
-        let whole = max(0, Int(seconds.rounded(.down)))
-        return "\(whole / 60):" + String(format: "%02d", whole % 60)
     }
 
     private var windowPicker: some View {

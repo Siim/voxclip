@@ -143,6 +143,8 @@ enum ContextDemoUIError: Error {
     @ObservationIgnored private var replacingPlacementID: String?
     @ObservationIgnored private var securityScopedProjectURL: URL?
     @ObservationIgnored private var draftPlacementID = UUID().uuidString
+    @ObservationIgnored private var timelineCache: (revision: Int, clip: String, selected: RenderTimeline, full: RenderTimeline)?
+    @ObservationIgnored private var chatCache: (revision: Int, range: ChatRange, result: ContextDemoChatLink.Placement)?
 
     convenience init(model: EditorModel) {
         let desktopReview = ContextDemoDesktopReviewSession()
@@ -173,11 +175,11 @@ enum ContextDemoUIError: Error {
     var startingPoint: StartingPoint { usesPicture ? .picture : StartingPoint(rawValue: targetKind.rawValue) ?? .webPage }
     /// The result or placement on show is the creator's own picture.
     var showsPicture: Bool { selectedAsset.map { ContextDemoOwnPicture.isPicture($0.target) } ?? usesPicture }
-    var canChoosePicture: Bool { usesPicture && !busy && phase != .closed && unavailableReason == nil }
+    var canChoosePicture: Bool { usesPicture && !busy && phase != .closed && unavailableReason == nil && chatProblem == nil }
     /// The chat filled in this page's address: charts on it are often drawn by its JavaScript.
     var suggestsPageScripts: Bool { !usesPicture && targetKind == .webPage && chatAddress != nil && chatAddress == urlText }
     var canReview: Bool {
-        showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
+        chatProblem == nil && showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
             && (1...30).contains(captureSeconds) && (try? target()) != nil
     }
     var inputReason: String? {
@@ -222,9 +224,52 @@ enum ContextDemoUIError: Error {
             return "Choose a capture in/out range within the recorded file and a nonnegative narration position."
         }
         do {
-            _ = try document.placing(asset: asset, placement: placement, expectedRevision: document.revision)
-            return nil
+            let candidate = recordedAsset != nil || selectedPlacement == nil
+                ? try document.placing(asset: asset, placement: placement, expectedRevision: document.revision)
+                : try document.replacingPlacement(placement, expectedRevision: document.revision)
+            return renderReason(candidate)
         } catch { return Self.message(for: error) }
+    }
+
+    /// Why preview and export couldn't draw `candidate` over the clip on show or the chat's clip: Place asks the renderer's
+    /// own check first (`RenderCallerInputs.contextDemoScope`, review 2c), so it never commits what can't render.
+    private func renderReason(_ candidate: ContextDemoDocument) -> String? {
+        guard let model else { return nil }
+        var clips: [String] = []
+        for clip in [model.renderedActiveClipID, chatRange?.clipID].compactMap({ $0 }) where !clips.contains(clip) { clips.append(clip) }
+        for clip in clips where model.project.edits.clips.contains(where: { $0.id == clip }) {
+            do {
+                let (selected, full) = try renderTimelines(clip)
+                let scope = try RenderCallerInputs.contextDemoScope(document: candidate, clipID: clip, selected: selected, full: full)
+                let prepared = try ContextDemoPlanner.prepare(document: candidate, project: model.project, timeline: full, scope: scope,
+                                                              expectedRevision: candidate.revision)
+                try prepared.verifyRenderedTimeline(selected)
+            } catch { return ContextDemoChatLink.unrenderable }
+        }
+        return nil
+    }
+
+    /// A clip's timeline and the full take's, kept for the project revision they were built for: the panel asks on every redraw.
+    private func renderTimelines(_ clip: String) throws -> (selected: RenderTimeline, full: RenderTimeline) {
+        guard let model else { throw ContextDemoError.invalidNarration }
+        if let cached = timelineCache, cached.revision == model.projectRevision, cached.clip == clip { return (cached.selected, cached.full) }
+        let full = try RenderCallerInputs.timeline(project: model.project)
+        let selected = try RenderCallerInputs.timeline(project: model.project, clipID: clip)
+        timelineCache = (model.projectRevision, clip, selected, full)
+        return (selected, full)
+    }
+
+    /// Why the chat's range can't place anything (a removed clip, a start past the clip's end, a clip preview can't draw
+    /// over), shown in the panel with **Use the playhead**. Review and Choose Image wait until the creator uses it.
+    var chatProblem: String? {
+        if case .unusable(let reason)? = chatResult() { return reason }
+        return nil
+    }
+
+    /// Drops the chat's range: the next review or picture goes at the playhead.
+    func useThePlayhead() {
+        guard !busy, phase != .closed else { return }
+        chatRange = nil
     }
     private var draftPlacement: ContextDemoPlacement? {
         guard let asset = selectedAsset else { return nil }
@@ -255,6 +300,7 @@ enum ContextDemoUIError: Error {
     /// recording. Nothing is recorded and no permission is asked; the draft file is removed unless it is placed.
     func choosePicture(_ url: URL) {
         guard !busy, phase != .closed, let model else { return }
+        if let chatProblem { message = chatProblem; return }
         if !usesPicture { chooseStartingPoint(.picture) }
         guard usesPicture else { return }
         invalidateReview()
@@ -373,19 +419,27 @@ enum ContextDemoUIError: Error {
             urlText = address
             chatAddress = address
         }
-        guard let start, let end, end > start else { return }
+        guard let start, let end else { return }
         let range = ChatRange(clipID: clipID, start: start, end: end)
-        let length = chatPlacement(range)?.length ?? min(end - start, ContextDemoChatLink.maximumSeconds)
-        setCaptureSeconds(min(30, max(1, length.rounded(.up))))
+        // An unusable range stays, so the panel says why beside Use the playhead.
+        if case .usable(_, let length?)? = chatResult(range) { setCaptureSeconds(min(30, max(1, length.rounded(.up)))) }
         chatRange = range
     }
 
-    /// The chat range on the full edited narration, mapped as the panel maps the clip-local playhead; nil once its clip is gone.
-    private func chatPlacement(_ range: ChatRange? = nil) -> (position: Double, length: Double?)? {
+    /// The chat range through `ContextDemoChatLink.placement`, the one way from the clip's clock to the narration, kept for
+    /// the project revision it was worked out for.
+    private func chatResult(_ range: ChatRange? = nil) -> ContextDemoChatLink.Placement? {
         guard let range = range ?? chatRange, let model else { return nil }
-        guard let mapped = try? ContextDemoChatLink.narrationRange(project: model.project, clipID: range.clipID,
-            start: range.start, end: range.end ?? range.start + 1) else { return nil }
-        return (mapped.position, range.end == nil ? nil : mapped.length)
+        if let cached = chatCache, cached.revision == model.projectRevision, cached.range == range { return cached.result }
+        let result = ContextDemoChatLink.placement(project: model.project, clipID: range.clipID, start: range.start, end: range.end)
+        chatCache = (model.projectRevision, range, result)
+        return result
+    }
+
+    /// The chat range's position and length when it can place something.
+    private func chatPlacement() -> (position: Double, length: Double?)? {
+        guard case .usable(let position, let length)? = chatResult() else { return nil }
+        return (position, length)
     }
 
     func setCaptureSeconds(_ value: Double) {
