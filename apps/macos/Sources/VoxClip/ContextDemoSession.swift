@@ -89,10 +89,10 @@ enum ContextDemoUIError: Error {
     }
 
     static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
-    /// What a saved chat link says in place of its address: the file doesn’t show who wrote it (review 3c).
     /// What a chat link says while it waits (review 3c, `refusesChatLink`).
     static let placeOrDiscardFirst = "Place the finished recording or discard it with New Capture first, then follow the chat’s link again."
     static let busyForChatLink = "Context demo is still preparing or recording. Follow the chat’s link again when it’s done."
+    /// What a saved chat link says in place of its address: the file doesn’t show who wrote it (review 3c).
     static let pasteTheAddress = "Paste the page’s address into Webpage URL. A chat link from a saved project doesn’t fill it in."
 
     struct ChatRange: Equatable {

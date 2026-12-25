@@ -133,9 +133,9 @@ public enum ContextDemoChatLink {
         case unusable(String)
     }
 
-    /// The reason for a clip that preview and export can't draw Context demo over.
     /// Why times from a request whose clock isn't known place nothing (review 3c, `AgentTurn.Link.unknownClockRange`).
     public static let unknownClock = "Which clip the chat's times are on isn't known for this request, so they can't be placed. Use the playhead."
+    /// The reason for a clip that preview and export can't draw Context demo over.
     public static let unrenderable = "This clip plays parts out of order or with gaps, which Context demo can't draw over yet. Open Full Take to place it there."
 
     /// The one way from a range on a clip's clock (the full take's with no clip) to the full edited narration (review 2c). The
