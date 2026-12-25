@@ -361,17 +361,19 @@ enum ContextDemoUIError: Error {
         invalidateReview()
         selectedWindowID = id
     }
-    /// Fills in what the chat's link carries. Like typing into the panel, it only changes the draft: nothing loads or records.
-    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, picture: Bool = false) {
+    /// Fills in what the chat's link carries, from a fresh start (`clearDraft`): its starting point (Image file for a
+    /// picture, Webpage URL for a page or an address; a link with neither keeps the one shown), its address and its range.
+    /// Like typing into the panel, it only changes the draft: nothing loads or records.
+    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, source: StartingPoint? = nil) {
         guard !busy, phase != .closed else { return }
+        clearDraft()
         chatFills += 1
-        chatAddress = picture ? nil : address
-        if picture { chooseStartingPoint(.picture) }
-        else if let address {
-            chooseStartingPoint(.webPage)
-            setURL(address)
+        if let point = source ?? (address == nil ? nil : .webPage) { chooseStartingPoint(point) }
+        if let address, startingPoint == .webPage {
+            urlText = address
+            chatAddress = address
         }
-        guard let start, let end, end > start else { chatRange = nil; return }
+        guard let start, let end, end > start else { return }
         let range = ChatRange(clipID: clipID, start: start, end: end)
         let length = chatPlacement(range)?.length ?? min(end - start, ContextDemoChatLink.maximumSeconds)
         setCaptureSeconds(min(30, max(1, length.rounded(.up))))
@@ -657,14 +659,20 @@ enum ContextDemoUIError: Error {
             backend.cancel()
         }
         if let snapshot, !model.contextDemoIsCurrent(snapshot) {
-            generation = UUID()
-            operation?.cancel()
-            operation = nil
-            backend.cancel()
-            request = nil
-            self.snapshot = nil
-            phase = .stale
-            message = "The source narration, selection or project changed. Review a new capture before placing this result. Your media and edits are safe."
+            if let recordedAsset, ContextDemoOwnPicture.isPicture(recordedAsset.target) {
+                // An unplaced picture that no longer fits goes, file and all, the way a new link clears it.
+                clearDraft()
+                message = "The source narration, selection or project changed, so the picture you chose was removed. Choose it again to place it. Your media and edits are safe."
+            } else {
+                generation = UUID()
+                operation?.cancel()
+                operation = nil
+                backend.cancel()
+                request = nil
+                self.snapshot = nil
+                phase = .stale
+                message = "The source narration, selection or project changed. Review a new capture before placing this result. Your media and edits are safe."
+            }
         }
         document = model.contextDemoDocument
     }
@@ -700,6 +708,8 @@ enum ContextDemoUIError: Error {
             recordedAsset = nil
             selectedPlacementID = placement.id
             replacingPlacementID = nil
+            // The chat's range is used up: the next capture or picture goes at the playhead.
+            chatRange = nil
             self.snapshot = model.contextDemoSnapshot()
             request = nil
             phase = .placed
@@ -801,6 +811,20 @@ enum ContextDemoUIError: Error {
         selectedPlacementID = replacingPlacementID
         phase = .choosing
         message = nil
+    }
+    /// Everything a previous link, page or picture left in the draft goes (review 2c): the address and its page JavaScript
+    /// choice and page actions, any review or permission wait, an unplaced picture and its file, a replacement target and the
+    /// chat's range. The starting point stays. A placed picture is the project's and is never touched, through Undo and Redo
+    /// too: only the unplaced draft (`recordedAsset`) is discarded.
+    private func clearDraft() {
+        replacingPlacementID = nil
+        invalidateReview()
+        pictureName = nil
+        urlText = ""
+        chatAddress = nil
+        allowsPageScripts = false
+        webActions = []
+        chatRange = nil
     }
     private func discardDraft() {
         previewURL = nil

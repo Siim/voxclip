@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import ImageIO
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 import VoxClipCore
@@ -140,6 +141,132 @@ struct ContextDemoChatLinkTests {
         await chat.waitUntilIdle()
         #expect(await connector.requests.count == 5)
         #expect(editor.project.agentThread?.turns.last?.links?.first?.url == address)
+    }
+
+    private func link(_ url: String? = nil, start: Double? = nil, end: Double? = nil, source: String? = nil) -> AgentTurn.Link {
+        AgentTurn.Link(panel: "contextDemo", label: "Open Context Demo", target: start == nil ? nil : "late", url: url, start: start, end: end,
+                       source: source)
+    }
+
+    private func panelMarkers(_ model: EditorModel) async -> [String: CGRect] {
+        let host = NSHostingView(rootView: PanelHost(model: model, shell: model.app.shell, width: 404, height: 800))
+        host.frame = CGRect(x: 0, y: 0, width: 404, height: 800)
+        let window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 404, height: 800), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        return DebugRightColumn.markers(in: host)
+    }
+
+    /// Review 2c, findings 3 and 15: each link starts the panel afresh. The previous page's address, JavaScript choice,
+    /// actions and review go; a page link without an address leaves Image file for an empty Webpage URL; and a project folder
+    /// chosen earlier never shows its controls beside Image file.
+    @Test func aNewLinkStartsFreshFromThePreviousPage() async throws {
+        let (model, session, backend, _) = try await editor()
+        defer { model.close() }
+        let shell = model.app.shell
+        // Page A's JavaScript choice and actions don't carry over to page B.
+        model.agentChat.follow(link("https://example.com/a"), in: shell)
+        session.setAllowsPageScripts(true)
+        session.appendWebAction(.scroll(verticalPixels: 400))
+        #expect(session.allowsPageScripts && session.webActions.count == 1)
+        model.agentChat.follow(link("https://example.com/b"), in: shell)
+        #expect(session.urlText == "https://example.com/b" && session.chatAddress == "https://example.com/b")
+        #expect(!session.allowsPageScripts && session.webActions.isEmpty)
+        // Nor does a review of page A.
+        model.agentChat.follow(link("https://example.com/a"), in: shell)
+        session.review()
+        try await eventually(session) { session.phase == .ready }
+        #expect(session.request != nil && backend.prepared.count == 1)
+        model.agentChat.follow(link("https://example.com/b"), in: shell)
+        #expect(session.urlText == "https://example.com/b" && session.request == nil && session.phase == .choosing)
+
+        session.chooseStartingPoint(.picture)
+        model.agentChat.follow(link(source: "webPage"), in: shell)
+        #expect(session.startingPoint == .webPage && session.urlText.isEmpty && session.chatAddress == nil)
+
+        let folder = model.app.locations.root.appendingPathComponent("project-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        session.chooseStartingPoint(.codeProject)
+        session.chooseProject(folder)
+        #expect(await panelMarkers(model)["demo.project"] != nil)
+        session.chooseStartingPoint(.picture)
+        #expect(session.projectURL == folder)
+        #expect(await panelMarkers(model)["demo.project"] == nil)
+    }
+
+    /// Review 2c, findings 4 and 19, and the item 1 sign-off gap: a second picture link drops the first link's unplaced
+    /// picture and its file, so the next one goes at the new range; a placement uses the range up; a change that makes an
+    /// unplaced picture stale removes it; and the placed picture's file survives later links, Undo and Redo.
+    @Test func aPictureDraftGoesWithANewLinkButAPlacedOneStays() async throws {
+        let (model, session, _, _) = try await editor()
+        defer { model.close() }
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        let shell = model.app.shell
+        let file = model.app.locations.root.appendingPathComponent("chart-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try picture(at: file)
+        let rate = try RenderCallerInputs.timeline(project: model.project).sampleRate
+
+        model.agentChat.follow(link(start: 0.25, end: 0.75, source: "picture"), in: shell)
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        let first = try #require(session.previewURL)
+        #expect(FileManager.default.fileExists(atPath: first.path))
+
+        model.agentChat.follow(link(start: 1, end: 1.5, source: "picture"), in: shell)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(session.recordedAsset == nil && session.previewURL == nil && session.pictureName == nil && session.phase == .choosing)
+        #expect(session.chatRange == .init(clipID: "late", start: 1, end: 1.5))
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        let expected = try ContextDemoChatLink.narrationRange(project: model.project, clipID: "late", start: 1, end: 1.5).position
+        #expect(abs(session.editedStart - expected) <= 1 / rate)
+        undo.beginUndoGrouping()
+        let placed = session.apply()
+        undo.endUndoGrouping()
+        try #require(placed, "\(session.message ?? "")")
+        #expect(session.chatRange == nil)
+        let asset = try #require(model.contextDemoDocument?.assets.first)
+        let placedURL = try IllustrativeCutawayAssets(root: model.app.locations.root).verifiedURL(for: asset)
+
+        // The range is used up: a new capture's picture goes at the playhead.
+        session.newCapture()
+        model.playhead = 0
+        let playhead = try model.contextDemoPlayheadPosition()
+        session.choosePicture(file)
+        try await eventually(session) { session.phase == .result }
+        #expect(abs(session.editedStart - playhead) <= 1 / rate)
+        #expect(abs(session.editedStart - expected) > 0.1)
+
+        // An unplaced picture that a selection change makes stale goes, file and all.
+        let stale = try #require(session.previewURL)
+        model.selectedWordIDs = [try #require(model.words.first?.id)]
+        session.followEditor()
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(session.recordedAsset == nil && session.previewURL == nil && session.pictureName == nil)
+        #expect(session.message?.contains("picture you chose was removed") == true)
+
+        // The placed picture is never touched: not by a new link, not by Undo or Redo.
+        model.agentChat.follow(link("https://example.com/next"), in: shell)
+        undo.undo()
+        session.followEditor()
+        #expect(model.contextDemoDocument?.placements.isEmpty != false)
+        #expect(FileManager.default.fileExists(atPath: placedURL.path))
+        undo.redo()
+        session.followEditor()
+        #expect(model.contextDemoDocument?.assets.first == asset)
+        #expect(try IllustrativeCutawayAssets(root: model.app.locations.root).verifiedURL(for: asset) == placedURL)
+        model.agentChat.follow(link(start: 0.25, end: 0.75, source: "picture"), in: shell)
+        #expect(FileManager.default.fileExists(atPath: placedURL.path))
     }
 }
 #endif

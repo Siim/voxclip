@@ -142,9 +142,11 @@ import VoxClipMedia
                     .accessibilityIdentifier("voxclip.demo.url")
                 ContextDemoWebActionSetupView(session: session)
             }
-            if session.targetKind == .codeProject {
+            // Only on Code project folder: a folder chosen earlier never shows beside Image file.
+            if session.startingPoint == .codeProject {
                 Button(session.projectURL == nil ? "Choose Project Folder…" : "Change Project Folder…") { choosingFolder = true }
                     .accessibilityIdentifier("voxclip.demo.chooseProject")
+                    .columnLayoutEvidence("demo.project")
                 if let url = session.projectURL { Text(url.path).textSelection(.enabled) }
                 if session.projectURL != nil {
                     ContextDemoProjectSetupView(launch: session.projectLaunch, usePreviewURL: { session.useProjectPreviewURL($0) })

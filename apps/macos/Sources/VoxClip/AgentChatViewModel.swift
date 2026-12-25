@@ -2367,7 +2367,8 @@ import VoxClipMedia
     private func followContextDemo(_ link: AgentTurn.Link, clipID: String?) {
         editor.openContextDemoJob()
         guard let session = editor.contextDemoSession else { return }
-        session.fillFromChat(address: link.url, clipID: clipID, start: link.start, end: link.end, picture: link.source == "picture")
+        session.fillFromChat(address: link.url, clipID: clipID, start: link.start, end: link.end,
+                             source: link.source.flatMap(ContextDemoSession.StartingPoint.init(rawValue:)))
         if let start = link.start, let scoped = try? RenderCallerInputs.timeline(project: editor.project, clipID: clipID) {
             editor.seek(source: scoped.sourceTime(min(start, scoped.duration)))
         }
