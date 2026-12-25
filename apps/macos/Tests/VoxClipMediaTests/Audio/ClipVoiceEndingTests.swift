@@ -71,7 +71,7 @@ import VoxClipCore
         #expect(results.count == 1, "\(name): \(results.count) results in 12 runs")
         let result = results[0], window = Self.rate / 50
         let levels = (0..<result.count / window).map { level(result[(result.count - ($0 + 1) * window)..<(result.count - $0 * window)]) - level(tone[...]) }
-        // The tone's own steps reach 0.029; more is a click. In the clip's last 25 ms the tone itself is cut off.
+        // The tone's own steps reach 0.029; more is a click. At half speed the stretch itself has one in the clip's last 25 ms.
         let step = zip(result, result.dropFirst()).dropLast(1_200).map { abs($0 - $1) }.max() ?? 0
         #expect(levels.allSatisfy { (-2.6...0.5).contains($0) }, "\(name): \(levels)")
         #expect(step < 0.035, "\(name): \(step)")
@@ -96,6 +96,32 @@ import VoxClipCore
             return (zip(range, power).reduce(0) { $0 + Double($1.0) * $1.1 } / power.reduce(0, +) / Double(Self.rate) - expected) * 1_000
         }
         #expect(off.allSatisfy { abs($0) < 4 }, "\(name): \(off)")
+    }
+
+    /// The word after a change of speed starts where the change is, and nothing of it is heard before.
+    @Test(.timeLimit(.minutes(5)), arguments: [0.006, 0.2]) func aWordRightAfterAChangeOfSpeedKeepsItsStart(_ length: Double) async throws {
+        let change = 0.8, beep = 288
+        let voice = (0..<Int((change + length) * Double(Self.rate))).map { frame -> Float in
+            let at = frame - Int(change * Double(Self.rate))
+            return (0..<beep).contains(at) ? Float(0.5 * sin(.pi * Double(at) / Double(beep)) * sin(2 * .pi * Double(at) / 48)) : 0
+        }
+        let timing = ClipSpeedTiming(speed: 1, overrides: [.init(start: 0, end: change, rate: 0.5)])
+        let result = try await inFolder { try await staged(voice, timing, in: $0) }
+        let at = Int(1.6 * Double(Self.rate))
+        let early = result[..<at].map(abs).max() ?? 1
+        let off = level(result[at..<(at + beep)]) - level(voice[(voice.count - Int(length * Double(Self.rate)))...].prefix(beep))
+        #expect(abs(off) < 0.5 && early < 0.01, "\(off) dB, \(early) before the change")
+    }
+
+    /// Two overrides side by side with the same speed are one part.
+    @Test(.timeLimit(.minutes(5))) func neighboursWithTheSameSpeedSoundLikeOne() async throws {
+        let tone = (0..<Self.rate * 8 / 5).map { Float(0.5 * sin(2 * Double.pi * 441 * Double($0) / Double(Self.rate))) }
+        let split = (0..<20).map { ClipSpeedTiming.Span(start: 0.8 + 0.005 * Double($0), end: 0.8 + 0.005 * Double($0 + 1), rate: 1.25) }
+        let (one, many) = try await inFolder { folder in
+            (try await staged(tone, ClipSpeedTiming(speed: 1, overrides: [.init(start: 0.8, end: 0.9, rate: 1.25)]), in: folder),
+             try await staged(tone, ClipSpeedTiming(speed: 1, overrides: split), in: folder))
+        }
+        #expect(one == many)
     }
 
     /// Real speech, cut in the middle of a word: the word is there to its end.
