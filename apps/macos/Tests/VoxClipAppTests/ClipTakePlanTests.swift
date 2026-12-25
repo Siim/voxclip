@@ -899,6 +899,38 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: url.path), "Use removes it")
     }
 
+    /// A saved proposal 60 days unused, damaged or of another schema, still on disk, is invisible after a relaunch: Rewrite
+    /// restores and offers nothing from it, it holds no cut edges as paid work, and its file stays as it was (review 3b).
+    @Test(arguments: ["expired", "damaged", "another schema"]) func anUnusableSavedProposalRestoresNothingAndStays(_ kind: String) async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture)
+        _ = try await makeTakes(session)
+        session.showProposal()
+        let url = try #require(session.savedProposalURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var saved = try decoder.decode(RewriteSavedProposal.self, from: Data(contentsOf: url))
+        let bytes: Data
+        switch kind {
+        case "expired":
+            saved.savedAt = Date().addingTimeInterval(-61 * 86_400)
+            bytes = try RewriteSavedProposalStore.encode(saved)
+        case "damaged": bytes = Data("{".utf8)
+        default:
+            saved.schema = "voxclip-rewrite-proposal/0"
+            bytes = try RewriteSavedProposalStore.encode(saved)
+        }
+        let (reopened, again, _) = try await relaunch(fixture, editor, session)
+        defer { reopened.close() }
+        try RewriteSavedProposalStore.write(bytes, to: url)
+        reopened.savedPaidRewriteScopesMemo = nil
+        #expect(reopened.savedPaidRewriteScopes(reopened.project).isEmpty, "\(kind): no paid work holds cut edges")
+        again.start()
+        #expect(again.restoredProposal == nil && !again.restoredTakesPending && !again.hasUnusedPaidWork,
+                "\(kind): nothing is restored or offered")
+        #expect((try? Data(contentsOf: url)) == bytes, "\(kind): the file stays as it was")
+    }
+
     /// After a relaunch the restored proposal's paid takes, not adopted yet, are unused paid work: closing asks first
     /// ("Close Rewrite and discard 1 paid take (≈ $x)?"), and so does Rewrite Again, which used to delete the record unasked.
     /// Keep Working keeps the record; the question's Discard removes it.
@@ -1546,8 +1578,9 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(back.spent == spent, "nothing new was paid: \(back.spent) \(spent)")
     }
 
-    /// A saved proposal nobody reopened goes after 60 days, with the journal's unused takes, and is owner-only meanwhile.
-    @Test func aSavedProposalGoesAfterSixtyDaysUnused() throws {
+    /// A saved proposal nobody reopened is ignored after 60 days, as the journal's unused takes go, and is owner-only
+    /// meanwhile. Its file stays (review 3b): nothing removes a record on its own.
+    @Test func aSavedProposalIsIgnoredAfterSixtyDaysUnused() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-saved-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = try #require(RewriteSavedProposalStore.url(paidRoot: root, projectId: "p1", scope: "clip:c1"))
@@ -1577,7 +1610,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(chmod.lowerBound < rename.lowerBound && body.contains("O_CREAT | O_EXCL") && !body.contains("setAttributes"))
         #expect(RewriteSavedProposalStore.load(url, now: saved.savedAt.addingTimeInterval(59 * 86_400)) == saved)
         #expect(RewriteSavedProposalStore.load(url, now: saved.savedAt.addingTimeInterval(61 * 86_400)) == nil)
-        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(FileManager.default.fileExists(atPath: url.path), "an ignored record's file stays")
     }
 
     @Test(arguments: [false, true]) func wholeClipOfferWaitsForRefreshPublicationButRejectsChangedInputs(editDuringPublish: Bool) async throws {

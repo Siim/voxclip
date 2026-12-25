@@ -54,10 +54,10 @@ private actor SweepSettingsStore: SettingsStore {
         withExtendedLifetime((left, live)) {}
     }
 
-    /// Launch sweeps saved Rewrite proposals 60 days unused, beside the scratch: they used to go only when one was read, so
-    /// a project never opened again kept its records forever. Records still in their 60 days stay, and so does a
-    /// temporary file a write may still be making; one left by a crash an hour ago or more goes.
-    @Test func launchSweepsSavedRewritesSixtyDaysUnused() async throws {
+    /// Launch sweeps the temporary files of saved Rewrite proposals beside the scratch: one left by a crash an hour ago or
+    /// more goes, one a write may still be making stays. Records stay whatever their age or state (review 3b): one 60 days
+    /// unused or broken is ignored when read, and no launch can take a record another copy of the app writes meanwhile.
+    @Test func launchSweepsOnlyTemporaryFilesOfSavedRewrites() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-startup-rewrite-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let paidRoot = root.appendingPathComponent("VoiceLab", isDirectory: true)
@@ -85,9 +85,9 @@ private actor SweepSettingsStore: SettingsStore {
                            locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
         app.voiceRecoveryForTests = {}
         await app.start()
-        #expect(!FileManager.default.fileExists(atPath: old.path), "a record 60 days unused goes at launch")
+        #expect(FileManager.default.fileExists(atPath: old.path), "a record 60 days unused stays, ignored")
         #expect(FileManager.default.fileExists(atPath: fresh.path), "one still in its 60 days stays")
-        #expect(!FileManager.default.fileExists(atPath: corrupt.path), "a broken record for a never-reopened scope goes")
+        #expect(FileManager.default.fileExists(atPath: corrupt.path), "a broken record stays, ignored")
         #expect(FileManager.default.fileExists(atPath: outside.path), "launch never sweeps a project outside its paid store")
         #expect(!FileManager.default.fileExists(atPath: crashed.path) && FileManager.default.fileExists(atPath: writing.path))
     }
@@ -107,11 +107,12 @@ private actor SweepSettingsStore: SettingsStore {
         let left = try VoiceLabAssetRecovery.Operation(parent: parent, owner: .init(pid: me.pid, seconds: me.seconds - 3_600, microseconds: me.microseconds))
         let leftFolder = scratch.appendingPathComponent(left.name)
         try Data([0, 1]).write(to: leftFolder.appendingPathComponent("mixed.wav"))
-        let oldURL = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full"))
-        let saved = RewriteSavedProposal(projectId: "p-old", scope: "full", inputs: "x", instruction: "", changes: [], kept: [], pricedAnyway: [],
-                                         voiceRecordID: nil, patchTakes: 1, patchUSD: 0.04, patchRequests: [], wholeClip: nil,
-                                         savedAt: Date().addingTimeInterval(-61 * 86_400))
-        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(saved), to: oldURL)
+        // A saved Rewrite's temporary file a crash left two hours ago: the launch sweep removes it.
+        let records = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full")).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        let oldURL = records.appendingPathComponent(".x.json.crashed.partial")
+        try Data([1]).write(to: oldURL)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 3_600)], ofItemAtPath: oldURL.path)
 
         let sentinel = root.appendingPathComponent("sentinel.voxclip")
         final class Observation: @unchecked Sendable {
@@ -134,7 +135,7 @@ private actor SweepSettingsStore: SettingsStore {
         #expect(observation.recentReplacedBeforeSettingsLoad, "recent must be populated before settings load")
         #expect(observation.sweptBeforeSettingsLoad == 0, "Voice Lab sweeps ran before settings loaded (\(observation.sweptBeforeSettingsLoad) files already gone)")
         #expect(app.settingsLoaded)
-        #expect(!FileManager.default.fileExists(atPath: oldURL.path), "expired saved proposals must still be swept at launch")
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path), "saved Rewrites' old temporary files must still be swept at launch")
         #expect(!FileManager.default.fileExists(atPath: leftFolder.path), "stale scratch must still be swept at launch")
         withExtendedLifetime(left) {}
     }
@@ -208,11 +209,12 @@ private actor SweepSettingsStore: SettingsStore {
         let left = try VoiceLabAssetRecovery.Operation(parent: parent, owner: .init(pid: me.pid, seconds: me.seconds - 3_600, microseconds: me.microseconds))
         let leftFolder = scratch.appendingPathComponent(left.name)
         try Data([0, 1]).write(to: leftFolder.appendingPathComponent("mixed.wav"))
-        let oldURL = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full"))
-        let saved = RewriteSavedProposal(projectId: "p-old", scope: "full", inputs: "x", instruction: "", changes: [], kept: [], pricedAnyway: [],
-                                         voiceRecordID: nil, patchTakes: 1, patchUSD: 0.04, patchRequests: [], wholeClip: nil,
-                                         savedAt: Date().addingTimeInterval(-61 * 86_400))
-        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(saved), to: oldURL)
+        // A saved Rewrite's temporary file a crash left two hours ago: the launch sweep removes it.
+        let records = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full")).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        let oldURL = records.appendingPathComponent(".x.json.crashed.partial")
+        try Data([1]).write(to: oldURL)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 3_600)], ofItemAtPath: oldURL.path)
 
         let app = AppModel(settingsStore: SweepSettingsStore(exports: root.appendingPathComponent("Exports"), fails: true),
                            locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))

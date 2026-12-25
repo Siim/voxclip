@@ -7,8 +7,9 @@ import VoxClipMedia
 /// shows the proposal again with no AI call, and offers its paid work back. The patch's takes and the whole clip's voice
 /// parts come back through the take journal (synthesis free, only each part's word check priced); the whole clip's lip
 /// sync through the lip sync's imported index (free). What fal.ai charged for failed lip syncs stays counted. A record
-/// goes when its paid work is used, discarded on the user's word, or replaced by a new run, and after 60 days unused, as
-/// the journal's takes do.
+/// goes when its paid work is used, discarded on the user's word, or replaced by a new run. After 60 days unused, as
+/// the journal's takes go, it is ignored: its file stays until a new record replaces it or the project's Voice Lab
+/// data goes.
 struct RewriteSavedProposal: Codable, Equatable {
     static let schema = "voxclip-rewrite-proposal/1"
     /// Unused records go with the journal's unused takes (`VoiceLabTakeJournal.unusedLifetime`).
@@ -120,7 +121,8 @@ extension RewriteSavedProposal.Change {
 
 /// Where saved proposals live: `<data>/VoiceLab/<projectId>/rewrite/<sha256 of the scope>.json`, owner-only from the
 /// moment it exists (0600 in a 0700 folder), written atomically and fsynced. The Voice Lab's asset retention reads only
-/// audio and video files there, so it never takes one. A launch sweeps the records 60 days unused (`sweepStale`).
+/// audio and video files there, so it never takes one. Nothing removes a record on its own; a launch sweeps only the
+/// temporary files a quit or crash left mid-write (`sweepStale`).
 enum RewriteSavedProposalStore {
     struct DraftNotice: Equatable {
         let scope: String
@@ -154,59 +156,17 @@ enum RewriteSavedProposalStore {
         remove(url(paidRoot: paidRoot, projectId: projectId, scope: scope, draft: true))
     }
 
-    /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil. Only the very
-    /// file that was read goes (`removeIfStill`), so a record written to the same path meanwhile (a saved Rewrite can hold
-    /// paid work) stays. `afterReading` is a test seam between the read and the removal.
-    static func load(_ url: URL?, now: Date = Date(), afterReading: (URL) -> Void = { _ in }, whileRemoving: (URL) -> Void = { _ in }) -> RewriteSavedProposal? {
-        guard let url else { return nil }
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
-        guard let data = try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data() else { return nil }
+    /// The record at `url`; nil for one of another schema, one that can't be read and one older than its lifetime
+    /// (a draft has none). Its file is left as it is, so no read, here or in another copy of the app, can take a record
+    /// written meanwhile: what the person does removes a record (`remove`, `forgetDraft`), or a new one replaces it.
+    static func load(_ url: URL?, now: Date = Date()) -> RewriteSavedProposal? {
+        guard let url, let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
-              url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
-            afterReading(url)
-            removeIfStill(url, read: descriptor, whileRemoving: whileRemoving)
-            return nil
-        }
+              url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime
+        else { return nil }
         return saved
-    }
-
-    /// One lock for every copy of the app on the data folder, a file in the Voice Lab folder (three levels above a record),
-    /// as `VoiceLabAssetActivity` keeps its own: a write holds it while it renames a record into place; a removal for age,
-    /// schema or damage only tries it, so a caller that loads and then writes, or any nesting, never waits on itself.
-    static let lockName = ".rewrite-records.lock"
-
-    /// A descriptor holding the records lock for `url` (closing it lets go), or nil when the lock can't be made or opened
-    /// safely, or, without `wait`, while another descriptor holds it.
-    private static func lockRecords(for url: URL, wait: Bool) -> Int32? {
-        let paidRoot = url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard let root = try? VoiceLabPaidRoot.open(paidRoot) else { return nil }
-        defer { close(root) }
-        let descriptor = openat(root, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { return nil }
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { close(descriptor); return nil }
-        while flock(descriptor, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
-            guard wait, errno == EINTR else { close(descriptor); return nil }
-        }
-        return descriptor
-    }
-
-    /// Removes `url` only while it is still the file `descriptor` read (same device and inode; the open descriptor keeps
-    /// the inode from being reused), holding the records lock from that check to the unlink. While another write or
-    /// removal, in this copy of the app or another, holds the lock, or when it can't be made, nothing is removed; the
-    /// next read removes the record if it is still stale. `whileRemoving` is a test seam inside the lock.
-    private static func removeIfStill(_ url: URL, read descriptor: Int32, whileRemoving: (URL) -> Void) {
-        var read = stat()
-        guard fstat(descriptor, &read) == 0, let lock = lockRecords(for: url, wait: false) else { return }
-        defer { close(lock) }
-        var current = stat()
-        guard lstat(url.path, &current) == 0, current.st_dev == read.st_dev, current.st_ino == read.st_ino else { return }
-        whileRemoving(url)
-        _ = unlink(url.path)
     }
 
     static func encode(_ saved: RewriteSavedProposal) throws -> Data {
@@ -219,7 +179,7 @@ enum RewriteSavedProposalStore {
     /// Writes `data` at `url` atomically: a temporary file created 0600 in the record's folder (forced to 0700, also when
     /// it already exists), written and fsynced, then renamed over the record and the folder fsynced. No moment shows the
     /// record with other permissions, half written, or under its name before it is complete.
-    static func write(_ data: Data, to url: URL, whileRenaming: () -> Void = {}) throws {
+    static func write(_ data: Data, to url: URL) throws {
         let folder = url.deletingLastPathComponent()
         try ownerOnlyFolder(folder)
         let temporary = folder.appendingPathComponent("." + url.lastPathComponent + "." + UUID().uuidString.lowercased() + ".partial")
@@ -241,14 +201,7 @@ enum RewriteSavedProposalStore {
                 offset += written
             }
         }
-        guard fsync(descriptor) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        // No removal, in this copy of the app or another, runs between its identity check and its unlink while this
-        // renames. A lock that can't be made never stops the write (`whileRenaming` is a test seam inside the lock).
-        let lock = lockRecords(for: url, wait: true)
-        whileRenaming()
-        let renamedResult = rename(temporary.path, url.path)
-        if let lock { close(lock) }
-        guard renamedResult == 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard fsync(descriptor) == 0, rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         renamed = true
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if directory >= 0 { _ = fsync(directory); close(directory) }
@@ -268,10 +221,10 @@ enum RewriteSavedProposalStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// The launch's sweep, beside the Voice Lab scratch sweep (`AppModel.loadStartup`): every project's records 60 days
-    /// unused, unreadable or of another schema go (`load`), and temporary files a quit or crash left mid-write an hour ago
-    /// or more. Records still in their 60 days stay. Returns how many files went; one folder's failure never stops the rest.
-    @discardableResult static func sweepStale(paidRoot: URL, now: Date = Date(), afterReading: (URL) -> Void = { _ in }) -> Int {
+    /// The launch's sweep, beside the Voice Lab scratch sweep (`AppModel.loadStartup`): every project's temporary
+    /// files a quit or crash left mid-write an hour ago or more. Records stay, whatever their age or state (`load`
+    /// ignores those it can't use). Returns how many files went; one folder's failure never stops the rest.
+    @discardableResult static func sweepStale(paidRoot: URL, now: Date = Date()) -> Int {
         let manager = FileManager.default
         guard let projects = try? manager.contentsOfDirectory(at: paidRoot, includingPropertiesForKeys: nil) else { return 0 }
         var removed = 0
@@ -283,13 +236,10 @@ enum RewriteSavedProposalStore {
                   let names = try? manager.contentsOfDirectory(atPath: folder.path) else { continue }
             for name in names {
                 let file = folder.appendingPathComponent(name)
-                guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { continue }
-                if name.hasPrefix("."), name.hasSuffix(".partial") {
-                    let modified = (try? manager.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? now
-                    if now.timeIntervalSince(modified) >= 60 * 60, (try? manager.removeItem(at: file)) != nil { removed += 1 }
-                } else if name.hasSuffix(".json"), load(file, now: now, afterReading: afterReading) == nil, !manager.fileExists(atPath: file.path) {
-                    removed += 1
-                }
+                guard name.hasPrefix("."), name.hasSuffix(".partial"), lstat(file.path, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { continue }
+                let modified = (try? manager.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? now
+                if now.timeIntervalSince(modified) >= 60 * 60, (try? manager.removeItem(at: file)) != nil { removed += 1 }
             }
         }
         return removed
@@ -468,8 +418,9 @@ extension RewriteSession {
     /// at the moment: a plan only priced, or still adopting the takes saved before a relaunch, keeps those takes in it. It
     /// goes on Use (Use Takes, Use Whole Clip, Use the Voice Without Lip Sync), on an explicit discard (the paid-work
     /// question's Discard, Discard Takes, Discard Changes, Undo on a whole clip's Review or the patch over it), on a new
-    /// run of the Rewrite that restored or wrote it (which asks first over unused paid work), and after 60 days unused. The
-    /// editor's Undo of Use Whole Clip, with Rewrite open, makes the work unused again, and it is written again.
+    /// run of the Rewrite that restored or wrote it (which asks first over unused paid work); after 60 days unused it
+    /// is ignored. The editor's Undo of Use Whole Clip, with Rewrite open, makes the work unused again, and it is
+    /// written again.
     func persistPaidWork() {
         guard isOpen else { return }
         // Use Whole Clip, or Use the Voice Without Lip Sync, put the whole clip's paid work into the project as one undo
