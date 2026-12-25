@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -176,6 +177,15 @@ public sealed class SettingsStoreTests
     [Fact]
     public async Task DebounceIsTrailingAndSerializesAnImmutableSnapshot()
     {
+        // The debounce is 500 ms of real time. An attempt whose own 200 ms wait outlasted it proves nothing: try again.
+        for (var attempt = 0; attempt < 5; attempt++)
+            if (await LooksWithinTheDebounce()) return;
+        Assert.Skip("This machine never looked within the 500 ms debounce.");
+    }
+
+    private static async Task<bool> LooksWithinTheDebounce()
+    {
+        var debounce = TimeSpan.FromMilliseconds(500);
         using var storage = new TestStorage();
         var path = storage.PathFor("settings.json");
         var store = new SettingsStore(path);
@@ -183,14 +193,21 @@ public sealed class SettingsStoreTests
         settings.Values["llm.model.anthropic"] = Element("\"custom-one\"");
         settings.Values["llm.model.openai"] = Element("\"custom-two\"");
         settings.Values["org.example.future"] = Element("{\"nested\":[1,true,null,\"õ\"]}");
+        var first = Stopwatch.StartNew();
         await store.SaveAsync(settings, TestContext.Current.CancellationToken);
-        Assert.False(File.Exists(path));
+        var written = File.Exists(path);
+        if (first.Elapsed >= debounce) return false;
+        Assert.False(written);
         await Task.Delay(200, TestContext.Current.CancellationToken);
         settings.Values["general.appearance"] = Element("\"dark\"");
+        var second = Stopwatch.StartNew();
         await store.SaveAsync(settings, TestContext.Current.CancellationToken);
+        if (first.Elapsed >= debounce) return false;
         settings.Values["general.appearance"] = Element("\"light\"");
         await Task.Delay(200, TestContext.Current.CancellationToken);
-        Assert.False(File.Exists(path));
+        written = File.Exists(path);
+        if (second.Elapsed >= debounce) return false;
+        Assert.False(written);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         while (!File.Exists(path)) await Task.Delay(25, timeout.Token);
@@ -201,6 +218,7 @@ public sealed class SettingsStoreTests
         Assert.True(JsonElement.DeepEquals(settings.Values["org.example.future"], persisted.Values["org.example.future"]));
         await store.FlushAsync(TestContext.Current.CancellationToken);
         Assert.Empty(Directory.GetFiles(storage.Root, "*.tmp"));
+        return true;
     }
 
     [Fact]
