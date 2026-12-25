@@ -680,5 +680,31 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(CardImport.previewLanes(physicalMemory: 64 << 30) == 2)
     }
 
+    /// The real preview loop: with the first preview held, at most one runs at once on a 16 GB Mac and two on a larger
+    /// one, whatever the mix of recordings with and without proxies; when it is let go, the rest run and finish.
+    @Test(arguments: [(UInt64(16) << 30, 1), (UInt64(32) << 30, 2)])
+    func previewsRunOneLaneAtATime(_ memory: UInt64, _ lanes: Int) async throws {
+        @MainActor final class Counts { var running = 0, peak = 0, started = 0, finished = 0; var hold: CheckedContinuation<Void, Never>?; var held = false }
+        let counts = Counts()
+        func job(_ first: Bool) -> @MainActor @Sendable () async -> Transcript? {
+            {
+                counts.started += 1; counts.running += 1; counts.peak = max(counts.peak, counts.running)
+                if first { await withCheckedContinuation { counts.hold = $0; counts.held = true } } else { await Task.yield() }
+                counts.running -= 1; counts.finished += 1
+                return nil
+            }
+        }
+        // Recordings 1 and 4 have no proxy, so no preview.
+        let jobs: [(@MainActor @Sendable () async -> Transcript?)?] = [job(true), nil, job(false), job(false), nil, job(false), job(false)]
+        let tasks = CardImport.schedulePreviews(jobs, physicalMemory: memory)
+        #expect(tasks.keys.sorted() == [0, 2, 3, 5, 6])
+        try await waitUntil { counts.held }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(counts.peak == lanes, "\(counts.peak) previews at once with \(lanes) lane(s)")
+        #expect(counts.started == (lanes == 1 ? 1 : 3), "while the first is held only the other lane moves: \(counts.started) started")
+        counts.hold?.resume()
+        for task in tasks.values { _ = await task.value }
+        #expect(counts.finished == 5 && counts.peak == lanes)
+    }
 }
 #endif

@@ -237,8 +237,9 @@ actor ThumbnailCache {
     private var order: [Key] = []
     private let limit = 256
     /// The decoded frames kept in memory, at most this many bytes (memory Finding 7): a count alone let 256 frames of up to
-    /// 8 MB each stay. The newest frame always stays; posters are read again from their JPEGs in the cache entry.
-    static let byteBudget = 24 << 20
+    /// 8 MB each stay. A full Recent list of portrait videos fits (20 posters of about 2.1 MB each). The newest frame
+    /// always stays; posters are read again from their JPEGs in the cache entry.
+    static let byteBudget = 64 << 20
     var count: Int { images.count }
     private(set) var byteCount = 0
     private static func bytes(_ image: CGImage) -> Int { image.bytesPerRow * image.height }

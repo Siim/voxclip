@@ -48,5 +48,57 @@ import VoxClipCore
         guard case .frame? = again else { Issue.record("the frame is read again after a purge"); return }
         #expect(await thumbnails.count == 1)
     }
+
+    /// A full Recent list of portrait phone videos fits the frame budget (review 2b B7): 20 posters as a Recent card
+    /// asks for them (280 × 158 points, a 562 × 996 pixel box at 2x, about 2.1 MB each for a 9:16 picture) all stay in
+    /// memory, so a second pass reads none of them again.
+    @Test func aRecentListOfPortraitPostersStaysInMemory() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-posters-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let context = try #require(CGContext(data: nil, width: 560, height: 996, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 560, height: 996))
+        let portrait = try #require(context.makeImage())
+        let keys = (0..<20).map { String(format: "%064x", $0 + 1) }
+        for key in keys {
+            // The poster a Recent card's first look wrote: frame time 0.5 s, the 562 × 996 box.
+            let folder = try #require(ThumbnailCache.posterFolder(in: scratch, contentKey: key, create: true))
+            ThumbnailCache.writePoster(portrait, to: folder.appendingPathComponent("poster-5-562x996.jpg"))
+        }
+        let cache = ThumbnailCache(), missing = scratch.appendingPathComponent("no-media.mp4")
+        for key in keys {
+            let result = await cache.frame(of: missing, contentKey: key, at: 0.5, scope: 0...1, filling: CGSize(width: 280, height: 158), cache: scratch)
+            guard case .frame? = result else { Issue.record("no poster for \(key)"); return }
+        }
+        let count = await cache.count, bytes = await cache.byteCount
+        #expect(count == 20, "\(count) of 20 posters stay (\(bytes) bytes)")
+        #expect(bytes <= ThumbnailCache.byteBudget)
+    }
+
+    /// Under memory pressure the loaded speaker model is demoted to a weak reference (review 2b B8): while a check or a use
+    /// guard still holds it, the next check gets that same model back with no second load; once nothing holds it, it is
+    /// freed and the next check loads it again.
+    @Test func aDemotedSpeakerModelIsReusedWhileHeldAndFreedOtherwise() async throws {
+        final class Model {}
+        let cache = DemotableCache<Model>()
+        var loads = 0
+        func load() -> Model { loads += 1; return Model() }
+        var held: Model? = await cache.value { load() }
+        weak var freed = held
+        cache.demote()
+        do {
+            let again = await cache.value { load() }
+            #expect(again === held && loads == 1, "held elsewhere: the same model, loaded once")
+        }
+        cache.demote()
+        held = nil
+        #expect(freed == nil, "nothing holds it: freed")
+        _ = await cache.value { load() }
+        #expect(loads == 2, "the next check loads it again")
+        cache.removeAll()
+        _ = await cache.value { load() }
+        #expect(loads == 3, "a removed model is never reused")
+    }
 }
 #endif

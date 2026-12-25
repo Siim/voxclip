@@ -379,13 +379,20 @@ struct RecentProject: Equatable, Sendable {
         func input(_ fit: CardFit) -> CaptionCardInput {
             CaptionCardInput(text: key.text, style: style, previewBackground: app.previewBackgrounds[style.id], overrides: item.overrides, language: item.language, fit: fit)
         }
-        let image = await app.captions.card(input(.home()))
-        let row = await app.captions.card(input(.row()))
+        let image = await renderCard(input(.home()))
+        let row = await renderCard(input(.row()))
         guard !Task.isCancelled else { return }
         cards[item.url] = image
         rowCards[item.url] = row
         drawn[item.url] = key.text
         cardKeys[item.url] = key
+    }
+
+    /// A caption card drawn for a tile or row (a test seam, as `loadPoster` is); nil keeps the app's own drawing.
+    @ObservationIgnored var drawCardImage: ((CaptionCardInput) async -> CGImage?)?
+    private func renderCard(_ input: CaptionCardInput) async -> CGImage? {
+        if let drawCardImage { return await drawCardImage(input) }
+        return await app.captions.card(input)
     }
 
     /// A project's poster frame, from its resolved media (a test seam, as `readProject` is); nil when cancelled.
@@ -398,7 +405,9 @@ struct RecentProject: Equatable, Sendable {
     /// Replaces the poster frame when the new one lands. It goes when the project has no video, its media is missing or
     /// unreadable, or the new frame is black; a cancelled load leaves it, and the read that cancelled it loads it again.
     private func loadFrame(_ item: RecentProject) async {
-        guard item.media != nil, item.hasVideo else { frames[item.url] = nil; return }
+        // `load` has already taken away the picture of a project without video or media: a cancelled load of such an
+        // item, ending late, never clears the one a newer load put in.
+        guard item.media != nil, item.hasVideo else { return }
         let result = await loadPoster(item, app.locations.cache)
         guard !Task.isCancelled else { return }
         switch result {

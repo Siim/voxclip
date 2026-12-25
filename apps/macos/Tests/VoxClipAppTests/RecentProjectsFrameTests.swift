@@ -46,6 +46,46 @@ import Testing
         }
     }
 
+    /// The card seam's calls. While holding, a call waits for `release` whatever cancellation says, as a drawing already
+    /// under way does; `returned` counts the held calls that came back.
+    private final class Renders: Sendable {
+        private struct State {
+            var holding = false, released = false
+            var held = 0, returned = 0
+            var waiting: [CheckedContinuation<Void, Never>] = []
+        }
+        private let state = Mutex(State())
+        var held: Int { state.withLock { $0.held } }
+        var returned: Int { state.withLock { $0.returned } }
+        func hold(_ holding: Bool) { state.withLock { $0.holding = holding } }
+        func draw(_ image: CGImage) async -> CGImage? {
+            let waits = state.withLock { state in
+                guard state.holding, !state.released else { return false }
+                state.held += 1
+                return true
+            }
+            guard waits else { return image }
+            await withCheckedContinuation { continuation in
+                let resume = state.withLock { state in
+                    if state.released { return true }
+                    state.waiting.append(continuation)
+                    return false
+                }
+                if resume { continuation.resume() }
+            }
+            state.withLock { $0.returned += 1 }
+            return image
+        }
+        func release() {
+            let waiting = state.withLock { state in
+                state.released = true
+                defer { state.waiting = [] }
+                return state.waiting
+            }
+            for continuation in waiting { continuation.resume() }
+        }
+    }
+
     private func image(_ gray: CGFloat) throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -143,6 +183,42 @@ import Testing
         try #require(await TestDeadline.until(timeout: .seconds(50)) { recent.frames[url] === new && recent.items[url]?.title == "Edited again" })
         #expect(posters.calls >= 3)
         #expect(posters.shownAtCall.first == false && posters.shownAtCall.dropFirst().allSatisfy { $0 }, "never blank between the pictures")
+    }
+
+    /// A refresh cancelled while its card is still being drawn never clears the picture a later refresh put in: the
+    /// audio-only version's load, let go last, leaves the restored video's poster (review 2b B10).
+    @Test func aCancelledAudioOnlyRefreshNeverClearsANewerPicture() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = makeApp(in: folder)
+        app.loadCatalogue()
+        let recent = app.recentProjects
+        defer { recent.cancel() }
+        let (url, project) = try makeProject(in: folder)
+        let picture = try image(0.5), card = try image(0.7)
+        let renders = Renders()
+        recent.loadPoster = { _, _ in .frame(picture) }
+        recent.drawCardImage = { _ in await renders.draw(card) }
+        recent.refresh([url])
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { recent.frames[url] === picture && recent.cards[url] != nil })
+        // The project becomes audio-only: its refresh takes the picture away, and its card is held mid-drawing.
+        renders.hold(true)
+        var audioOnly = project
+        audioOnly.media.source.video = nil
+        audioOnly.title = "Audio only"
+        try JSONProjectStore.encode(audioOnly).write(to: url)
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { renders.held >= 1 })
+        #expect(recent.frames[url] == nil, "an audio-only project shows no picture")
+        // The video comes back: that refresh cancels the held one and puts the picture back.
+        renders.hold(false)
+        try JSONProjectStore.encode(project).write(to: url)
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { recent.frames[url] === picture && recent.items[url]?.hasVideo == true })
+        // The cancelled drawing ends last.
+        let held = renders.held
+        renders.release()
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { renders.returned == held })
+        for _ in 0..<20 { await Task.yield() }
+        #expect(recent.frames[url] === picture, "the cancelled audio-only refresh left the newer picture")
     }
 }
 #endif

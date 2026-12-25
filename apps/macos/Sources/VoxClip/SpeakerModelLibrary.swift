@@ -12,7 +12,7 @@ import VoxClipMedia
     private var downloadApproved = false
     @ObservationIgnored private unowned let app: AppModel
     @ObservationIgnored private var store: ModelStore?
-    @ObservationIgnored private var embedder: ONNXSpeakerEmbedder?
+    @ObservationIgnored private let embedder = DemotableCache<ONNXSpeakerEmbedder>()
     @ObservationIgnored private var downloadID: UUID?
     @ObservationIgnored var task: Task<Void, Never>?
     init(app: AppModel) { self.app = app }
@@ -68,7 +68,7 @@ import VoxClipMedia
     func remove() {
         guard let model, let store, progress == nil else { return }
         task = Task {
-            do { try await store.remove(id: model.id); embedder = nil; installed = false }
+            do { try await store.remove(id: model.id); embedder.removeAll(); installed = false }
             catch {
                 message = "The model could not be removed."
                 await app.logFailure(error, context: .models)
@@ -83,19 +83,37 @@ import VoxClipMedia
         let directory = model.directory(app.locations)
         do {
             _ = try await Task.detached(priority: .utility) { try model.verifiedFiles(at: directory) }.value
-            if embedder == nil { embedder = try await Task.detached(priority: .utility) { try ONNXSpeakerEmbedder(model: model, directory: directory) }.value }
+            let loaded = try await embedder.value {
+                try await Task.detached(priority: .utility) { try ONNXSpeakerEmbedder(model: model, directory: directory) }.value
+            }
             installed = true
-            return try await embedder?.speakerCheck(language: language) ?? .unavailable
-        } catch { embedder = nil; installed = false; return .unavailable }
+            return try await loaded.speakerCheck(language: language)
+        } catch { embedder.removeAll(); installed = false; return .unavailable }
     }
-    /// Lets go of the loaded speaker model, under memory pressure; the next check loads it again. A check that is running
-    /// or a guard that holds one keeps its own reference, so only an idle model is freed.
-    func forgetLoadedModel() { embedder = nil }
+    /// Lets go of the loaded speaker model, under memory pressure: an idle one is freed and the next check loads it again;
+    /// one a running check or a use guard still holds is reused by the next check rather than loaded a second time.
+    func forgetLoadedModel() { embedder.demote() }
 
     func useGuard(store: VoiceConsentStore, recordID: String) async throws -> VoiceUseGuard {
         let record = try await store.load(recordID)
         return VoiceUseGuard(store: store, check: try await check(language: record.language))
     }
+}
+
+/// One loaded instance, held strongly until `demote` (memory pressure) leaves only a weak reference: while something else
+/// still holds it, `value` returns that same instance instead of loading another; once nothing does, it is freed and the
+/// next `value` loads again. `removeAll` forgets it either way (a removed model, a failed load).
+@MainActor final class DemotableCache<Value: AnyObject> {
+    private var strong: Value?
+    private weak var live: Value?
+    func value(loading load: () async throws -> Value) async rethrows -> Value {
+        if let value = strong ?? live { strong = value; return value }
+        let value = try await load()
+        strong = value; live = value
+        return value
+    }
+    func demote() { strong = nil }
+    func removeAll() { strong = nil; live = nil }
 }
 
 @MainActor struct SpeakerModelRows: View {

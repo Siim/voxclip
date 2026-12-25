@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 /// The JSON parses, document validations and whole-`Project` decodes behind one open or save, counted for tests
-/// (`measure`, DEBUG only); a no-op otherwise.
+/// (`measure`, DEBUG only); a no-op otherwise. Validations (`ProjectValidation.validate`) and decodes (`Project.init(from:)`)
+/// are counted where they happen, whoever calls them.
 enum ProjectJSONCounters {
     struct Counts: Equatable, Sendable {
         var parses = 0
@@ -51,7 +52,6 @@ public enum ProjectJSON {
         try ProjectMigrations.checkVersion(raw)
         try validateV3Wire(raw)
         try ProjectValidation.validate(raw)
-        ProjectJSONCounters.count(\.rawValidations)
         return try decodeProject(data)
     }
 
@@ -65,7 +65,6 @@ public enum ProjectJSON {
 
     private static func decodeProject(_ data: Data) throws -> Project {
         let project = try decoder().decode(Project.self, from: data)
-        ProjectJSONCounters.count(\.projectDecodes)
         for (index, source) in (project.media.spokenSources ?? []).enumerated() {
             try ProjectValidation.validateTranscript(source.transcript, normalizeWordText: true, at: "media/spokenSources/\(index)/transcript")
         }
@@ -117,7 +116,6 @@ public enum ProjectJSON {
         let data = try encoder().encode(project)
         try ProjectValidation.validate(decoder().decode(JSONValue.self, from: data))
         ProjectJSONCounters.count(\.parses)
-        ProjectJSONCounters.count(\.rawValidations)
         return data
     }
 

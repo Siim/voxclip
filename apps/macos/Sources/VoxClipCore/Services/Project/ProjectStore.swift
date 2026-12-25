@@ -75,7 +75,6 @@ public actor JSONProjectStore: ProjectStore {
             ProjectJSONCounters.count(\.parses)
             try ProjectMigrations.checkVersion(raw)
             try ProjectValidation.validate(raw)
-            ProjectJSONCounters.count(\.rawValidations)
             // The same bytes, already checked: no second parse (JSONDecoder's date setting never reaches a JSONValue).
             var project = try ProjectJSON.decode(data, checked: raw)
             if project.transcript != nil {
@@ -163,7 +162,6 @@ public actor JSONProjectStore: ProjectStore {
         guard let text = String(data: data, encoding: .utf8), let edits = text.range(of: "\n  \"edits\" : {"),
               let key = text[edits.upperBound...].range(of: "\n    \"corrections\" : {") else { return data }
         let corrections = try ProjectJSON.decoder().decode(Project.self, from: data).edits.corrections
-        ProjectJSONCounters.count(\.projectDecodes)
         if corrections.isEmpty { return data }
         let end = text[key.upperBound...].range(of: "\n    }")
         guard let end else { return data }

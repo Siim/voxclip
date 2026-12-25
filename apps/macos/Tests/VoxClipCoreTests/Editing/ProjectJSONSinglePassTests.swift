@@ -253,6 +253,12 @@ struct ProjectJSONSinglePassTests {
             let first = try #require(text.range(of: "\"\(ids[1])\" : \"earlier"))
             let second = try #require(text.range(of: "\"\(ids[10])\" : \"later"))
             #expect(first.lowerBound < second.lowerBound, "corrections in transcript order")
+            // Controls: a direct decode or validation is counted where it happens, whoever calls it (review 2b B11).
+            let (_, decodes) = try ProjectJSONCounters.measure { try ProjectJSON.decoder().decode(Project.self, from: saved) }
+            #expect(decodes.projectDecodes == 1, "a direct decode of the saved bytes: \(decodes)")
+            let raw = try ProjectJSON.decoder().decode(JSONValue.self, from: saved)
+            let (_, validations) = try ProjectJSONCounters.measure { try ProjectValidation.validate(raw) }
+            #expect(validations.rawValidations == 1, "a direct validation: \(validations)")
         }
     }
 
