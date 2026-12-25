@@ -102,6 +102,9 @@ enum ViewerTag: Equatable {
     /// …and focus inside the viewer, which that ancestor does not see.
     @FocusState private var focus: Focus?
     #if DEBUG
+    /// Counts `ViewerSection.body` evaluations by editor, for deterministic playhead-tick isolation checks that other
+    /// suites' viewers can't disturb.
+    static var bodyEvaluationsForTests: [ObjectIdentifier: Int] = [:]
     /// Harnesses put keyboard focus inside the viewer when it appears.
     private var initialFocus: Focus?
     func focusing(_ focus: Focus) -> ViewerSection { var copy = self; copy.initialFocus = focus; return copy }
@@ -144,8 +147,11 @@ enum ViewerTag: Equatable {
     }
     /// The tag for what shows: the AI tags on any stage, the media chip only on the stand-in.
     static func tag(for model: EditorModel, standIn: Bool) -> ViewerTag? {
-        let time = model.sourceTime
-        if model.project.voiceLab.segments.contains(where: { $0.enabled && $0.replace.start <= time && time < $0.replace.end }) { return .aiVoice }
+        let segments = model.project.voiceLab.segments
+        if segments.contains(where: \.enabled) {
+            let time = model.sourceTime
+            if segments.contains(where: { $0.enabled && $0.replace.start <= time && time < $0.replace.end }) { return .aiVoice }
+        }
         // A whole-clip revoice (ADR-R46): every frame of the clip plays the AI voice, the pauses between its parts too.
         if let clip = model.activeClip?.id, WholeClipRevoice.isRevoiced(clipId: clip, in: model.project) { return .aiVoice }
         if model.containsAISpeech(clipID: model.activeClip?.id) { return .aiModified }
@@ -160,6 +166,9 @@ enum ViewerTag: Equatable {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = { Self.bodyEvaluationsForTests[ObjectIdentifier(model), default: 0] += 1 }()
+        #endif
         // The frame, the scope and the AI segments come from the project, which only projectRevision makes observable.
         let _ = model.projectRevision
         let box = CGSize(width: max(1, columnWidth), height: max(1, boxHeight ?? Self.boxHeight(forWidth: columnWidth)))
@@ -262,21 +271,7 @@ enum ViewerTag: Equatable {
         }
         .overlay { if FrameMarkComposer.showsTool(playing: model.isPlaying, hasPicture: !standIn) { PictureMarkTool(editor: model) } }
         .overlay(alignment: .topLeading) {
-            if let look = model.looks.preview, look.clipID == model.renderedActiveClipID, let badge = look.badge {
-                MediaChip(text: badge)
-                    .columnLayoutEvidence("viewer.look.badge", text: badge)
-                    .accessibilityIdentifier("voxclip.viewer.look")
-                    .padding(10)
-                    .allowsHitTesting(false)
-            } else if let tag = Self.tag(for: model, standIn: standIn) {
-                MediaChip(text: tag.text, icon: tag == .aiVoice ? "waveform" : nil, tint: tag == .aiVoice ? DesignValues.color("ai.tint") : nil)
-                    .columnLayoutEvidence("viewer.tag")
-                    .accessibilityIdentifier("voxclip.viewer.tag")
-                    // The media chip repeats the stage label's spoken state.
-                    .accessibilityHidden(!(tag == .aiVoice || tag == .aiModified))
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
+            ViewerTagOverlay(model: model, standIn: standIn)
         }
     }
     /// The stage's accessible label, as before V4: the scope, AI speech, then the media state.
@@ -284,6 +279,32 @@ enum ViewerTag: Equatable {
         let scope = model.activeClip.flatMap { model.clipNumber($0.id) }.map { "clip \($0)" } ?? "full take"
         let ai = model.containsAISpeech(clipID: model.activeClip?.id) ? ", contains AI-modified speech" : ""
         return "Video preview, \(scope)\(ai)\(model.mediaStatus.spokenState.map { ", " + $0 } ?? "")"
+    }
+}
+
+/// Leaf overlay for the stage's top-leading chip so observing `model.sourceTime` (only while an enabled Voice Lab
+/// segment exists) never re-evaluates `ViewerSection.body` at 30 Hz.
+@MainActor private struct ViewerTagOverlay: View {
+    let model: EditorModel
+    let standIn: Bool
+
+    var body: some View {
+        let _ = model.projectRevision
+        if let look = model.looks.preview, look.clipID == model.renderedActiveClipID, let badge = look.badge {
+            MediaChip(text: badge)
+                .columnLayoutEvidence("viewer.look.badge", text: badge)
+                .accessibilityIdentifier("voxclip.viewer.look")
+                .padding(10)
+                .allowsHitTesting(false)
+        } else if let tag = ViewerSection.tag(for: model, standIn: standIn) {
+            MediaChip(text: tag.text, icon: tag == .aiVoice ? "waveform" : nil, tint: tag == .aiVoice ? DesignValues.color("ai.tint") : nil)
+                .columnLayoutEvidence("viewer.tag", text: tag.text)
+                .accessibilityIdentifier("voxclip.viewer.tag")
+                // The media chip repeats the stage label's spoken state.
+                .accessibilityHidden(!(tag == .aiVoice || tag == .aiModified))
+                .padding(10)
+                .allowsHitTesting(false)
+        }
     }
 }
 

@@ -11,6 +11,20 @@ struct EditorRenderSnapshot {
     var reduceMotion: Bool = false
 }
 
+/// A step of a ruler or overview scrub (`EditorModel.scrubPreview`): the hand dragging, or letting go.
+enum PreviewScrub { case drag, land }
+
+/// How a scrub ends (`EditorModel.endScrub`).
+enum ScrubEnd {
+    /// Let go, a drag cut short (Escape on the ruler, the canvas torn down, zoomed, panned or on another axis), or a rebuild
+    /// taking the hand's place: an exact seek there, which the clock waits for while nothing plays.
+    case land
+    /// Plain Space or L: an exact seek there, and playback goes on from it.
+    case resume
+    /// Leaving, a revert, Shift-Space: no seek.
+    case retire
+}
+
 @MainActor @Observable public final class EditorModel {
     let document: VoxClipDocument
     let app: AppModel
@@ -853,6 +867,9 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var cutEdgeChoiceMemo: CutEdgeChoiceMemo?
     /// The Rewrite scopes with paid takes saved beside the project, read once per project change (EditorModel+CutEdges).
     @ObservationIgnored var savedPaidRewriteScopesMemo: [String]?
+    /// Whether the words' starts and ends both run in time order, as last read for a project revision and word count
+    /// (EditorModel+Timeline).
+    @ObservationIgnored var timelineWordsInOrderMemo: (revision: Int, count: Int, inOrder: Bool)?
     var savedRewriteDrafts: [RewriteSavedProposalStore.DraftNotice] = []
     @ObservationIgnored var announcedRewriteDraftScopes: Set<String> = []
     /// "Moved N cut edges into the quiet", shown in the edit bar while the edits are the ones Fix cut edges made.
@@ -909,6 +926,21 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var history: EditHistory?
     @ObservationIgnored let preview: any PreviewEngine
     @ObservationIgnored private var seekIntent: UInt64 = 0
+    /// A ruler or overview drag (`scrubPreview`), from the press until its landing seek ends.
+    private struct Scrub {
+        /// The hand's latest place, on the timeline it was made on, and whether the worker has yet to seek there.
+        var edited: Double, source: Double, timeline: RenderTimeline
+        var waiting = true
+        /// The running worker's id, nil when none runs. A worker that finds another id here was retired and stops.
+        var worker: UInt64?
+        /// Once let go, the exact landing seek's intent: the player's clock moves the needle again when it ends.
+        var landing: UInt64?
+    }
+    @ObservationIgnored private var scrub: Scrub?
+    @ObservationIgnored private var scrubWorkers: UInt64 = 0
+    /// While the hand is down, and after release until its landing seek ends or another seek takes over, the needle
+    /// follows the hand, not the player's clock.
+    private var scrubHoldsClock: Bool { scrub.map { $0.landing == nil || $0.landing == seekIntent } ?? false }
     @ObservationIgnored let nativePreview: PreviewPlayerController?
     @ObservationIgnored let exporter: any Exporter
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -949,7 +981,7 @@ struct EditorRenderSnapshot {
     var pendingVideoVoiceMatches = 0
     /// The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the chat
     /// settles every priced request sent for it from outside, so the save carries any receipt.
-    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; endScrub(.retire); cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -1133,17 +1165,24 @@ struct EditorRenderSnapshot {
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .time(let edited, let source):
-                    publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline)
+                    // A late tick can't pull the needle back from the hand.
+                    if !scrubHoldsClock { publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline) }
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
                     if let stop = previewStopOnInstalledClock() {
                         if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
                     }
                     if let stop = storyPartPlaybackEnd, edited >= stop { preview.pause(); storyPartPlaybackEnd = nil }
-                case .playing(let playing): isPlaying = playing
+                case .playing(let playing):
+                    isPlaying = playing
+                    // Playback takes over from a landing seek, stalled or not.
+                    if playing, scrub?.landing != nil { scrub = nil }
                 case .failed(let error, let reason):
                     if let reason { await previewFailed(reason) } else { previewError = await app.safeError(error, context: .preview) }
                 case .frame: break
                 }
+                #if DEBUG
+                previewEventsHandledForAudit += 1
+                #endif
             }
         }
         if !document.demo && sourceURL.path != "/" {
@@ -1171,8 +1210,15 @@ struct EditorRenderSnapshot {
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        endScrub(.retire)
         cancelEffectRetrack()
         agentChat.close()
+        // The whole video's frame pass is this project's: its decodes and Vision work stop with it. Leaving waits for Make
+        // It (`projectLeaveBlocker`), so no run reads the pass after this.
+        if let pass = makeIt.framePass {
+            makeIt.framePass = nil; makeIt.framePassKey = nil
+            Task { await pass.cancel() }
+        }
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
@@ -1198,6 +1244,7 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        endScrub(.retire)
         cancelEffectRetrack()
         agentChat.resetOnReload()
         syncVideoSpendProject()
@@ -1634,6 +1681,9 @@ struct EditorRenderSnapshot {
         let cutShort = !mediaChecked && !mediaResolved
         let recheck = mediaChanged || cutShort
         cancelPendingPreviewUpdate()
+        // A rebuild during a drag (Undo, a cut, a clip switch) takes the hand's place: the exact seek there tells the player
+        // the time to carry, from the timeline the hand was on. The gesture's later pointer events are not sent on.
+        endScrub(.land)
         let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -1644,8 +1694,20 @@ struct EditorRenderSnapshot {
                     mediaChecked = false; mediaResolved = false
                     try await recheckPreviewSource()
                 }
-                if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
-                if debounce > .zero { try await Task.sleep(for: debounce) }
+                if !document.demo, recordingMedia?.inputs != recordingMediaInputs {
+                    await refreshRecordingMedia()
+                    #if DEBUG
+                    await previewRecordingCheckForTests?()
+                    #endif
+                }
+                if debounce > .zero {
+                    #if DEBUG
+                    if let sleep = previewDebounceSleepForTests { try await sleep(debounce) }
+                    else { try await Task.sleep(for: debounce) }
+                    #else
+                    try await Task.sleep(for: debounce)
+                    #endif
+                }
                 await updatePreview(load: shouldLoad)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
@@ -1669,6 +1731,10 @@ struct EditorRenderSnapshot {
     #if DEBUG
     /// Preview renders the editor accepted as installed, for checks of discarded and retried builds.
     @ObservationIgnored private(set) var previewInstallCountForAudit = 0
+    /// Words a drag selection's boundary lookups compared (`selectTimeline`).
+    @ObservationIgnored var selectionBoundaryProbesForAudit = 0
+    /// Preview events the editor has handled, so a test can wait for it to have taken every event it was sent.
+    @ObservationIgnored private(set) var previewEventsHandledForAudit = 0
     func waitForPendingPreviewForAudit() async {
         while let task = updateTask {
             await task.value
@@ -1678,6 +1744,9 @@ struct EditorRenderSnapshot {
     func markMediaCheckedForAudit() { mediaChecked = true }
     /// Test seam: the file system's answer to a recording lookup, so a test can hold a real lookup (r24 D1).
     @ObservationIgnored var mediaLookupForTests: ((Project) async throws -> URL)?
+    @ObservationIgnored var previewDebounceSleepForTests: (@MainActor (Duration) async throws -> Void)?
+    /// Test seam: runs when a scheduled preview update's recording check has answered, so a test can hold that answer.
+    @ObservationIgnored var previewRecordingCheckForTests: (@MainActor () async -> Void)?
     #endif
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
@@ -2309,8 +2378,10 @@ struct EditorRenderSnapshot {
     }
     /// Seeks the preview. A seek ends any stop (`previewStop`); `stop` (take time) sets a new one once the seek has
     /// landed, so a time from before the seek can't end it at once.
-    func seek(source: Double, stop: Double? = nil) {
+    /// `scrub` makes it a step of a ruler or overview scrub (`scrubPreview`) instead, which sets no stop.
+    func seek(source: Double, stop: Double? = nil, scrub: PreviewScrub? = nil) {
         guard let renderTimeline else { return }
+        if let scrub { scrubPreview(edited: renderTimeline.mapTime(source), source: source, scrub); return }
         seekPreview(edited: renderTimeline.mapTime(source), source: source, stop: stop.map(renderTimeline.mapEndTime))
     }
 
@@ -2332,11 +2403,17 @@ struct EditorRenderSnapshot {
     func seekPreview(edited: Double, source: Double, on timeline: RenderTimeline? = nil,
                      stop: Double? = nil, play: Bool = false) {
         guard let origin = timeline ?? renderTimeline else { return }
+        // Any seek of its own (J, an arrow key, a word) takes the place of a hand still down: what ends the drag later
+        // must not go back to it.
+        scrub = nil
         previewStop = nil
         seekIntent &+= 1
         let intent = seekIntent
         Task { [weak self] in
-            guard let self, isCurrentSeek(intent) else { return }
+            guard let self else { return }
+            // A scrub's landing seek gives the needle back to the player's clock however it ends, even if it never starts.
+            defer { if scrub?.landing == intent { scrub = nil } }
+            guard isCurrentSeek(intent) else { return }
             let installed = preview.installedTimeline ?? origin
             do {
                 try await preview.seek(to: edited, on: origin, exact: true)
@@ -2352,6 +2429,60 @@ struct EditorRenderSnapshot {
                 let message = await app.safeError(error, context: .preview)
                 if isCurrentSeek(intent) { previewError = message }
             }
+        }
+    }
+
+    /// A step of a ruler or overview scrub, at `edited` on the open clip's clock. The needle and readout show the hand
+    /// there at once, on the timeline on screen (in a Before preview, the one playing); only the seek goes onto the
+    /// preview still installed. While the hand drags, one worker seeks coarsely (±0.1 s) toward its latest place until it
+    /// has caught up, so drag seeks never cancel each other. Letting go ends the drag (`endScrub`). While the preview
+    /// takes no seeks (`takesSeeks`), the hand moves nothing, as for any other seek.
+    func scrubPreview(edited: Double, source: Double, _ step: PreviewScrub) {
+        guard let origin = renderTimeline else { return }
+        guard takesSeeks else { scrub = nil; previewStop = nil; seekIntent &+= 1; return }
+        let shown = preview.installedTimeline.flatMap { $0 == beforePreviewTimeline ? $0 : nil } ?? origin
+        let time = origin.seekTime(edited, on: shown)
+        publishPlaybackPosition(edited: time, source: shown == origin ? source : shown.sourceTime(time), on: shown)
+        previewStop = nil
+        seekIntent &+= 1
+        var hand = scrub.flatMap { $0.landing == nil ? $0 : nil } ?? Scrub(edited: edited, source: source, timeline: origin)
+        hand.edited = edited; hand.source = source; hand.timeline = origin; hand.waiting = true
+        if hand.worker == nil, step == .drag {
+            scrubWorkers &+= 1
+            let worker = scrubWorkers
+            hand.worker = worker
+            // Only the player is held across a seek, so one that never returns keeps no editor alive. The landing seek
+            // reports a failure; a coarse one in between has nothing to add.
+            Task { [weak self, preview] in
+                while let target = self?.nextScrubTarget(worker) {
+                    try? await preview.seek(to: target.edited, on: target.timeline, exact: false)
+                }
+            }
+        }
+        scrub = hand
+        if step == .land { endScrub(.land) }
+    }
+
+    /// Where worker `worker` seeks next: the hand's latest place, or nil once it has caught up or was retired.
+    private func nextScrubTarget(_ worker: UInt64) -> (edited: Double, timeline: RenderTimeline)? {
+        guard var hand = scrub, hand.worker == worker, hand.landing == nil else { return nil }
+        guard takesSeeks else { scrub = nil; return nil }
+        defer { scrub = hand }
+        guard hand.waiting else { hand.worker = nil; return nil }
+        hand.waiting = false
+        return (hand.edited, hand.timeline)
+    }
+
+    /// The one way out of a drag: it retires the worker, so a seek that never returns blocks nothing, and decides once
+    /// where playback goes on from. A landing seek already under way is left to finish.
+    func endScrub(_ end: ScrubEnd) {
+        guard let hand = scrub, hand.landing == nil else { return }
+        scrub = nil
+        guard end != .retire else { return }
+        seekPreview(edited: hand.edited, source: hand.source, on: hand.timeline)
+        // While playing, playback goes on from the landing at once; paused, the clock waits for it.
+        if end == .land, !isPlaying {
+            scrub = Scrub(edited: hand.edited, source: hand.source, timeline: hand.timeline, waiting: false, landing: seekIntent)
         }
     }
 
@@ -2442,9 +2573,10 @@ struct EditorRenderSnapshot {
         }
     }
 
-    private func isCurrentSeek(_ intent: UInt64) -> Bool {
-        seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil
-    }
+    private func isCurrentSeek(_ intent: UInt64) -> Bool { seekIntent == intent && !Task.isCancelled && takesSeeks }
+
+    /// Whether the preview takes a seek: not while the project is left, nor while its recording is being bound again.
+    private var takesSeeks: Bool { !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil }
 
     private func setPreviewStop(_ stop: Double, from origin: RenderTimeline, on installed: RenderTimeline) {
         previewStop = origin.seekTime(stop, on: installed, rangeEnd: true)
@@ -2482,12 +2614,14 @@ struct EditorRenderSnapshot {
             // Space is plain playback: it ends a Play range or P stop, as on Windows.
             seekIntent &+= 1
             previewStop = nil
-            if shift, let word = words.first(where: { selectedWordIDs.contains($0.id) }) { seek(source: word.start) }
+            // During a drag, Space goes on from the hand; ⇧Space from its own word.
+            if shift, let word = words.first(where: { selectedWordIDs.contains($0.id) }) { endScrub(.retire); seek(source: word.start) }
+            else { endScrub(.resume) }
             if wasPlaying { preview.pause() } else { preview.play() }
             isPlaying = preview.isPlaying
         case "j": seek(source: max(0, sourceTime - 3))
         case "k": seekIntent &+= 1; preview.pause(); isPlaying = false; playbackRate = 1; previewStop = nil
-        case "l": playbackRate = wasPlaying ? (playbackRate == 1 ? 1.5 : 2) : 1; preview.play(); nativePreview?.player.rate = playbackRate; isPlaying = preview.isPlaying
+        case "l": endScrub(.resume); playbackRate = wasPlaying ? (playbackRate == 1 ? 1.5 : 2) : 1; preview.play(); nativePreview?.player.rate = playbackRate; isPlaying = preview.isPlaying
         case "p": if let word = words.first(where: { selectedWordIDs.contains($0.id) }), let last = words.last(where: { selectedWordIDs.contains($0.id) }) { seek(source: max(0, word.start - 2), stop: min(sourceDuration, last.end + 2)); preview.play(); isPlaying = preview.isPlaying }
         case "c", "\r": beginCorrection()
         case "i": setClipEdge(start: true)
@@ -2725,7 +2859,9 @@ struct EditorRenderSnapshot {
 
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
-        guard mediaResolved else { return }
+        // A cancelled update could never install, and bumping the revision would stop the one that replaced it from
+        // installing or rebuilding: with no wait on a clip switch, nothing else stops it before here.
+        guard mediaResolved, !Task.isCancelled else { return }
         previewRevision &+= 1
         let revision = previewRevision
         pendingPreviewRecordings = []
@@ -2778,7 +2914,9 @@ struct EditorRenderSnapshot {
                 if mode == .proposed && !usingTemporaryPreview { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if usingTemporaryPreview { beforePreviewTimeline = request.timeline }
-                if load { try await preview.load(request) } else { try await preview.update(request) }
+                if load { try await preview.load(request) }
+                else if let nativePreview { try await nativePreview.update(request, debounce: .zero) }
+                else { try await preview.update(request) }
                 let stale = installsStale()
                 guard isCurrent() || stale else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }

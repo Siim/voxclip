@@ -594,4 +594,26 @@ import UniformTypeIdentifiers
         blur.tracking = ClipEffect.Tracking.none
         #expect(try await ClipEffectVision.track(source: movie, effect: blur).isEmpty)
     }
+
+    #if DEBUG // `ClipEffectVision.steps` is DEBUG only.
+    /// Detection and tracking hand each decoded frame to Vision before decoding the next, so one frame is held at a time
+    /// rather than every sample of a selection up to ten minutes long (memory Finding 1). Same samples, same order.
+    @Test(.timeLimit(.minutes(2))) func visionTakesOneDecodedFrameAtATime() async throws {
+        let movie = try await Self.movingSquare()
+        defer { try? FileManager.default.removeItem(at: movie) }
+        func interleaved(_ times: [Double]) -> [String] { times.flatMap { ["frame \($0)", "vision \($0)"] } }
+        let start = ClipEffect.Rect(x: 40.0 / 640, y: 210.0 / 360, width: 90.0 / 640, height: 90.0 / 360)
+        for tracking in [ClipEffect.Tracking.saliency, .face] {
+            let blur = ClipEffect(id: "fx-blur-1", clipId: nil, kind: .blur, start: 0, end: 1.5, rect: start, tracking: tracking, track: [])
+            let steps = ClipEffectVision.Steps()
+            let track = try await ClipEffectVision.$steps.withValue(steps) { try await ClipEffectVision.track(source: movie, effect: blur) }
+            #expect(track.map(\.t) == ClipEffects.trackTimes(start: 0, end: 1.5))
+            #expect(steps.log.withLock { $0 } == interleaved(ClipEffects.trackTimes(start: 0, end: 1.5)), "\(tracking)")
+        }
+        let steps = ClipEffectVision.Steps()
+        _ = try await ClipEffectVision.$steps.withValue(steps) { try await ClipEffectVision.detect(source: movie, start: 0, end: 2) }
+        let step = 2.0 / Double(ClipEffectVision.detectionFrames)
+        #expect(steps.log.withLock { $0 } == interleaved((0..<ClipEffectVision.detectionFrames).map { step * (Double($0) + 0.5) }))
+    }
+    #endif
 }

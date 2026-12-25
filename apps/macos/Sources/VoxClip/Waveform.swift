@@ -222,6 +222,10 @@ actor WaveformCache {
     private var values: [Key: WaveformData] = [:]
     private var order: [Key] = []
     private var pending: [Key: Task<WaveformData?, Never>] = [:]
+    var count: Int { values.count }
+    /// Lets go of every envelope, under memory pressure; each is read again from its cache entry when next asked. Loads in
+    /// progress finish as before.
+    func removeAll() { values.removeAll(); order.removeAll() }
     func load(_ key: Key) async -> WaveformData? {
         if let value = values[key] {
             order.removeAll { $0 == key }; order.append(key)

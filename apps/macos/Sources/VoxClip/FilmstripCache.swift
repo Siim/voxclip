@@ -58,6 +58,8 @@ actor FilmstripCache {
     private(set) var started = 0
     private(set) var cancelled = 0
     private(set) var mostInFlight = 0
+    /// Hops to the main actor that delivered images.
+    private(set) var deliveryHops = 0
     var inFlight: Set<Int64> { Set(loading.keys.map(\.frame)) }
     var queued: [Int64] { queue.map(\.frame) }
 
@@ -86,10 +88,10 @@ actor FilmstripCache {
             return (key.frame, entry.image)
         }
         pump()
-        for (frame, image) in cached {
-            guard generation == self.generation else { break }
-            await deliver(frame, image)
-        }
+        // Tiles already in memory reach the lane in one main-actor hop, not one per tile.
+        guard !cached.isEmpty else { return }
+        deliveryHops += 1
+        await MainActor.run { for (frame, image) in cached { deliver(frame, image) } }
     }
 
     func cancelAll() {
@@ -141,7 +143,7 @@ actor FilmstripCache {
                 let stale = images.sorted { $0.value.used < $1.value.used }.prefix(images.count - Self.memoryLimit * 3 / 4).map(\.key)
                 for key in stale { images[key] = nil }
             }
-            if let deliver { await deliver(key.frame, image) }
+            if let deliver { deliveryHops += 1; await deliver(key.frame, image) }
         }
         loading[key] = nil
         pump()

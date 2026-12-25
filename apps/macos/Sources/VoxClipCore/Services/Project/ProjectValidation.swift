@@ -30,6 +30,7 @@ enum ProjectValidation {
     }
 
     static func validate(_ raw: JSONValue) throws {
+        ProjectJSONCounters.count(\.rawValidations)
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]

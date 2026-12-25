@@ -6,7 +6,17 @@ import VoxClipCore
 @MainActor struct TranscriptTextView: NSViewRepresentable {
     let model: EditorModel
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
-    func makeNSView(context: Context) -> TranscriptScrollView { Self.makeScrollView(model: model, coordinator: context.coordinator) }
+    func makeNSView(context: Context) -> TranscriptScrollView {
+        let scroll = Self.makeScrollView(model: model, coordinator: context.coordinator)
+        let coordinator = context.coordinator
+        // Observe `model.sourceTime` outside SwiftUI's view update tracking so 30 Hz playhead ticks never
+        // re-invoke `updateNSView`.
+        Task { @MainActor [weak coordinator] in coordinator?.startObservingPlayhead() }
+        return scroll
+    }
+    static func dismantleNSView(_ scroll: TranscriptScrollView, coordinator: Coordinator) {
+        coordinator.stopObservingPlayhead()
+    }
     /// The transcript's scroll view, text view, backdrop and overview ruler, as the editor
     /// shows them; the DEBUG pixel and performance checks build theirs here too.
     static func makeScrollView(model: EditorModel, coordinator: Coordinator, width: CGFloat = 640, height: CGFloat = 480) -> TranscriptScrollView {
@@ -47,8 +57,11 @@ import VoxClipCore
     func updateNSView(_ scroll: TranscriptScrollView, context: Context) {
         guard let text = scroll.documentView as? TranscriptNSTextView else { return }
         let coordinator = context.coordinator
+        #if DEBUG
+        coordinator.updatesForTests += 1
+        #endif
         coordinator.updating = true
-        Self.render(model, coordinator: coordinator)
+        Self.render(model, coordinator: coordinator, force: false, playhead: coordinator.latestPlayhead)
         scroll.overviewRuler.marks = TranscriptOverviewRuler.marks(model: model)
         Self.select(model: model, in: text)
         coordinator.updating = false; text.updateCorrection(); text.refreshSelectionBar()
@@ -74,12 +87,18 @@ import VoxClipCore
     /// with `force`), styled for the new appearance, then the styles that changed, the caret
     /// and the current paragraph. The DEBUG checks render through here too.
     static func render(_ model: EditorModel, coordinator: Coordinator, force: Bool = false) {
+        let playhead = model.sourceTime
+        coordinator.latestPlayhead = playhead
+        render(model, coordinator: coordinator, force: force, playhead: playhead)
+    }
+
+    private static func render(_ model: EditorModel, coordinator: Coordinator, force: Bool, playhead: Double) {
         let wasUpdating = coordinator.updating
         coordinator.updating = true
         defer { coordinator.updating = wasUpdating }
         let content = Coordinator.Content(model: model)
         let appearance = TranscriptAppearance(cutWords: model.cutWordIDs, cutPauses: model.transcriptCutPauseIDs, query: model.query, scope: model.scopeBounds, lowConfidence: model.app.bool("general.showLowConfidence"),
-                                              activeClipID: model.activeClip?.id, playhead: model.sourceTime, changesPending: content.proposal?.pending ?? false)
+                                              activeClipID: model.activeClip?.id, playhead: playhead, changesPending: content.proposal?.pending ?? false)
         if force || coordinator.content != content {
             coordinator.content = content
             coordinator.renderer.rebuild(model: model, appearance: appearance)
@@ -145,8 +164,29 @@ import VoxClipCore
         weak var text: TranscriptNSTextView?
         var content: Content?, updating = false
         var scopeScrollRevision = 0, revealRevision = 0
+        var latestPlayhead = 0.0
+        #if DEBUG
+        /// `updateNSView` calls for this view.
+        var updatesForTests = 0
+        #endif
+        private var playheadObservation: ShellObservation?
+        private var dismantled = false
         let renderer = TranscriptRenderer()
         init(model: EditorModel) { self.model = model }
+        func startObservingPlayhead() {
+            guard !dismantled, playheadObservation == nil else { return }
+            playheadObservation = ShellObservation { [weak self] in
+                guard let self else { return }
+                let playhead = self.model.sourceTime
+                self.latestPlayhead = playhead
+                self.renderer.updatePlayhead(playhead)
+            }
+        }
+        func stopObservingPlayhead() {
+            dismantled = true
+            playheadObservation?.cancel()
+            playheadObservation = nil
+        }
         func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRanges old: [NSValue], toCharacterRanges proposed: [NSValue]) -> [NSValue] {
             guard !updating, let text = textView as? TranscriptNSTextView else { return proposed }
             let ranges = proposed.flatMap { text.map.selectionRanges(in: $0.rangeValue) }
@@ -985,12 +1025,19 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     private var liveScrolling = false
     private var selectionDismissed = false
     private var barFocusRequest = 0
-    private var barSignature = ""
+    /// The selection bar's inputs as last placed: it is placed again only when they change.
+    private(set) var barSignature: SelectionBarSignature?
+    #if DEBUG
+    /// `refreshSelectionBar` calls for this view.
+    private(set) var selectionBarRefreshesForTests = 0
+    #endif
     var selectionBarVisible: Bool { selectionBar?.isHidden == false }
     func refreshSelectionBar() {
+        #if DEBUG
+        selectionBarRefreshesForTests += 1
+        #endif
         guard let model else { return }
-        let display = model.proposalDisplay
-        let signature = "\(model.selectedWordIDs.sorted()):\(model.selectedPauseIDs.sorted()):\(model.findVisible):\(model.correctionID ?? ""):\(model.cutWordIDs):\(model.transcriptCutPauseIDs):\(model.capabilities):\(model.rewriteAsksFirst):\(display?.focused ?? 0):\(display?.actions ?? [])"
+        let signature = SelectionBarSignature(model: model)
         guard signature != barSignature else { return }
         barSignature = signature
         configureAccessibilityActions()
@@ -1564,5 +1611,34 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
         onResize?()
+    }
+}
+
+/// What the transcript's selection bar shows depends on: the selection, Find, the open correction, the cuts, what the editor
+/// can do and the focused proposal. The playhead is not in it, so playback never places the bar again.
+struct SelectionBarSignature: Equatable {
+    let selectedWords: Set<String>
+    let selectedPauses: Set<String>
+    let findVisible: Bool
+    let correctionID: String?
+    let cutWords: Set<String>
+    let cutPauses: Set<String>
+    let capabilities: EditorCapabilities
+    let rewriteAsksFirst: Bool
+    let proposalFocused: Int?
+    let proposalActions: [TranscriptChangeAction]
+
+    @MainActor init(model: EditorModel) {
+        let display = model.proposalDisplay
+        selectedWords = model.selectedWordIDs
+        selectedPauses = model.selectedPauseIDs
+        findVisible = model.findVisible
+        correctionID = model.correctionID
+        cutWords = model.cutWordIDs
+        cutPauses = model.transcriptCutPauseIDs
+        capabilities = model.capabilities
+        rewriteAsksFirst = model.rewriteAsksFirst
+        proposalFocused = display?.focused
+        proposalActions = display?.actions ?? []
     }
 }
