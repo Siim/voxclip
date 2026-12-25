@@ -3024,7 +3024,7 @@ public sealed class AgentChatParallelReplayTests
         await UntilAsync("the source turn's end", () => rig.Ended(rig.Source));
         rig.Script.Release(text, 1);
         await UntilAsync("the revision's end", () => rig.Ended(text));
-        Assert.Equal(unrelatedRuns, rig.Session.IsBusy);
+        await UntilAsync("only the unrelated request to keep the chat busy", () => rig.Session.IsBusy == unrelatedRuns);
         rig.Script.Release(unrelated, 1);
         await rig.IdleAsync();
         Assert.Equal([rig.Source, rig.Source, rig.Source, rig.Source, text], rig.Script.Sent.Where(item => item != unrelated));
