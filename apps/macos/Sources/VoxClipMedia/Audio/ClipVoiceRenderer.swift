@@ -26,7 +26,7 @@ enum ClipVoiceRenderer {
     static let stretchTail = 12_000
     /// Where the speed changes, the voice at 1× is the bridge: it comes in over the last 5 ms before the change and gives way
     /// to the next part's stretch over the first 10 ms after it. A stretch can move a sharp sound by some 10 ms; this way a
-    /// word that begins at the change keeps its start and its place.
+    /// word that begins at the change keeps its start and its place. A part shorter than that is mostly the voice at 1×.
     static let bridge = (before: 240, after: 480)
 
     static func stage(composition: AVComposition, voice: AVCompositionTrack, audioMix: AVAudioMix?, editedDuration: CMTime,
@@ -79,15 +79,15 @@ enum ClipVoiceRenderer {
             carry = []
             var position = -before.count / 2
             var after: [Float] = []
-            if part.rate != 1, !before.isEmpty {
-                try samples(of: flat, from: part.start, to: part.start + min(bridge.after, part.length / 2, part.end - part.start)) { after += $0 }
+            if part.rate != 1, index > 0 {
+                try samples(of: flat, from: part.start, to: part.start + min(bridge.after, part.length)) { after += $0 }
             }
             func take(_ samples: [Float]) throws {
                 let count = samples.count / 2, fade = before.count / 2
                 var block = samples
                 for frame in 0..<count where position + frame < after.count / 2 {
                     let at = position + frame
-                    let (old, index, length) = at < 0 ? (before, at + fade, fade) : (after, at, after.count / 2)
+                    let (old, index, length) = at < 0 ? (before, at + fade, fade) : (after, at, bridge.after)
                     let gain = (Float(index) + 0.5) / Float(length)
                     for side in 0..<2 { block[2 * frame + side] = block[2 * frame + side] * gain + old[2 * index + side] * (1 - gain) }
                 }

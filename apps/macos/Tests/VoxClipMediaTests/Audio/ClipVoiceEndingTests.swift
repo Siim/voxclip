@@ -116,6 +116,17 @@ import VoxClipCore
         #expect((-5...3).contains(off) && (96..<240).contains(peak) && early < 0.01, "\(off) dB, peak at \(peak), \(early) before the change")
     }
 
+    /// A part of a few samples makes no click. The most is 1 ms of the tone left out within 0.5 ms; a click was 0.6.
+    @Test(.timeLimit(.minutes(5)), arguments: [0.5, 0.75, 1.5, 2]) func aVeryShortPartMakesNoClick(_ rate: Double) async throws {
+        let tone = (0..<Self.rate).map { Float(0.5 * sin(2 * Double.pi * 441 * Double($0) / Double(Self.rate))) }
+        for frames in [1, 2, 3, 10, 48, 240, 480, 600, 1_000] {
+            let end = Double(12_000 + frames) / Double(Self.rate)
+            let result = try await inFolder { try await staged(tone, ClipSpeedTiming(speed: 1, overrides: [.init(start: 0.25, end: end, rate: rate)]), in: $0) }
+            let step = zip(result, result.dropFirst()).map { abs($0 - $1) }.max() ?? 1
+            #expect(step < 0.1, "\(frames) frames at \(rate): \(step)")
+        }
+    }
+
     /// Two overrides side by side with the same speed are one part.
     @Test(.timeLimit(.minutes(5))) func neighboursWithTheSameSpeedSoundLikeOne() async throws {
         let tone = (0..<Self.rate * 8 / 5).map { Float(0.5 * sin(2 * Double.pi * 441 * Double($0) / Double(Self.rate))) }
