@@ -230,7 +230,7 @@ final class Canary: Sendable {
 
     /// WebKit does not start in an App Sandbox without network.client: why the entitlement is there.
     @Test func webKitNeedsNetworkClient() async throws {
-        let dst = Fixture.packageRoot.appendingPathComponent(".build/sandboxed-nonet/voxclip-scene")
+        let dst = Fixture.buildFolder.appendingPathComponent("scene-test-nonet/voxclip-scene")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = [Fixture.signTool.path, Fixture.plainHelper.path, dst.path, Fixture.testIdentifier, "-",

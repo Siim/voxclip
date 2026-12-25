@@ -217,7 +217,7 @@ import AppKit
     /// If VoxClip dies, its helpers end: a stand-in parent (scene-test-parent hold) is killed by its pid; its helper follows.
     @Test func helperEndsWithItsParent() async throws {
         let p = Process()
-        p.executableURL = Fixture.packageRoot.appendingPathComponent(".build/debug/scene-test-parent")
+        p.executableURL = Fixture.buildFolder.appendingPathComponent("scene-test-parent")
         p.arguments = ["hold", Fixture.helper.path, Fixture.page("patches").path]
         let pipe = Pipe(); p.standardOutput = pipe
         try p.run()

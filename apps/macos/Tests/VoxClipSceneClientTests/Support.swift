@@ -53,17 +53,23 @@ enum Fixture {
         }
     }
 
-    /// The helper built by `swift build` (debug: it has the test-only switches).
+    /// The helper built by `swift build`, found the way VoxClip finds it (`SceneHelper.locate`): the build folder's copy.
+    /// Debug builds have the test-only switches. VOXCLIP_SCENE_HELPER names another helper.
     static var plainHelper: URL {
         if let p = ProcessInfo.processInfo.environment["VOXCLIP_SCENE_HELPER"] { return URL(fileURLWithPath: p) }
-        return packageRoot.appendingPathComponent(".build/debug/voxclip-scene")
+        return (try? SceneHelper.locate()) ?? buildFolder.appendingPathComponent(SceneHelper.fileName)
+    }
+    /// The build folder these tests were built into (beside their test bundle).
+    static var buildFolder: URL {
+        SceneHelper.expectedPlace(runningFrom: SceneHelper.runningImage() ?? packageRoot.appendingPathComponent(".build/debug/x")).url
+            .deletingLastPathComponent()
     }
 
     /// The same helper, ad-hoc signed with the App Sandbox entitlement and network.client (scripts/sign-scene-helper.sh),
     /// the way bundle.sh signs it. Built on first use. Integration tests use this one unless VOXCLIP_SCENE_UNSANDBOXED=1.
     static let sandboxedHelper: URL = {
         let src = plainHelper
-        let dir = packageRoot.appendingPathComponent(".build/sandboxed")
+        let dir = buildFolder.appendingPathComponent("scene-test-sandboxed")
         let dst = dir.appendingPathComponent("voxclip-scene")
         let fm = FileManager.default
         let srcDate = (try? fm.attributesOfItem(atPath: src.path)[.modificationDate] as? Date) ?? .distantPast
