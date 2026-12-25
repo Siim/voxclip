@@ -236,6 +236,12 @@ actor ThumbnailCache {
     private var images: [Key: CGImage] = [:]
     private var order: [Key] = []
     private let limit = 256
+    /// The decoded frames kept in memory, at most this many bytes (memory Finding 7): a count alone let 256 frames of up to
+    /// 8 MB each stay. The newest frame always stays; posters are read again from their JPEGs in the cache entry.
+    static let byteBudget = 24 << 20
+    var count: Int { images.count }
+    private(set) var byteCount = 0
+    private static func bytes(_ image: CGImage) -> Int { image.bytesPerRow * image.height }
 
     /// A frame near `time` that fills `size` points at 2x whatever the source aspect;
     /// nil when the task was cancelled.
@@ -268,8 +274,16 @@ actor ThumbnailCache {
     }
 
     private func remember(_ image: CGImage, for key: Key) {
-        if images.updateValue(image, forKey: key) == nil { order.append(key) }
-        if order.count > limit { images[order.removeFirst()] = nil }
+        if let replaced = images.updateValue(image, forKey: key) { byteCount -= Self.bytes(replaced) } else { order.append(key) }
+        byteCount += Self.bytes(image)
+        while order.count > 1, order.count > limit || byteCount > Self.byteBudget {
+            if let evicted = images.removeValue(forKey: order.removeFirst()) { byteCount -= Self.bytes(evicted) }
+        }
+    }
+
+    /// Lets go of every decoded frame, under memory pressure; each is read again from its poster or media when next asked.
+    func removeAll() {
+        images.removeAll(); order.removeAll(); byteCount = 0
     }
 
     /// `Cache/<contentKey>/thumbs/`, for well-formed keys and only through real folders.

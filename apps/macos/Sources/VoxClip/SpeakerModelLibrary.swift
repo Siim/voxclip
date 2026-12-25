@@ -88,6 +88,10 @@ import VoxClipMedia
             return try await embedder?.speakerCheck(language: language) ?? .unavailable
         } catch { embedder = nil; installed = false; return .unavailable }
     }
+    /// Lets go of the loaded speaker model, under memory pressure; the next check loads it again. A check that is running
+    /// or a guard that holds one keeps its own reference, so only an idle model is freed.
+    func forgetLoadedModel() { embedder = nil }
+
     func useGuard(store: VoiceConsentStore, recordID: String) async throws -> VoiceUseGuard {
         let record = try await store.load(recordID)
         return VoiceUseGuard(store: store, check: try await check(language: record.language))

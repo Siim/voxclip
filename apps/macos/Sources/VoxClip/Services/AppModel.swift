@@ -415,6 +415,7 @@ extension ProviderChoice {
     let locations: DataLocations
     private var settingsTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressure: (any DispatchSourceMemoryPressure)?
     private var voiceRecoveryTask: Task<Void, Never>?
     private var rateCalibrationTask: Task<Void, Never>?
     /// Each voice's speaking-rate calibration across projects (ADR-R43), by consent record ID, as loaded at launch and
@@ -483,8 +484,28 @@ extension ProviderChoice {
         learnings.attach(self)
     }
 
+    /// Clears, under memory pressure, only what can be rebuilt: decoded frames, waveforms and the idle speaker model.
+    static func relieveMemoryPressure(thumbnails: ThumbnailCache, waveforms: WaveformCache, speakerModels: SpeakerModelLibrary?) async {
+        speakerModels?.forgetLoadedModel()
+        await thumbnails.removeAll()
+        await waveforms.removeAll()
+    }
+
+    /// The app's one memory-pressure source (memory Finding 7), from launch on.
+    private func watchMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                await Self.relieveMemoryPressure(thumbnails: .shared, waveforms: .shared, speakerModels: self?.speakerModelLibrary)
+            }
+        }
+        source.resume()
+        memoryPressure = source
+    }
+
     func launch() {
         guard startupTask == nil else { return }
+        watchMemoryPressure()
         startupTask = Task { await loadStartup() }
     }
     func start() async {
