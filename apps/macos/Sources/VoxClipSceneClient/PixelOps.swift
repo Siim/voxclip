@@ -7,7 +7,7 @@ import Dispatch
 package enum PixelOps {
     /// Alpha from two opaque captures of one layer, over black and over white.
     /// Over black the capture is the premultiplied colour; white − black = (1 − a) · 255, averaged over the three channels.
-    /// Same integer rounding as the proof (RESULT.md: recomposition within 2/255).
+    /// Same integer rounding as the proof (the renderer proof: recomposition within 2/255).
     package static func matte(black: UnsafeRawPointer, blackRowBytes: Int, white: UnsafeRawPointer, whiteRowBytes: Int,
                               width: Int, height: Int, into dst: UnsafeMutableRawPointer, dstRowBytes: Int, bands: Int = 8) {
         let k = UInt(bitPattern: black), w = UInt(bitPattern: white), o = UInt(bitPattern: dst)

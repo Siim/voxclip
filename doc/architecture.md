@@ -191,6 +191,7 @@ let package = Package(
 - No SwiftPM `resources:`. The generated `Bundle.module` accessor puts a bundle at the `.app` root, which breaks code signing. `bundle.sh` copies `shared/` assets into `Contents/Resources/shared/` (section 2.4).
 - `Info.plist` is embedded into both executables with `-sectcreate` so an unbundled `swift run` binary has usage strings and `Bundle.main.infoDictionary` returns the version.
 - Tests use the swift-testing framework (`import Testing`).
+- Scenes (ADR-R63, scenes spec section 11): `VoxClipSceneClient` depends on nothing in VoxClip and never links WebKit or AppKit; the helper `voxclip-scene` links WebKit, runs in its own App Sandbox and ships in `Contents/Helpers`. `scene-test-parent` and `PersonMaskTestSupport` are test only.
 - `VoxClipMedia` is a refinement of the locked target list: the CLI must share the media pipeline with the app, and Core must stay media-free (decisions.md, ADR-R1).
 - The SDK version written into the binary decides how macOS draws the app. Release builds pass `-Xlinker -platform_version -Xlinker macos 26.0 <SDK>` and verify it (release.md section 2.3); without it the app can lose Liquid Glass.
 

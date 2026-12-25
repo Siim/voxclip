@@ -14,7 +14,7 @@ enum Scripts {
     /// Content rule list: block every load that is not `scene:`.
     static let blockAllRules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^scene:"},"action":{"type":"ignore-previous-rules"}}]"#
 
-    /// Runs first in every frame, page world. WebRTC gets past CSP and content rules (RESULT.md), so it is removed before
+    /// Runs first in every frame, page world. WebRTC gets past CSP and content rules (the renderer proof), so it is removed before
     /// any page script runs. The device and sound APIs go too: a scene never needs them, and some could raise a prompt.
     static let harden = """
     (()=>{const kill=(o,k)=>{if(!o)return;try{delete o[k]}catch(e){}try{Object.defineProperty(o,k,{value:undefined,configurable:false,writable:false})}catch(e){}};

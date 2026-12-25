@@ -3,7 +3,7 @@ import CoreVideo
 import Testing
 @testable import VoxClipSceneClient
 
-/// The proof's rendering checks (RESULT.md "Proofs"), now automatic, against the real helper (sandboxed copy).
+/// The proof's rendering checks (the renderer proof), now automatic, against the real helper (sandboxed copy).
 @Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct RenderTests {
     static let frames = [20, 88, 200, 354, 380, 446, 520, 656, 786, 843]
 

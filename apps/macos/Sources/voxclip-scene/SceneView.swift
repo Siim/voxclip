@@ -58,7 +58,7 @@ final class Fence: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// The keep-awake navigation's policy decision, held until the next job replaces it: WebKit counts the page as
     /// loading (and keeps its process at foreground priority for about 30 s) while it waits, and the page's own loads
     /// keep working. Allowing it instead and
-    /// holding its response makes every later load of the page fail (REPORT.md).
+    /// holding its response makes every later load of the page fail (doc/spec/scenes.md section 11).
     var heldDecision: (@MainActor @Sendable (WKNavigationActionPolicy) -> Void)?
     /// The page's load, and the host's hold navigation: their callbacks are told apart by identity.
     var page: WKNavigation?
@@ -295,7 +295,7 @@ struct Locks: Sendable {
         if locks.on("nonPersistentStore") { c.websiteDataStore = .nonPersistent() }
         if locks.on("deadProxy") {
             // A clicked link opens a connection before the navigation is refused, so CSP and the rules come too late
-            // (review-scene-breakout.md). Every connection goes to a proxy that does not exist, with no way around it:
+            // (the break-out review). Every connection goes to a proxy that does not exist, with no way around it:
             // host names reach the proxy, never DNS. macOS skips proxies for 127.0.0.1, which carries no data out.
             var dead = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: locks.proxyPort ?? 9)!))
             dead.allowFailover = false
@@ -345,7 +345,7 @@ struct Locks: Sendable {
     }
 
     /// A page in a view without a window naps: WebKit drops its process to background priority, and a reply to a
-    /// script message does not wake it (REPORT.md). While WebKit thinks the page is loading, it keeps the process at
+    /// script message does not wake it (doc/spec/scenes.md section 11). While WebKit thinks the page is loading, it keeps the process at
     /// foreground priority. So after the page has loaded, the host starts one more navigation, on the scene's own host,
     /// and doesn't decide its policy: it never starts, the page stays, `load` has fired, nothing is clicked, and the
     /// page's own loads keep working. WebKit keeps a loading page at foreground priority for only about 30 s per

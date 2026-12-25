@@ -344,7 +344,7 @@ import Synchronization
     }
 }
 
-/// The keep-awake navigation (REPORT.md): a windowless page's process stays at foreground priority, at rest and at work.
+/// The keep-awake navigation (doc/spec/scenes.md section 11): a windowless page's process stays at foreground priority, at rest and at work.
 /// Read with `ps` in the tests only.
 @Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct AwakeTests {
     @Test func thePageStaysAtForegroundPriority() async throws {

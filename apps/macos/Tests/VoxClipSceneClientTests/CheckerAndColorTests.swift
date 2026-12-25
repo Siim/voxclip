@@ -16,7 +16,7 @@ import Testing
         #expect(r.text.hasPrefix(PageText.notice) && r.text.contains("\(r.valuesTotal) of \(r.valuesTotal) values checked"))
     }
 
-    /// The example in CONTRACT.md section 9, with the scene.json of section 6, copied verbatim.
+    /// The example in doc/spec/scenes.md section 9, with the scene.json of section 6, copied verbatim.
     @Test func theContractsExamplePasses() async throws {
         let r = await SceneChecker.check(SceneSpec(folder: Fixture.page("minimal"), width: 1080, height: 1920, fps: 30, frameCount: 150), helper: Fixture.helper)
         print(r.text)

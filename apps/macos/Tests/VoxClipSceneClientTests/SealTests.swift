@@ -4,7 +4,7 @@ import Synchronization
 @testable import VoxClipSceneClient
 
 /// A listener on 127.0.0.1 for the hostile pages. It logs every connection the moment it is accepted, then the first
-/// line, each on its own thread: a silent preconnect must neither hide nor block later hits (review-scene-breakout.md).
+/// line, each on its own thread: a silent preconnect must neither hide nor block later hits (the break-out review).
 final class Canary: Sendable {
     let tcpPort: UInt16, udpPort: UInt16
     private let tcp: Int32, udp: Int32

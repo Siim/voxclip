@@ -5,7 +5,7 @@ import Synchronization
 /// One open scene, drawn by its own helper process. Ask for frames by number and layer, in any order; the pixels land in
 /// pixel buffers you own: `kCVPixelFormatType_32BGRA`, premultiplied alpha, sRGB code values (see `SceneColor`).
 ///
-/// Three kinds of error (README "Errors"):
+/// Three kinds of error (doc/spec/scenes.md section 15):
 /// - `invalidRequest` (wrong buffers, a frame outside the movie, layers not opened): nothing was drawn or written, the
 ///   session goes on.
 /// - `CancellationError`: that call stopped; the session goes on. Its buffers may hold a partial copy: discard them.
@@ -34,7 +34,7 @@ public final class SceneSession: Sendable {
 
     /// Starts a helper and opens the scene in `spec.views` views. Returns once every view is ready. Cancelling the
     /// calling task ends the helper this call started.
-    /// - Parameter helper: the `voxclip-scene` executable inside the app bundle (README: "How the helper is found").
+    /// - Parameter helper: the `voxclip-scene` executable inside the app bundle (`SceneHelper.locate()`, doc/spec/scenes.md section 11).
     public static func open(_ spec: SceneSpec, helper: URL, limits: SceneLimits = .standard) async throws -> SceneSession {
         try await open(spec, helper: helper, limits: limits, check: false, extraArguments: [])
     }
