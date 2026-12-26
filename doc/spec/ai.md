@@ -2232,7 +2232,8 @@ adding the first legacy effect promotes an older project to v4. `ClipEffect` has
 - `title`, `lowerThird`: `text` (≤80 scalars), `position`. `sticker`: `text` (≤16 scalars), `position`, `scale`
   (0.5–3). `arrow`, `circle`: `rect`. `progress`: `position`.
 - `freeze`: no more (≤5 s). `sound`: `sound` (`bundled` with `id` whoosh, pop or ding, or `library` with `file`,
-  `sha256`, `title`, `creator`, `license` of `cc0`, `by` or `pdm`, `attribution` and `sourceUrl`; ≤10 s) and `gainDb`.
+  `sha256`, `title`, `creator`, `license` of `cc0`, `by` or `pdm`, `attribution` and `sourceUrl`; ≤10 s; a `title` of 1 to
+  200 Unicode scalars) and `gainDb`.
 - A `rect` is normalized, top-left, inside the frame. A `track` sample is `{t, x, y, width, height}`.
 
 In v6, effects can write `fadeInSeconds` and `fadeOutSeconds` (0…5 s), except `bleep`, `mute`, `speedForPart` and

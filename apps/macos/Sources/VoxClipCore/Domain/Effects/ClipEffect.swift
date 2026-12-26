@@ -504,7 +504,8 @@ public enum ClipEffects {
                 try require(abs(length - sound.durationSeconds) < 1e-6, "sound range")
             }
             try require(effect.gainPoints.map(ItemShape.validGainPoints) ?? true, "gain points")
-            try require(!sound.title.isEmpty && sound.title.count <= 200, "sound title")
+            // Unicode scalars, as Windows counts its runes and the schema its characters: letters and UTF-16 units differ.
+            try require(!sound.title.isEmpty && sound.title.unicodeScalars.count <= 200, "sound title")
             switch sound.source {
             case .bundled:
                 try require(sound.id.map(ClipEffect.bundledSoundIDs.contains) == true && sound.license == "cc0", "bundled sound")

@@ -132,6 +132,19 @@ accepted = [
     ("a tick in an item of 0.05 s", [], {**tick, "/clipEffects/0/end": 3.05}),
 ]
 
+# One scalar count and one integer rule on both platforms: a sound's title is 1 to 200 Unicode scalars, however many UTF-16
+# units or letters they make, and a whole variation may be written 1.0.
+outside_bmp, acute = chr(0x1D49C), chr(0x301)
+accepted += [
+    ("a title of 101 letters outside the BMP", [], {"/clipEffects/0/sound/title": outside_bmp * 101}),
+    ("a title of 200 scalars", [], {"/clipEffects/0/sound/title": "e" * 200}),
+    ("a whole variation written 1.0", [], {"/clipEffects/0/sound/settings/variation": 1.0}),
+]
+malformed += [
+    ("a title of 101 letters in 202 scalars", [], {"/clipEffects/0/sound/title": ("e" + acute) * 101}),
+    ("a title of 201 scalars", [], {"/clipEffects/0/sound/title": outside_bmp * 201}),
+]
+
 document = {
     "about": "Schema v11 (ADR-R64): scenes and generated sounds. `cases` remove every field not kept, read the project at v10 and "
              "v11 (a v11 field read at v10 is refused) and save it: it must be written at `writes` and read back the same. "

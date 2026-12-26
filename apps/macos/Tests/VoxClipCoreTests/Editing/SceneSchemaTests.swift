@@ -107,6 +107,22 @@ import Testing
         }
     }
 
+    /// One integer rule on both platforms: a whole variation is read however it is written. The replay above writes its
+    /// edits through JSONSerialization, which writes 1.0 as 1, so this one edits the file's text.
+    @Test func aWholeVariationIsReadHoweverItIsWritten() throws {
+        let text = try #require(String(data: FixtureLoader.data("fixtures/scenes/v11-project.voxclip"), encoding: .utf8))
+        for (written, variation) in [("1.0", 1 as Int?), ("1e0", 1), ("1.5", nil)] {
+            let edited = text.replacingOccurrences(of: "\"variation\": 0", with: "\"variation\": \(written)")
+            #expect(edited != text)
+            if let variation {
+                let project = try ProjectJSON.decode(Data(edited.utf8))
+                #expect(project.clipEffects.first?.sound?.settings?.variation == variation, "\(written)")
+            } else {
+                #expect(throws: (any Error).self, "\(written)") { try ProjectJSON.decode(Data(edited.utf8)) }
+            }
+        }
+    }
+
     /// A variant weighs at most 262,144 (`ProjectScenes.weight`, UTF-8 bytes): the limit is read and saved, one more
     /// two-byte character is refused.
     @Test func theHeaviestVariantIsReadAndOneMoreCharacterIsNot() throws {

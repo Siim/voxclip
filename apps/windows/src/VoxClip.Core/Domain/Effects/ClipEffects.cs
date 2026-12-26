@@ -52,6 +52,12 @@ public static class ClipEffects
     };
     private static readonly string[] Positions = ["top", "center", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"];
 
+    /// <summary>A whole number however it is written (1, 1.0 or 1e0), as the Mac reads one; null for a fraction or a number past
+    /// the integers a double keeps.</summary>
+    private static long? WholeNumber(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) && Math.Floor(number) == number
+            && Math.Abs(number) <= 9_007_199_254_740_991 ? (long)number : null;
+
     /// <summary>The keys a kind writes besides id, clipId, kind, start and end; null for an unknown kind.</summary>
     public static string[]? KindKeys(string kind) => kind switch
     {
@@ -172,7 +178,7 @@ public static class ClipEffects
                     var settings = sound.GetProperty("settings");
                     Object(settings, GeneratedSettings);
                     foreach (var key in GeneratedSettings) Number(settings.GetProperty(key));
-                    Require(settings.GetProperty("variation").TryGetInt64(out _));
+                    Require(WholeNumber(settings.GetProperty("variation")) is not null);
                 }
                 else if (!bundled)
                     foreach (var key in new[] { "creator", "attribution", "sourceUrl" })
@@ -258,7 +264,8 @@ public static class ClipEffects
             var duration = sound.GetProperty("durationSeconds").GetDouble();
             var title = sound.GetProperty("title").GetString()!;
             var license = sound.GetProperty("license").GetString();
-            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.Length is >= 1 and <= 200);
+            // Unicode scalars, as the Mac counts them: a letter outside the BMP is one, not two UTF-16 units.
+            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.EnumerateRunes().Count() is >= 1 and <= 200);
             var length = end - start;
             if (timelineEdits)
             {
@@ -279,7 +286,7 @@ public static class ClipEffects
                 Require(range is { } kindRange && seconds >= kindRange.Min && seconds <= kindRange.Max && duration == seconds && license == "cc0");
                 Require(settings.GetProperty("brightness").GetDouble() is >= 0 and <= 1 && settings.GetProperty("pitchSemitones").GetDouble() is >= -12 and <= 12 &&
                     settings.GetProperty("pan").GetDouble() is >= -1 and <= 1 && settings.GetProperty("peakDb").GetDouble() is >= -60 and <= -1 &&
-                    settings.GetProperty("variation").GetInt64() is >= 0 and <= int.MaxValue);
+                    WholeNumber(settings.GetProperty("variation")) is >= 0 and <= int.MaxValue);
             }
             else
             {
