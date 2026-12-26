@@ -237,6 +237,8 @@ extension AgentChatSession {
     /// The looks a run takes at one clip's finished picture: the look after a proposal, and one after its correction.
     static let looksPerClip = 2
     static let finishNow = "Finish now: this request already looked at this clip's finished picture twice."
+    /// A look's result once Continue dropped its pictures, which never went out (review 2 of the finished picture, finding H).
+    static let notShownAfterContinue = "Not shown: the request was continued, so these frames were never sent. Look again to see them."
 
     /// A proposal a look may draw (scene plan, package 2, review cause 2): propose_timeline and a revision hand one to the
     /// run for each clip of each change they returned, and one for a clip whose pictures changed without a row (B-roll, a
@@ -559,6 +561,8 @@ extension AgentChatSession {
                 let finished = result.fields["picture"] == .string("finished")
                 if finished, let clipID = result.fields["clipId"]?.aiString { run.finishedLooks[clipID, default: 0] += 1 }
                 let clipTimes = result.fields["frames"]?.aiArray.filter { $0[ai: "shown"] != .bool(false) }.map { $0[ai: "clipSeconds"] } ?? []
+                let waiting = run.images.count
+                defer { if run.images.count > waiting { run.waitingLooks.append(run.results.count) } }
                 run.images += Array(result.images.prefix(4)).enumerated().compactMap { index, frame in
                     guard let jpeg = Data(base64Encoded: frame.jpeg) else { return nil }
                     let label: String

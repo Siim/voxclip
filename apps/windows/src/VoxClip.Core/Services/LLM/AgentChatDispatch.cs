@@ -511,8 +511,12 @@ public sealed partial class AgentChatSession
                     turn = turn with { Links = [.. turn.Links ?? [], link] };
                 }
                 if (tool == HarnessTool.ReadFrames)
+                {
+                    var waiting = run.Images.Count;
                     run.Images = [.. run.Images, .. (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
                         "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0))];
+                    if (run.Images.Count > waiting) run.WaitingLooks.Add(output);
+                }
                 if (tool == HarnessTool.ProposeTimeline)
                 {
                     output.Remove("pricedActions");

@@ -21974,6 +21974,7 @@ member VoxClip.Core.Services.LLM.AgentChatScope+WholeProject :: method public Ge
 member VoxClip.Core.Services.LLM.AgentChatScope+WholeProject :: method public ToString()
 member VoxClip.Core.Services.LLM.AgentChatScope+WholeProject :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatScope+WholeProject,VoxClip.Core.Services.LLM.AgentChatScope+WholeProject)
 member VoxClip.Core.Services.LLM.AgentChatScope+WholeProject :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatScope+WholeProject,VoxClip.Core.Services.LLM.AgentChatScope+WholeProject)
+member VoxClip.Core.Services.LLM.AgentChatSession :: field internal NotShownAfterContinue
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private EmptyArguments
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private ProposalNotSaved
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private Wire
@@ -22103,6 +22104,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteWith
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ContinueCoversLocked(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DigestAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DropHeldResumesLocked()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private DropWaitingPictures(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private EffectClipId(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private EffectId(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private EffectIsCensor(System.Text.Json.JsonElement)
@@ -22612,6 +22614,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Pen
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Results()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_SentMarks()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Steering()
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_WaitingLooks()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public .ctor(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Services.LLM.AgentAimBounds+Range,string,VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public get_Range()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public set_Range(VoxClip.Core.Services.LLM.AgentAimBounds+Range)

@@ -86,6 +86,31 @@ import VoxClipTestSupport
         #expect(session.project.agentThread?.turns.last?.summary == "It looks right.")
     }
 
+    /// Continue starts without pictures (review 2 of the finished picture, finding H): a look in the last budgeted step
+    /// waits, the project may change while the turn is paused, and Continue sends none of them; the look's result says
+    /// they weren't shown, so the chat looks again.
+    @Test func continueDropsTheWaitingPicturesAndSaysSo() async throws {
+        let host = Host()
+        let connector = ScriptedConnector(replies: [
+            Self.step("Adding the title.", [Self.propose]),
+            Self.step("Looking.", [Self.look()]),
+            Self.step("It looks right.", [], done: true),
+        ])
+        await connector.setImageSupport(true)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
+                                           stepBudget: 2, finishedFrames: host.draw)
+        session.context = .init(clipID: Self.clip)
+        await session.send(.init(text: "Name the point."))
+        guard case .budget = session.status else { Issue.record("Expected the step budget, got \(session.status)"); return }
+        try #require(await connector.requests.count == 2 && host.drawn.withLock { $0.count } == 1, "\(Self.log(session))")
+        await session.resume()
+        let requests = await connector.requests
+        try #require(requests.count == 3, "stopped at \(session.status) after \(Self.log(session))")
+        #expect(requests[2].images.isEmpty)
+        #expect(requests[2].instruction.contains(AgentChatSession.notShownAfterContinue))
+    }
+
     /// Two looks at one clip, the look and one after a correction; a third is refused with "Finish now" and draws nothing.
     /// Each look's pictures go with the next request only.
     @Test func aThirdLookAtOneClipIsRefusedAndEachLooksPicturesGoOnce() async throws {

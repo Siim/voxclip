@@ -54,6 +54,27 @@ public sealed class AgentChatLookPicturesTests
     private static string Log(AgentChatSession session) =>
         string.Join(" | ", session.Project.AgentThread!.Turns.Last().Steps.Select(step => $"{step.Tool} {step.Ok}: {step.Digest}"));
 
+    /// <summary>Continue starts without pictures (review 2 of the finished picture, finding H), as on the Mac: a look in the
+    /// last budgeted step waits, the project may change while the turn is paused, and Continue sends none of them; the
+    /// look's result says they weren't shown.</summary>
+    [Fact]
+    public async Task ContinueDropsTheWaitingPicturesAndSaysSo()
+    {
+        var connector = new ScriptedConnector(new JsonNode?[] { Reply("Reading.", false, ReadClips()), Reply("Looking.", false, Frames(0.2)), Reply("Done.", true) })
+            { SupportsImages = true };
+        var session = new AgentChatSession(await ProjectAsync(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 2,
+            decodeFrames: (_, times, _) => times.Select(time => new HarnessFrame(time, time, Convert.ToBase64String(new byte[] { 255, 216, 1, 255, 217 }))).ToArray());
+        await session.SendAsync(new("Look at the clip.", []), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        Assert.True(connector.Requests.Count == 2, Log(session));
+        await session.ResumeAsync(Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.True(connector.Requests.Count == 3, Log(session));
+        Assert.Empty(connector.Requests[2].Images);
+        Assert.Contains(AgentChatSession.NotShownAfterContinue, connector.Requests[2].Instruction);
+    }
+
     [Fact]
     public async Task ALooksPicturesGoWithTheNextRequestOnly()
     {

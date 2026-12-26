@@ -559,6 +559,8 @@ public enum BillingRecency {
         /// The pictures read_frames drew since the last request went out: they go with the next request and its retries,
         /// beside any marked message's own, and never again.
         var images: [LLMImage] = []
+        /// The places in `results` of the looks whose pictures wait in `images`.
+        var waitingLooks: [Int] = []
         /// The steers that went out in this run, rendered into each request after their marks are checked again.
         var steering: [AgentTurn.Request] = []
         var feedback: String? = nil
@@ -1582,6 +1584,7 @@ public enum BillingRecency {
                 continue
             }
             live.run.turn = current
+            dropWaitingPictures(live)
             syncResumeScope(live)
             resumes.append(live)
         }
@@ -1591,6 +1594,20 @@ public enum BillingRecency {
             scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, request: live.run.turn.request, scope: live.run.scope,
                                                            isResume: true, turnID: live.run.turn.id))
         }
+    }
+
+    /// Continue starts without pictures (review 2 of the finished picture, finding H): a look's pictures that waited for the
+    /// next request may show a project the creator changed while the turn was paused, so they are dropped and each such
+    /// look's result says it wasn't shown.
+    private func dropWaitingPictures(_ live: LiveRun) {
+        for index in live.run.waitingLooks where live.run.results.indices.contains(index) {
+            guard case .object(var entry) = live.run.results[index], case .object(var result)? = entry["result"] else { continue }
+            result["notShown"] = .string(Self.notShownAfterContinue)
+            entry["result"] = .object(result)
+            live.run.results[index] = .object(entry)
+        }
+        live.run.images = []
+        live.run.waitingLooks = []
     }
 
     /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
@@ -1619,6 +1636,7 @@ public enum BillingRecency {
                 continue
             }
             live.run.turn = current
+            dropWaitingPictures(live)
             syncResumeScope(live)
             valid.append(live)
         }
@@ -2508,6 +2526,7 @@ public enum BillingRecency {
                         }
                         // The look's pictures went out with this request and its retries; they never go again.
                         live.run.images = []
+                        live.run.waitingLooks = []
                     }
                     usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
@@ -2706,6 +2725,7 @@ public enum BillingRecency {
             let images = tool == .readFrames ? live.run.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
             // A live session gets a look's pictures in that tool's own result, once.
             live.run.images = []
+            live.run.waitingLooks = []
             return HarnessResult(output.aiObject ?? [:], images: images)
         }
         #if DEBUG
