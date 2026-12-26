@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import VoxClipCore
 import VoxClipSceneClient
 
@@ -69,6 +70,42 @@ public struct SceneAssets: Sendable {
         if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
         try manager.moveItem(at: staging, to: target)
         return digest
+    }
+
+    /// `check`, remembered while every file of the folder keeps its name, size and modification time, for the preview's
+    /// builds after each edit. An export checks the bytes again (`check`).
+    public func checkRemembered(_ digest: String) throws -> URL {
+        let url = folder(digest)
+        guard let signature = Self.signature(url) else { throw SceneAssetProblem.missing }
+        if let known = Self.remembered.withLock({ $0[url.path] }), known.signature == signature {
+            if let problem = known.problem { throw problem }
+            return url
+        }
+        do {
+            let checked = try check(digest)
+            Self.remembered.withLock { $0[url.path] = (signature, nil) }
+            return checked
+        } catch let problem as SceneAssetProblem {
+            Self.remembered.withLock { $0[url.path] = (signature, problem) }
+            throw problem
+        }
+    }
+
+    private static let remembered = Mutex<[String: (signature: String, problem: SceneAssetProblem?)]>([:])
+
+    /// Every file under `folder` with its size and modification time, in order; nil when the folder isn't there.
+    static func signature(_ folder: URL) -> String? {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue,
+              let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else {
+            return nil
+        }
+        var lines: [String] = []
+        for case let file as URL in files {
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            lines.append("\(file.path)|\(values?.fileSize ?? -1)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+        }
+        return lines.sorted().joined(separator: "\n")
     }
 
     /// The folder of `digest`, checked against it now.

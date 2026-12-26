@@ -14,11 +14,15 @@ import VoxClipSceneClient
 public final class SceneFrames: @unchecked Sendable {
     public let input: SceneRenderInput
     public let store: SceneFrameStore
-    /// One key per group (`input.groups`), each drawn as a small scene of its own.
+    /// One key per group (`input.groups`), each drawn as a small scene of its own; none when the helper is unavailable.
     public let keys: [SceneFrameKey]
+    /// Why the scene couldn't be shown when the composition was made (this Mac's OK, the folder, the helper), in words.
+    private let blocked: String?
+    /// Groups whose page broke a limit, by key, with the reason: in this process, for every composition that draws them.
+    private static let broken = Mutex<[String: String]>([:])
     let layers: [SceneLayer]
     let forPreview: Bool
-    private let helper: URL
+    private let helper: URL?
     private let recordings: [Masked]
     private let timeline: RenderTimeline
     private let speed: ClipSpeedTiming
@@ -35,13 +39,15 @@ public final class SceneFrames: @unchecked Sendable {
         let masks: PersonMasks
     }
 
-    private init(input: SceneRenderInput, store: SceneFrameStore, keys: [SceneFrameKey], forPreview: Bool, helper: URL,
-                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, masksLeases: [CacheKeyLease]) {
-        self.input = input; self.store = store; self.keys = keys; self.forPreview = forPreview; self.helper = helper
+    private init(input: SceneRenderInput, store: SceneFrameStore, keys: [SceneFrameKey], forPreview: Bool, helper: URL?,
+                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, masksLeases: [CacheKeyLease], blocked: String? = nil) {
+        self.input = input; self.store = store; self.keys = keys; self.forPreview = forPreview; self.helper = helper; self.blocked = blocked
         self.recordings = recordings; self.timeline = timeline; self.speed = speed
         layers = input.layers.map(Self.layer)
         leases = (keys.map { store.retain($0.value) }, masksLeases)
     }
+
+    static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
 
     static func layer(_ layer: ProjectScene.Layer) -> SceneLayer {
         switch layer { case .under: .under; case .behind: .behind; case .front: .front }
@@ -49,6 +55,21 @@ public final class SceneFrames: @unchecked Sendable {
 
     /// Whether the person masks matter: only `under` and `behind` go behind the person.
     var needsMasks: Bool { layers.contains(.under) || layers.contains(.behind) }
+
+    /// Why the scene can't be shown, in words, or nil (look change 4): not allowed on this Mac yet, its folder missing or
+    /// changed, the helper unavailable, or a page that broke a limit. The clip then plays exactly as without a scene:
+    /// no layers, its captions as always. Frames still on their way are no such reason.
+    public var problem: String? {
+        if let blocked { return blocked }
+        let broken = Self.broken.withLock { $0 }
+        return keys.lazy.compactMap { broken[$0.value] }.first
+    }
+
+    /// Notes that the page of `key` broke a limit (or its helper could not start), for every composition of it.
+    static func noteBroken(_ key: SceneFrameKey, _ error: SceneError) {
+        guard error.isLimit || { if case .helperUnavailable = error { true } else { false } }() else { return }
+        broken.withLock { $0[key.value] = error.description }
+    }
 
     /// The scene of a render, or nil without one. An export that can't use its scene fails here in plain words; a preview
     /// plays without it.
@@ -63,7 +84,16 @@ public final class SceneFrames: @unchecked Sendable {
     private static func make(_ input: SceneRenderInput, request: RenderRequest, helper locate: () throws -> URL) async throws -> SceneFrames {
         let helper: URL, identity: SceneHelperIdentity
         do { helper = try locate(); identity = try SceneHelperIdentity.of(helper) }
-        catch let error as SceneError { throw VoxClipError.exportFailed(error.description) }
+        catch let error as SceneError {
+            // A preview plays as without the scene and says why; an export fails here.
+            guard request.forPreview else { throw VoxClipError.exportFailed(error.description) }
+            return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: [], forPreview: true, helper: nil,
+                               recordings: [], timeline: request.timeline, speed: request.speedTiming, masksLeases: [], blocked: error.description)
+        }
+        let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
+        var blocked: String?
+        if !assets.isAllowed(input.asset) { blocked = Self.needsOK }
+        else { do { _ = try assets.checkRemembered(input.asset) } catch let problem as SceneAssetProblem { blocked = problem.description } }
         // A group's key knows nothing of where the group lies in the clip (look change 1).
         let keys = input.groups.map { group in
             SceneFrameKey(asset: input.asset, data: group.data, width: input.width, height: input.height, fps: input.fps,
@@ -88,7 +118,8 @@ public final class SceneFrames: @unchecked Sendable {
             }
         }
         return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: keys, forPreview: request.forPreview,
-                           helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming, masksLeases: leases)
+                           helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming, masksLeases: leases,
+                           blocked: blocked)
     }
 
     // MARK: Preparing
@@ -104,30 +135,29 @@ public final class SceneFrames: @unchecked Sendable {
         var stats = ScenePrepareStats()
         if let still, !input.shows(still) { progress?(1); return stats }
         let frames = still.map { [$0..<($0 + 1)] } ?? input.frames
+        guard let helper else { throw VoxClipError.exportFailed(blocked ?? "The scene helper could not start.") }
+        if let broken = problem, blocked == nil { throw VoxClipError.exportFailed(broken) }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
-        guard assets.isAllowed(input.asset) else {
-            throw VoxClipError.exportFailed("This clip's graphics need your OK before VoxClip draws them.")
-        }
+        guard assets.isAllowed(input.asset) else { throw VoxClipError.exportFailed(Self.needsOK) }
         do { _ = try assets.check(input.asset) } catch let problem as SceneAssetProblem { throw VoxClipError.exportFailed(problem.description) }
         // A job always holds every frame of its group, so each chunk is drawn whole.
         let jobs = zip(input.groups, keys).map { group, key in SceneDrawJob(key: key, folder: input.folder, frames: [0..<group.frames.count]) }
         let drawShare = needsMasks ? 0.5 : 1.0
         if let still, let g = input.group(of: still) {
-            do { try await drawAlone(still, job: jobs[g], local: still - input.groups[g].frames.lowerBound, stats: &stats) }
-            catch let error as SceneError { throw VoxClipError.exportFailed(error.description) }
+            do { try await drawAlone(still, job: jobs[g], local: still - input.groups[g].frames.lowerBound, helper: helper, stats: &stats) }
+            catch let error as SceneError { Self.noteBroken(jobs[g].key, error); throw VoxClipError.exportFailed(error.description) }
             progress?(drawShare)
         } else {
             let queue = SceneDrawQueue(store: store, helper: { [helper] in helper })
             let views = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 4))
             let total = Double(jobs.reduce(0) { $0 + $1.key.frameCount })
             var done = 0.0
-            do {
-                for job in jobs {
-                    let share = Double(job.key.frameCount) / max(1, total), base = done
-                    try await queue.draw(job, views: views) { p in progress?((base + p.fraction * share) * drawShare) }
-                    done += share
-                }
-            } catch let error as SceneError { throw VoxClipError.exportFailed(error.description) }
+            for job in jobs {
+                let share = Double(job.key.frameCount) / max(1, total), base = done
+                do { try await queue.draw(job, views: views) { p in progress?((base + p.fraction * share) * drawShare) } }
+                catch let error as SceneError { Self.noteBroken(job.key, error); throw VoxClipError.exportFailed(error.description) }
+                done += share
+            }
             stats.framesDrawn = queue.drawnFrames.withLock { $0 }
             stats.groupsDrawn = queue.drawnJobs.withLock { $0 }
             stats.sessionOpenSeconds = queue.openSeconds.withLock { $0 }
@@ -154,7 +184,7 @@ public final class SceneFrames: @unchecked Sendable {
 
     /// Draws rendered frame `n` (frame `local` of `job`) by itself for a still, unless its chunk is drawn or it was drawn
     /// alone already: the same bytes a chunk would hold, kept in memory only.
-    private func drawAlone(_ n: Int, job: SceneDrawJob, local: Int, stats: inout ScenePrepareStats) async throws {
+    private func drawAlone(_ n: Int, job: SceneDrawJob, local: Int, helper: URL, stats: inout ScenePrepareStats) async throws {
         let chunk = local / SceneFrameStore.framesPerFile
         guard job.key.layers.contains(where: { !store.hasChunk(job.key.value, $0, chunk: chunk) }),
               loose.withLock({ $0.frames[n] }) == nil else { return }
@@ -185,9 +215,10 @@ public final class SceneFrames: @unchecked Sendable {
 
     // MARK: Reading (the compositor)
 
-    /// The rendered frame a composition time shows, when it is inside a beat and the render has the scene's shape.
+    /// The rendered frame a composition time shows, when it is inside a beat, the render has the scene's shape and the
+    /// scene can be shown (`problem`); nil otherwise, and the frame is then exactly as without a scene.
     func frame(at time: CMTime, size: CGSize) -> Int? {
-        guard SceneRenderInput.shape(of: PixelSize(width: Int(size.width.rounded()), height: Int(size.height.rounded()))) == input.shape else {
+        guard problem == nil, SceneRenderInput.shape(of: PixelSize(width: Int(size.width.rounded()), height: Int(size.height.rounded()))) == input.shape else {
             return nil
         }
         let n = Int(ClipGrain.frameIndex(renderedSeconds: max(0, time.seconds), fps: input.fps))
@@ -209,7 +240,7 @@ public final class SceneFrames: @unchecked Sendable {
     /// One layer of frame `n` as a premultiplied picture over `output` (code values, no colour management), scaled from
     /// the size it was drawn at.
     func image(_ layer: SceneLayer, frame n: Int, output: CGSize) -> LayerImage {
-        guard layers.contains(layer), let g = input.group(of: n) else { return .none }
+        guard layers.contains(layer), let g = input.group(of: n), keys.indices.contains(g) else { return .none }
         switch store.frame(keys[g].value, layer, n - input.groups[g].frames.lowerBound) ?? loose.withLock({ $0.frames[n]?[layer] }) {
         case nil: return .missing
         case .empty?: return .none

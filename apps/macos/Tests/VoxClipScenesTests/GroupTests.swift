@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import Testing
 import VoxClipCore
@@ -83,5 +84,34 @@ struct SceneGroupTests {
         let opens = first.sessionOpenSeconds
         print(String(format: "a session per group: %d opens, %.2f s median, %.2f s max; %d frames in %.1f s; load %@",
                      opens.count, median(opens), opens.max() ?? 0, first.framesDrawn, first.seconds, SceneDrawTests.load()))
+    }
+
+    /// Look change 4: a page that breaks a limit gives the clip back, captions and all, for every composition of its group.
+    @Test func aPageThatBreaksALimitGivesTheClipBack() async throws {
+        let data = ScenesFixture.temporary("data")
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        let digest = try assets.store(ScenesFixture.page("runaway"))
+        try assets.allow(digest)
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 48_000, kept: [MediaInterval(startSample: 0, endSample: 48_000)])
+        var request = RenderRequest(sourceURL: URL(fileURLWithPath: "/nowhere.mov"), plan: plan,
+                                    output: OutputSpec(size: PixelSize(width: 540, height: 960), fps: 30, videoBitrate: 1))
+        request.forPreview = true
+        request.scene = SceneRenderInput(sceneId: "scene-1", asset: digest, folder: SceneRenderInput.folder(asset: digest, dataRoot: data),
+                                         cache: data.appendingPathComponent("Cache", isDirectory: true), layers: [.front], shape: .portrait,
+                                         beats: [SceneBeatTime(id: "b", start: 0, end: 0.2)],
+                                         groups: [SceneGroup(frames: 0..<6, beats: [SceneBeatTime(id: "b", start: 0, end: 0.2)],
+                                                             data: ScenesFixture.json(["mode": "loop"]))],
+                                         fps: 30, frameCount: 30, width: 1080, height: 1920, captions: .hidden)
+        let scene = try #require(try await SceneFrames.make(request))
+        #expect(scene.problem == nil && scene.hidesCaptions(at: CMTime(value: 3, timescale: 30), size: CGSize(width: 540, height: 960)))
+        await #expect { try await scene.prepare(still: 3) } throws: { error in
+            guard case VoxClipError.exportFailed(let words) = error else { return false }
+            return words == "At frame 3, seek used more than 1 s of processor time. VoxClip stopped the page."
+        }
+        let again = try #require(try await SceneFrames.make(request))
+        for s in [scene, again] {
+            #expect(s.problem == "At frame 3, seek used more than 1 s of processor time. VoxClip stopped the page.")
+            #expect(!s.hidesCaptions(at: CMTime(value: 3, timescale: 30), size: CGSize(width: 540, height: 960)))
+        }
     }
 }

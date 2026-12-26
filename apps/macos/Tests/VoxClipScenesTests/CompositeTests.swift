@@ -233,6 +233,27 @@ struct SceneCompositeTests {
         print(String(format: "a still that waits: %.1f s for one frame (load %@)", took, SceneDrawTests.load()))
     }
 
+    /// Look change 4 in pictures: a scene this Mac no longer allows leaves the preview's frames and stills exactly as
+    /// without it, even with its frames in the cache.
+    @Test func aSceneThatCantBeShownLeavesTheFrameAsItWas() async throws {
+        let other = ScenesFixture.temporary("data")
+        let assets = SceneAssets(root: other.appendingPathComponent("Scenes", isDirectory: true))
+        try assets.allow(try assets.store(ScenesFixture.page("good")))
+        var request = try await Self.request(layers: [.front], dataFolder: other)
+        try await #require(try await CompositionBuilder().build(request).scene).prepare()
+        // The permission goes (the list is this Mac's, never the project's).
+        try Data(#"{"schema":"voxclip-scene-allow/1","digests":[]}"#.utf8).write(to: assets.allowList)
+        request.forPreview = true
+        var plain = request
+        plain.scene = nil
+        let preview = try await CompositionBuilder().build(request)
+        #expect(preview.scene?.problem == "This clip's graphics need your OK before VoxClip draws them.")
+        let frames = try await Self.frames(preview, [45]), without = try await Self.frames(CompositionBuilder().build(plain), [45])
+        #expect(frames[45] != nil && frames[45] == without[45])
+        let still = try await ClipStillFrame.capture(preview, renderedSeconds: 45.0 / 30)
+        #expect(try Self.bytes(await still.still(colorOf: nil, waitsForScene: true)) == without[45])
+    }
+
     /// No scene: no helper, no drawn frames, no masks. A scene with only `front` needs no masks.
     @Test func aClipWithoutASceneCostsNothing() async throws {
         let data = ScenesFixture.temporary("data")

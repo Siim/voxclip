@@ -48,3 +48,35 @@ extension SceneCaptionTests {
         #expect(!hidden.hidesCaptions(at: Self.at(30), size: CGSize(width: 960, height: 540)), "no scene in another shape")
     }
 }
+
+extension SceneCaptionTests {
+    /// Look change 4: a scene that can't be shown takes nothing away; frames on their way are no such reason.
+    @Test func aSceneThatCantBeShownTakesNothingAway() async throws {
+        let (waiting, data) = try await Self.scene()
+        #expect(waiting.problem == nil && waiting.hidesCaptions(at: Self.at(30), size: Self.size), "nothing drawn yet: still hidden inside the beat")
+        let (unallowed, _) = try await Self.scene(allow: false)
+        #expect(unallowed.problem == "This clip's graphics need your OK before VoxClip draws them.")
+        #expect(!unallowed.hidesCaptions(at: Self.at(30), size: Self.size) && unallowed.frame(at: Self.at(30), size: Self.size) == nil)
+        await #expect(throws: VoxClipError.exportFailed("This clip's graphics need your OK before VoxClip draws them.")) { try await unallowed.prepare() }
+        // The folder changed, then gone.
+        let folder = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true)).folder(try SceneAssets.digest(of: ScenesFixture.page("good")))
+        try Data("changed".utf8).write(to: folder.appendingPathComponent("note.txt"))
+        let (changed, _) = try await Self.scene(data: data, store: false)
+        #expect(changed.problem == "The scene's files changed since it was made." && !changed.hidesCaptions(at: Self.at(30), size: Self.size))
+        try FileManager.default.removeItem(at: folder)
+        let (gone, _) = try await Self.scene(data: data, store: false)
+        #expect(gone.problem == "The scene's files are not on this Mac." && !gone.hidesCaptions(at: Self.at(30), size: Self.size))
+        // The helper unavailable.
+        let (noHelper, _) = try await Self.scene(helper: { throw SceneError.helperUnavailable("there is no voxclip-scene here.") })
+        #expect(noHelper.problem == "The scene helper could not start: there is no voxclip-scene here." && !noHelper.hidesCaptions(at: Self.at(30), size: Self.size))
+        // A page that broke a limit, for every composition of its group.
+        let (broke, _) = try await Self.scene(extra: ["case": "broken"])
+        SceneFrames.noteBroken(broke.keys[0], .seekTimeout(frame: 3, seconds: 1))
+        let (again, _) = try await Self.scene(extra: ["case": "broken"])
+        for scene in [broke, again] {
+            #expect(scene.problem == "At frame 3, seek used more than 1 s of processor time. VoxClip stopped the page.")
+            #expect(!scene.hidesCaptions(at: Self.at(30), size: Self.size))
+        }
+        #expect(waiting.problem == nil, "another group's page is not affected")
+    }
+}
