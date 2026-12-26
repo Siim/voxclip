@@ -194,6 +194,12 @@ public final class SceneFrames: @unchecked Sendable {
         return input.shows(n) ? n : nil
     }
 
+    /// Whether VoxClip's own captions stay out of the frame at composition time `time` (look change 3): only inside a
+    /// beat of a scene that draws its words itself. Outside the beats they show as always.
+    func hidesCaptions(at time: CMTime, size: CGSize) -> Bool {
+        input.captions == .hidden && frame(at: time, size: size) != nil
+    }
+
     enum LayerImage {
         case none
         case missing

@@ -386,8 +386,9 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 finishMarked(buffer)
             } else { request.finish(with: error) }
         }
-        if instruction.scene?.input.captions == .hidden {
-            // The clip's scene draws its own words (doc/spec/scenes.md section 18); the disclosure still shows.
+        if instruction.scene?.hidesCaptions(at: request.compositionTime, size: request.renderSize) == true {
+            // The clip's scene draws its own words while its graphics show (doc/spec/scenes.md section 18); the disclosure
+            // still shows.
             finishMarked(output)
             return
         }

@@ -55,7 +55,7 @@ max_lanes=4
 # swift-scene. Both run one test at a time (doc/spec/scenes.md section 16).
 scene_fast='VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
 # The drawn-frame cache (VoxClipScenesTests): its files, keys and folders without a page; SceneDrawTests draws pages.
-scenes_fast='VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests|SceneRenderInputTests)'
+scenes_fast='VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests|SceneRenderInputTests|SceneCaptionTests)'
 
 while IFS= read -r name; do
   case "$name" in VOXCLIP_*) [[ $name == VOXCLIP_CI_PYTHON ]] || unset "$name" ;; esac
