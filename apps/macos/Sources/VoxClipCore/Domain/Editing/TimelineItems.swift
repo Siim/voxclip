@@ -2,11 +2,13 @@ import Foundation
 
 public enum TimelineItemID: Hashable, Sendable {
     case effect(String), footage(String), motion(String), music(String), clip(String), part(String), contextDemo(String), voice(String)
+    /// A beat of the clip's scene, by its id (doc/spec/scenes.md section 18): read-only here, its times follow its words.
+    case scene(String)
 
     public var value: String {
         switch self {
         case .effect(let id), .footage(let id), .motion(let id), .music(let id), .clip(let id), .part(let id),
-             .contextDemo(let id), .voice(let id): id
+             .contextDemo(let id), .voice(let id), .scene(let id): id
         }
     }
 }
@@ -139,6 +141,7 @@ struct TimelineEntry {
         case "videoStack": "video stack"
         case "colourLook": "look"
         case "speedForPart": "speed change"
+        case "scene": "graphics"
         default: kind
         }
     }
@@ -198,6 +201,17 @@ struct TimelineEntries {
                 result.append(.init(id: .contextDemo(placement.id), kind: "contextDemo", lane: .pictures,
                                     span: .init(start: start, end: start + placement.editedEndSeconds - placement.editedStartSeconds),
                                     ownLength: true))
+            }
+        }
+        // One item per beat of the clip's scene, on the titles' lane and drawn as they are: from its first word's start
+        // to its last word's end with its offsets, on the source clock.
+        if let scene = ProjectScenes.scene(of: scope, in: project), scene.enabled {
+            let words = Dictionary(clock.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for beat in scene.beats {
+                guard let first = words[beat.firstWordId], let last = words[beat.lastWordId] else { continue }
+                let start = max(0, first.start + beat.startOffset), end = last.end + beat.endOffset
+                guard end > start else { continue }
+                result.append(.init(id: .scene(beat.id), kind: "scene", lane: .titles, span: .init(start: start, end: end)))
             }
         }
         for segment in project.voiceLab.segments where segment.enabled {

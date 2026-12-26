@@ -71,6 +71,35 @@ import Testing
         #expect(try JSONProjectStore.decode(JSONProjectStore.encode(both)).scenes == [scene, second])
     }
 
+    /// The timeline gets one item per beat, on the titles' lane, from its words; it follows them and can't be dragged.
+    @Test func eachBeatIsATimelineItemThatFollowsItsWords() throws {
+        var project = try Self.golden()
+        func items(_ project: Project) throws -> [TimelineItem] {
+            let plan = try RenderCallerInputs.editPlan(project: project, clipID: "clip-main")
+            return TimelineItems.layout(project: project, plan: plan, scope: "clip-main", axis: .edited).items.filter { if case .scene = $0.id { true } else { false } }
+        }
+        let beats = try items(project)
+        #expect(beats.map(\.id) == [.scene("intro"), .scene("chart")] && beats.allSatisfy { $0.lane == .titles && $0.kind == "scene" })
+        // intro: w2 (0.5 s) - 0.2 to w4's end (2.0 s) + 0.3; chart: w9 (4.0 s) to w12's end (6.0 s) + 0.5.
+        let spans = beats.map { $0.editedIntervals.map { [$0.start, $0.end] } }
+        #expect(spans == [[[0.3, 2.3]], [[4.0, 6.5]]], "\(spans)")
+        // A cut before the chart moves it with its words.
+        project.edits.cutWordIds = ["w6"]
+        let moved = try items(project)
+        #expect(moved.last?.editedIntervals.map { [$0.start, $0.end] } == [[3.5, 6.0]], "\(moved.map(\.editedIntervals))")
+        let twoPlan = try RenderCallerInputs.editPlan(project: project, clipID: "clip-two")
+        #expect(!TimelineItems.layout(project: project, plan: twoPlan, scope: "clip-two", axis: .edited).items.contains { if case .scene = $0.id { true } else { false } },
+                "the other clip has no beats")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: "clip-main")
+        guard case .failure(let refusal) = TimelineEdits.apply(.move(items: [.scene("chart")], toAnchor: 1), project: project, plan: plan, scope: "clip-main") else {
+            Issue.record("a beat moved by hand"); return
+        }
+        #expect(refusal.copy == "These graphics follow their words: cut or restore the words to move them.")
+        var off = project
+        off.scenes[0].enabled = false
+        #expect(try items(off).isEmpty, "switched off: no items")
+    }
+
     @Test func aSceneEditThatCantBeMadeSaysWhy() throws {
         let golden = try Self.golden()
         let scene = try #require(golden.scenes.first)
@@ -93,4 +122,5 @@ import Testing
         #expect(refusal(.setVariant(clipId: "clip-main", shape: .square, data: heavy))?.hasPrefix("These graphics can't be kept in the project: scenes/0/variants/1:1") == true,
                 "\(String(describing: refusal(.setVariant(clipId: "clip-main", shape: .square, data: heavy))))")
     }
+
 }

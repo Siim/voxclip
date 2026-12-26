@@ -59,6 +59,8 @@ private struct TimelineReducer {
     static let noItem = TimelineEditRefusal("Select an item on this timeline.")
     static let invalidTime = TimelineEditRefusal("Enter a valid time.")
     static let readOnly = TimelineEditRefusal("This item is read-only.")
+    /// A scene's beat: its times come from its words (doc/spec/scenes.md section 18).
+    static let followsWords = TimelineEditRefusal("These graphics follow their words: cut or restore the words to move them.")
     static let invalid = TimelineEditRefusal("This edit would make the item invalid.")
 
     var project: Project
@@ -246,6 +248,7 @@ private struct TimelineReducer {
     }
 
     func requireEditable(_ item: TimelineEntry) throws {
+        if item.kind == "scene" { throw Self.followsWords }
         if item.lane == .video || item.kind == "contextDemo" || item.lane == .voice { throw Self.readOnly }
     }
 
