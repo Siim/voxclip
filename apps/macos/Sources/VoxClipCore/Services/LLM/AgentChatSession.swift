@@ -397,6 +397,8 @@ public enum BillingRecency {
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
     /// Draws `read_frames`' finished picture through the export's route; the Mac app supplies it.
     let finishedFrames: HarnessFinishedDraw?
+    /// Where pages are checked and stored (scene plan package 5): the app's `SceneToolHost`; nil where none can be made.
+    let sceneHost: HarnessSceneHost?
     let music: HarnessMusicLibrary?
     let check: (@Sendable (Project, String, [String]) async throws -> JSONValue)?
     private let delay: @Sendable (Duration) async throws -> Void
@@ -705,6 +707,7 @@ public enum BillingRecency {
                 stepBudget: Int = 8, context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                 finishedFrames: HarnessFinishedDraw? = nil,
+                sceneHost: HarnessSceneHost? = nil,
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
@@ -712,6 +715,7 @@ public enum BillingRecency {
                 agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.provider = provider
         self.finishedFrames = finishedFrames
+        self.sceneHost = sceneHost
         // It starts unbound: only an idle → busy edge reads the provider (#112).
         connector = UnboundConnector(reason: ""); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
         self.agentWorkers = agentWorkers
@@ -732,6 +736,7 @@ public enum BillingRecency {
                             context: Context = .init(), projectURL: URL? = nil,
                             decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                             finishedFrames: HarnessFinishedDraw? = nil,
+                            sceneHost: HarnessSceneHost? = nil,
                             music: HarnessMusicLibrary? = nil,
                             check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                             now: @Sendable @escaping () -> Date = { Date() },
@@ -741,7 +746,7 @@ public enum BillingRecency {
                                      defaultMode: defaultMode)
         try self.init(project: project, shared: shared, provider: { .bound(fixed, connector) }, stepBudget: stepBudget,
                       context: context, projectURL: projectURL, decodeFrames: decodeFrames, finishedFrames: finishedFrames,
-                      music: music, check: check,
+                      sceneHost: sceneHost, music: music, check: check,
                       now: now, delay: delay, agentWorkers: agentWorkers)
     }
 

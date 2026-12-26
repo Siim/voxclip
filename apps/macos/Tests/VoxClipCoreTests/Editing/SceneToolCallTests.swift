@@ -13,11 +13,13 @@ import VoxClipTestSupport
         let folders = Mutex<[String: [String: Data]]>([:])
         let drafts = Mutex<[SceneDraft]>([])
         let refusal: String?
+        let report: String
         let choices: [ScenePictureChoice]
 
-        init(refusal: String? = nil, choices: [ScenePictureChoice] = [.init(id: "own-picture-1", kind: .own, width: 800, height: 600)],
+        init(refusal: String? = nil, report: String = "9:16: Passes.",
+             choices: [ScenePictureChoice] = [.init(id: "own-picture-1", kind: .own, width: 800, height: 600)],
              folders: [String: [String: Data]] = [:]) {
-            self.refusal = refusal; self.choices = choices
+            self.refusal = refusal; self.report = report; self.choices = choices
             self.folders.withLock { $0 = folders }
         }
 
@@ -33,7 +35,7 @@ import VoxClipTestSupport
                 let digest = SHA256.hash(data: Data(files.keys.sorted().map { $0 + String(decoding: files[$0]!, as: UTF8.self) }.joined().utf8))
                     .map { String(format: "%02x", $0) }.joined()
                 folders.withLock { $0[digest] = files }
-                return .made(digest: digest, report: "9:16: Passes.")
+                return .made(digest: digest, report: report)
             })
         }
     }
@@ -84,6 +86,27 @@ import VoxClipTestSupport
         #expect(answer.result[ai: "label"] == .string("Graphics: 1 moment"))
         #expect(answer.result[ai: "check"] == .string("9:16: Passes."))
         #expect(answer.project?.scenes.first { $0.clipId == "clip-main" } == project.scenes.first, "the other clip's scene stays")
+    }
+
+    /// The lead's point 1 of step 3: a page with no data for the shape the clip renders at doesn't show, and the answer says so.
+    @Test func theAnswerSaysWhenThePageDoesntShow() async throws {
+        var project = try Self.project()
+        #expect(try await Self.call(.writeScene, Self.page, project, Host()).result[ai: "check"] == .string("9:16: Passes."))
+        project.export.aspect = .source
+        #expect(try await Self.call(.writeScene, Self.page, project, Host()).result[ai: "check"]
+            == .string("9:16: Passes.\nThe clip renders at 16:9; this page has data for 9:16 only, so it doesn't show."))
+        project.export.aspect = .portrait
+        project.clipControls = [ProjectClipControls(clipId: "clip-two", shape: .square)]
+        #expect(try await Self.call(.writeScene, Self.page, project, Host()).result[ai: "check"]
+            == .string("9:16: Passes.\nThe clip renders at 1:1; this page has data for 9:16 only, so it doesn't show."))
+    }
+
+    /// The lead's point 3 of step 3: whenever the answer quotes the page, the fixed notice comes first.
+    @Test func quotedPageTextComesAfterTheNotice() async throws {
+        let warning = "9:16: Passes. Warning: The text \u{201C}HOURS\u{201D} is drawn 14 px high."
+        #expect(try await Self.call(.writeScene, Self.page, try Self.project(), Host(report: warning)).result[ai: "check"]
+            == .string(SceneTools.pageNotice + "\n" + warning))
+        #expect(try await Self.call(.writeScene, Self.page, try Self.project(), Host()).result[ai: "check"] == .string("9:16: Passes."))
     }
 
     /// Decision 2: with errors nothing is proposed, and the answer is the checker's report.
@@ -148,8 +171,14 @@ import VoxClipTestSupport
         // A value outside the beats can show in every beat: all of them are checked.
         let colors = JSONValue.object(["clipId": .string("clip-main"),
                                        "set": .array([.object(["shape": .string("16:9"), "pointer": .string("/colors/text"), "value": .string("#000000")])])])
-        _ = try await Self.call(.editScene, colors, try #require(second.project), host)
+        let third = try await Self.call(.editScene, colors, try #require(second.project), host)
         #expect(host.drafts.withLock { $0.last?.check } == .beats(["intro", "chart"]))
+        // A new picture may show in any beat: their frames are checked, still without the values pass (lead, step 2).
+        let picture = JSONValue.object(["clipId": .string("clip-main"),
+                                        "pictures": .array([.object(["id": .string("own-picture-1"), "name": .string("pictures/desk.png")])])])
+        _ = try await Self.call(.editScene, picture, try #require(third.project), host)
+        #expect(host.drafts.withLock { $0.last?.check } == .beats(["intro", "chart"]))
+        #expect(host.drafts.withLock { $0.last?.pictures } == [.init(id: "own-picture-1", name: "pictures/desk.png")])
     }
 
     @Test func editsAreRefusedInWords() async throws {

@@ -2,8 +2,10 @@ import Foundation
 
 enum AgentPatchPath {
     enum Token: Hashable { case key(String), member(String) }
-    static let roots: Set<String> = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"]
-    static let optionalCollections: Set<String> = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"]
+    /// `scenes` (scene plan package 5) holds each clip's graphics by id: a new or removed scene is one patch with the whole
+    /// entry, an edit of one value a patch on that value's path.
+    static let roots: Set<String> = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export", "scenes"]
+    static let optionalCollections: Set<String> = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "scenes"]
     static let voiceUses: Set<String> = ["segments", "cleanAudio", "wholeClipRevoices"]
 
     static func escape(_ string: String) -> String {

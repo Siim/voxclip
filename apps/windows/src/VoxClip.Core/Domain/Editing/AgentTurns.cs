@@ -1032,6 +1032,7 @@ public static class AgentTurns
                 MotionCues = roots.Contains("motionCues") ? rebased.MotionCues : snapshot.MotionCues,
                 CaptionTranslations = roots.Contains("captionTranslations") ? rebased.CaptionTranslations : snapshot.CaptionTranslations,
                 VoiceLab = roots.Contains("voiceLab") ? rebased.VoiceLab : snapshot.VoiceLab,
+                Scenes = roots.Contains("scenes") ? rebased.Scenes : snapshot.Scenes,
             };
         };
     }

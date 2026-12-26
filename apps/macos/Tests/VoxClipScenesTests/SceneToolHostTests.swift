@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import ImageIO
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -66,7 +68,50 @@ struct SceneToolHostTests {
         #expect(report.contains("Nothing was proposed: the page has problems at 9:16."))
         #expect(report.contains("Fix this first: ") && report.contains("Also: "))
         #expect(report.contains("logo.png") && report.contains("outside every data-layer"))
+        // The page's random host is no part of the file it asked for (lead, step 3): "logo.png" is enough.
+        #expect(report.contains("\u{201C}logo.png\u{201D}") && !report.contains("scene://") && !report.contains("/logo.png"))
         #expect(Self.stored(root).isEmpty)
+        #expect(SceneTools.pageNotice == PageText.notice, "Core quotes with the scene client's notice")
+    }
+
+    /// The lead's point 4 of step 3: the creator's own picture is read through the renderer's own check (its place, a
+    /// regular file, its size and digest), decoded at its own size; a file swapped since it was captured is refused.
+    @Test func theCreatorsPictureIsReadThroughTheRenderersCheck() async throws {
+        let root = ScenesFixture.temporary("data")
+        var project = try Self.project()
+        // A phone recording, 144 x 256 stored with a quarter turn: 256 x 144 upright.
+        let still = try Data(contentsOf: ScenesFixture.shared.appendingPathComponent("fixtures/media/recording-0010.mp4"))
+        let relative = try ContextDemoAsset.relativePath(projectId: project.id, assetId: "capture")
+        let file = root.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try still.write(to: file)
+        let asset = ContextDemoAsset(id: "capture", requestId: "request", target: .init(kind: .desktopApp, displayName: "Demo", locator: "org.voxclip.demo"),
+                                     relativePath: relative, sha256: SHA256.hash(data: still).map { String(format: "%02x", $0) }.joined(),
+                                     durationSeconds: 1, pixelWidth: 256, pixelHeight: 144, byteSize: Int64(still.count),
+                                     createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let timeline = try RenderCallerInputs.timeline(project: project)
+        let document = try ContextDemoDocument(project: project, planId: "plan", timeline: timeline)
+            .placing(asset: asset, placement: .init(id: "placement", assetId: asset.id, source: .init(start: 0.2, end: 0.5), editedStartSeconds: 3),
+                     expectedRevision: 0)
+        project = try ContextDemoProject.setting(document, in: project, timeline: timeline)
+        var draft = Self.draft(["index.html": Self.page])
+        draft.pictures = [.init(id: "capture", name: "pictures/shot.png")]
+        let host = Self.host(root)
+        let made = try await host.make(draft, project)
+        guard case .made(let digest, _) = made else { Issue.record("expected a page, got \(made)"); return }
+        let png = root.appendingPathComponent("Scenes/\(digest)/pictures/shot.png")
+        let source = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(properties[kCGImagePropertyPixelWidth] as? Int == 256 && properties[kCGImagePropertyPixelHeight] as? Int == 144, "upright, at its own size")
+        var swapped = still
+        swapped[swapped.count - 1] ^= 0xFF
+        try swapped.write(to: file)
+        do {
+            let again = try await host.make(draft, project)
+            Issue.record("a swapped picture was read: \(again)")
+        } catch {
+            #expect(error.localizedDescription == "Picture capture couldn't be read: it changed or is missing. Capture it again in VoxClip.")
+        }
     }
 
     /// The hostile page tries every way out (shared/fixtures/scenes/pages/seal): written through the tools it is refused.

@@ -8,8 +8,9 @@ namespace VoxClip.Core.Domain.Editing;
 internal static class AgentPatchPath
 {
     internal readonly record struct Token(string Name, bool Member = false);
-    internal static readonly string[] Roots = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"];
-    internal static readonly string[] OptionalCollections = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"];
+    internal static readonly string[] Roots = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export", "scenes"];
+    // "scenes" (scene plan package 5): each clip's graphics by id, as on the Mac, so a project with a scene row opens here.
+    internal static readonly string[] OptionalCollections = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "scenes"];
     internal static readonly string[] VoiceUses = ["segments", "cleanAudio", "wholeClipRevoices"];
     private static readonly Token Order = new("@order");
     private static readonly JsonElement Null = JsonSerializer.SerializeToElement((string?)null, AgentJsonStringContext.Default.String);

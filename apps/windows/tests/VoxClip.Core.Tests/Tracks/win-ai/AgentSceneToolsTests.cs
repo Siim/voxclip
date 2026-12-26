@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
@@ -126,5 +127,31 @@ public sealed class AgentSceneToolsTests
             Assert.Contains(AgentChatPrompt.Text(JsonValue.Create(root.GetProperty("unknownWhenOff").GetString()!.Replace("{tool}", tool))!), off);
             Assert.DoesNotContain("VoxClip for Mac", off);
         }
+    }
+
+    /// <summary>Step 3: <c>scenes</c> is a patch root by id, as on the Mac, so a project whose chat changed graphics opens here
+    /// and its Undo works: a new scene is one patch with the whole entry, an edit of one value a patch on that value's path.</summary>
+    [Fact]
+    public void ScenesArePatchedByIdAsOnTheMac()
+    {
+        var text = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "scenes", "v11-project.voxclip"));
+        var project = ProjectSerialization.Deserialize(text);
+        var scene = JsonNode.Parse(project.Scenes[0].GetRawText())!;
+        scene["variants"]!["9:16"]!["beats"]![0]!["text"] = "WE DID IT";
+        var edited = project with { Scenes = [JsonSerializer.SerializeToElement(scene)] };
+        Assert.Equal(["/scenes[id=scene-1]/variants/9:16/beats[id=intro]/text"],
+            AgentTurns.Change(project, edited, "c1", "Graphics: 2 moments", "Agent edit")!.Patch.Select(patch => patch.Path));
+        Assert.Equal(["/scenes[id=scene-1]"],
+            AgentTurns.Change(project with { Scenes = [] }, project, "c2", "Graphics: 2 moments", "Agent edit")!.Patch.Select(patch => patch.Path));
+
+        // A Mac row that changed a scene's word: the project loads and Undo gives the word back.
+        var document = JsonNode.Parse(text)!;
+        document["agentThread"]!["turns"]![0]!["changes"]!.AsArray().Add(JsonNode.Parse("""
+            {"id": "graphics", "label": "Graphics: 2 moments", "undoName": "Agent edit", "state": "applied", "clipId": "clip-main", "version": 1,
+             "patch": [{"path": "/scenes[id=scene-1]/variants/9:16/beats[id=intro]/text", "before": "WE DID IT", "after": "WE MADE IT"}]}
+            """));
+        var withRow = ProjectSerialization.Deserialize(document.ToJsonString());
+        var undone = AgentTurns.Undo(withRow, AgentTurns.PlanUndo(withRow, "t1", "graphics"), confirmed: true);
+        Assert.Equal("WE DID IT", undone.Scenes[0].GetProperty("variants").GetProperty("9:16").GetProperty("beats")[0].GetProperty("text").GetString());
     }
 }

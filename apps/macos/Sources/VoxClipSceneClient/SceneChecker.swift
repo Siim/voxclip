@@ -76,6 +76,16 @@ public enum SceneChecker {
     static let magenta = "#ff00ff"
     static func q(_ s: String) -> String { PageText.quote(s) }
 
+    /// A file the page asked for as its path in the scene's folder: `scene://<random host>/logo.png` is "logo.png", since the
+    /// host is new each time and means nothing to the page's author. Any other address stays as it was.
+    static func folderPath(_ address: String) -> String {
+        guard address.hasPrefix("scene://") else { return address }
+        let rest = address.dropFirst("scene://".count)
+        guard let slash = rest.firstIndex(of: "/") else { return "" }
+        let path = String(rest[rest.index(after: slash)...])
+        return path.removingPercentEncoding ?? path
+    }
+
     public static func check(_ spec: SceneSpec, helper: URL, options: SceneCheckOptions = SceneCheckOptions(),
                              limits: SceneLimits = .standard) async -> SceneCheckReport {
         let t0 = ProcStats.now()
@@ -187,7 +197,7 @@ public enum SceneChecker {
                     add(.error, "forbidden.cssAnimation", "At frame \(n), CSS animations or transitions are running. They follow the clock, not the frame number; compute every value from the frame in seek(frame).", frame: n)
                 }
                 if let c = probe.counters { mergeCounters(c, add: add) }
-                for u in probe.refused { add(.error, "missingFile", "The page asked for \(q(u.replacingOccurrences(of: "scene://", with: ""))), which is not a file in the scene folder.") }
+                for u in probe.refused { add(.error, "missingFile", "The page asked for \(q(Self.folderPath(u))), which is not a file in the scene folder.") }
                 for d in probe.denied { add(.error, "navigation", "The page tried to leave or open something: \(q(d)).") }
                 for v in (probe.dom["violations"] as? [String] ?? []) { add(.error, "blocked", "The page tried to load something that isn't allowed (\(q(v))). A scene can only use files in its own folder.") }
                 r.framesChecked.append(n)

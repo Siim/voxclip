@@ -41,8 +41,13 @@ public enum SceneToolHost {
             .map { ($0.path, $0.data) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// A picture the clip may use and where its bytes are.
-    struct Source { let choice: ScenePictureChoice; let file: URL; let still: Bool }
+    /// A picture the clip may use and where its bytes are: an illustration's PNG, or one of the creator's own stills, read
+    /// as the renderer reads it.
+    struct Source {
+        enum Origin { case illustration(URL), own(ContextDemoAsset, projectID: String, root: URL) }
+        let choice: ScenePictureChoice
+        let origin: Origin
+    }
 
     static func sources(_ project: Project, clipID: String, root: URL) -> [Source] {
         var sources: [Source] = []
@@ -50,11 +55,11 @@ public enum SceneToolHost {
         for effect in project.clipEffects where effect.clipId == clipID && effect.kind == .illustration {
             guard let file = effect.imageFile, let size = pngSize(illustrations.appendingPathComponent(file)) else { continue }
             sources.append(.init(choice: .init(id: effect.id, kind: .illustration, width: size.width, height: size.height),
-                                 file: illustrations.appendingPathComponent(file), still: false))
+                                 origin: .illustration(illustrations.appendingPathComponent(file))))
         }
         for asset in project.contextDemo?.assets ?? [] {
             sources.append(.init(choice: .init(id: asset.id, kind: .own, width: asset.pixelWidth, height: asset.pixelHeight),
-                                 file: root.appendingPathComponent(asset.relativePath), still: true))
+                                 origin: .own(asset, projectID: project.id, root: root)))
         }
         return sources
     }
@@ -70,10 +75,29 @@ public enum SceneToolHost {
         return (width, height)
     }
 
-    /// A PNG of `source` at its own size: an illustration's own PNG, or the first frame of a still.
-    static func png(_ source: Source) async throws -> Data {
-        guard source.still else { return try Data(contentsOf: source.file) }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source.file))
+    /// A PNG of `source` at its own size: an illustration's own PNG, a regular file and not a link, unchanged while it is
+    /// read (`HarnessMedia`'s rule for the finished picture); or the first frame of one of the creator's stills, copied
+    /// through the renderer's own check first (`ContextDemoCompositionAssets`: its place, a regular file with one link, its
+    /// size and its SHA-256), so a picture that was swapped, linked or belongs to another project is never read.
+    static func png(_ source: Source, scratch: URL) async throws -> Data {
+        let still: URL
+        let lease: ContextDemoCompositionLease
+        switch source.origin {
+        case .illustration(let file):
+            guard let identity = HarnessMedia.identity(of: file) else { throw HarnessError.invalid("Picture \(source.choice.id) is missing. Make it again in VoxClip.") }
+            let data = try Data(contentsOf: file)
+            try HarnessMedia.requireUnchanged([file: identity])
+            return data
+        case .own(let asset, let projectID, let root):
+            do {
+                lease = try await ContextDemoCompositionAssets.prepare([asset], projectId: projectID, root: root, scratchRoot: scratch)
+            } catch is CancellationError { throw CancellationError() } catch {
+                throw HarnessError.invalid("Picture \(source.choice.id) couldn't be read: it changed or is missing. Capture it again in VoxClip.")
+            }
+            guard let url = lease.urls[asset.id] else { throw HarnessError.invalid("Picture \(source.choice.id) couldn't be read.") }
+            still = url
+        }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: still))
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -87,7 +111,7 @@ public enum SceneToolHost {
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw HarnessError.invalid("Picture \(source.choice.id) couldn't be written.") }
-        return data as Data
+        return withExtendedLifetime(lease) { data as Data }
     }
 
     /// The scene's data for `shape` as the page gets it on the clip's whole time: every beat that plays with its start
@@ -127,7 +151,7 @@ public enum SceneToolHost {
         for picture in draft.pictures {
             try Task.checkCancellation()
             guard let source = sources[picture.id] else { throw HarnessError.invalid("Picture \(picture.id) is gone from the clip.") }
-            try put(try await png(source), picture.name)
+            try put(try await png(source, scratch: manager.temporaryDirectory), picture.name)
             record.pictures[picture.name] = source.choice.kind.rawValue
         }
         for font in draft.fonts { try put(try Data(contentsOf: shared.root.appendingPathComponent("fonts/" + font.file)), font.name) }
@@ -152,7 +176,7 @@ public enum SceneToolHost {
         for shape in draft.scene.shapes {
             try Task.checkCancellation()
             guard let data = timed(draft.scene, shape: shape, beats: beats) else { continue }
-            if let frames, frames.isEmpty { continue }
+            if let frames, frames.isEmpty { lines.append("\(shape.rawValue): Nothing drawn changed."); continue }
             options.frames = frames
             let spec = SceneSpec(folder: staging, width: shape.size.width, height: shape.size.height, fps: fps, frameCount: max(1, frameCount),
                                  sceneJSON: try SceneTiming.encoded(data), layers: draft.scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
