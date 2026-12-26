@@ -161,12 +161,13 @@ struct SceneCompositeTests {
         let f = Self.differences(try #require(exported[45]), try #require(without[45]), mask: mask, rows: 850..<900, flipped: flipped)
         #expect(f.person > 1_000, "the title covers the person: \(f)")
         print("frame 45\(flipped ? ", flipped" : ""): words rows \(d), title rows \(f)")
-        // A mask that is not made when the export reaches it (another recording key here: no masks at all) is made then,
-        // and the frame is the same.
+        // A mask that is not made when the export's compositor reaches it (another recording key here, and nothing made its
+        // masks) fails the frame instead of waiting there for a repair (second review, F): an export makes every mask it
+        // shows before it draws, the cover's too.
         var unmasked = try await Self.request(controls: controls)
         unmasked.sourceContentKey = String(repeating: flipped ? "7" : "6", count: 64)
         let again = try await Self.frames(CompositionBuilder().build(unmasked), [45])
-        #expect(again[45] == exported[45], "a mask made during the export")
+        #expect(again[45] == nil, "no frame without its mask")
     }
 
     /// An export draws what is missing first, with its progress, and fails in plain words when it can't.
