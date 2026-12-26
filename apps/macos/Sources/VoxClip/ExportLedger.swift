@@ -267,7 +267,7 @@ struct ExportRecord: Codable, Equatable {
                clipControls: ClipControlsProject.controls(for: clip?.id, in: project).flatMap { $0.isDefault ? nil : $0 },
                // The folder's place on this Mac draws nothing, so any root gives the same groups.
                scene: try clip.flatMap { selected in
-                   try SceneRenderInput.resolve(project: project, clipID: selected.id, output: output, dataRoot: URL(fileURLWithPath: "/")).map(SceneInput.init)
+                   try SceneRenderInput.resolve(project: project, clipID: selected.id, output: output, dataRoot: URL(fileURLWithPath: "/", isDirectory: true)).map(SceneInput.init)
                })
         let encoder = ProjectJSON.encoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
