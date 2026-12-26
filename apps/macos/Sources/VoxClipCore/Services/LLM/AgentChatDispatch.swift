@@ -24,6 +24,8 @@ extension AgentChatSession {
             == current.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor }) else { return false }
         guard snapshot.music.filter({ $0.clipId == clipID || $0.clipId == nil })
             == current.music.filter({ $0.clipId == clipID || $0.clipId == nil }) else { return false }
+        // A clip's graphics are drawn into its picture, so a page alone is a change of the clip.
+        guard snapshot.scenes.filter({ $0.clipId == clipID }) == current.scenes.filter({ $0.clipId == clipID }) else { return false }
         let snapshotClip = snapshot.edits.clips.first { $0.id == clipID }
         let currentClip = current.edits.clips.first { $0.id == clipID }
         guard snapshotClip == currentClip else { return false }
@@ -52,7 +54,7 @@ extension AgentChatSession {
             && snapshotEdits == currentEdits && snapshot.media == current.media
             && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle && snapshot.styleKit == current.styleKit
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
-            && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
+            && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music && snapshot.scenes == current.scenes
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 

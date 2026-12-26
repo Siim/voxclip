@@ -110,6 +110,24 @@ import VoxClipTestSupport
         try AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: turn, changeId: change), confirmed: true)
     }
 
+    /// Review 5, cause 5: a clip's graphics are part of what its picture is made of, so a page alone changes the clip's
+    /// inputs (the editor refreshes its preview), and a page on another clip doesn't.
+    @Test func aPageAloneChangesItsClipsInputsAndNoOtherClips() throws {
+        let project = try SceneToolCallTests.project()
+        let scene = ProjectScene(id: "scene-2", clipId: "clip-two", title: "Hours", asset: String(repeating: "a", count: 64), layers: [.front],
+                                 captions: .shown, beats: [.init(id: "hours", name: "Hours", firstWordId: "w7", lastWordId: "w8")],
+                                 variants: ["9:16": .object(["beats": .array([.object(["id": .string("hours"), "text": .string("HOURS")])])])])
+        let added = try ProjectScenes.apply(.add(scene), to: project).project
+        var longer = scene
+        longer.variants["9:16"] = .object(["beats": .array([.object(["id": .string("hours"), "text": .string("HOURS SAVED")])])])
+        let edited = try ProjectScenes.apply(.replace(longer), to: added).project
+        #expect(!AgentChatSession.clipInputsMatch(project, added, clipID: "clip-two"), "adding a page")
+        #expect(!AgentChatSession.clipInputsMatch(added, edited, clipID: "clip-two"), "editing it")
+        #expect(AgentChatSession.clipInputsMatch(project, added, clipID: "clip-main"), "another clip's page")
+        #expect(!AgentChatSession.proposalInputsMatch(added, edited))
+        #expect(!AgentChatSession.clipInputsMatch(added, edited, clipID: nil))
+    }
+
     /// Decision 2 and the lead's decision 3: one row a step, small patches (the whole entry only for a new scene, one value's
     /// path for an edit of one value), and Undo after each step gives the bytes from before it.
     @Test func eachPageIsOneRowAndUndoGivesTheBytesFromBefore() async throws {
