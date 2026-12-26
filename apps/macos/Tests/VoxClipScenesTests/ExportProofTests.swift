@@ -215,23 +215,34 @@ struct SceneExportProofTests {
         #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
     }
 
-    /// A full disk while the graphics and the masks are written (the review's missing tests): a small disk image of its
-    /// own holds the data folder, nearly full. The export stops with a reason that says so, writes no file, leaves no
-    /// helper and no half-written chunk or mask.
-    @Test func aFullDiskStopsTheExportAndSaysSo() async throws {
-        let folder = ScenesFixture.temporary("disk")
+    /// A small disk image of its own, mounted in a fresh folder; `detach` unmounts it.
+    static func smallDisk(_ name: String) throws -> (mount: URL, detach: @Sendable () -> Void) {
+        let folder = ScenesFixture.temporary(name)
         let image = folder.appendingPathComponent("small.dmg"), mount = folder.appendingPathComponent("mount", isDirectory: true)
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
         try Self.hdiutil("create", "-size", "24m", "-fs", "HFS+", "-volname", "VoxClipTestFull", "-quiet", image.path)
         try Self.hdiutil("attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount.path, image.path)
-        defer { try? Self.hdiutil("detach", "-force", "-quiet", mount.path) }
+        return (mount, { try? Self.hdiutil("detach", "-force", "-quiet", mount.path) })
+    }
+
+    /// Takes all but `leaving` bytes of the disk at `mount`.
+    static func fill(_ mount: URL, leaving: Int) throws {
+        let free = try #require(try mount.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity)
+        try Data(count: max(0, free - leaving)).write(to: mount.appendingPathComponent("filler"))
+    }
+
+    /// A full disk while the graphics and the masks are written (the review's missing tests): a small disk image of its
+    /// own holds the data folder, nearly full. The export stops and names the cache's folder on that disk, not the
+    /// export's (package 6c), writes no file, leaves no helper and no half-written chunk or mask.
+    @Test func aFullDiskStopsTheExportAndSaysSo() async throws {
+        let (mount, detach) = try Self.smallDisk("disk")
+        defer { detach() }
         let data = mount.appendingPathComponent("data", isDirectory: true)
         let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
         try assets.allow(try assets.store(ScenesFixture.page("good")))
         let request = try await SceneCompositeTests.request(data: ["run": "full-disk"], dataFolder: data)
         // All but 256 KB taken: the first chunk doesn't fit.
-        let free = try #require(try mount.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity)
-        try Data(count: max(0, free - 256 * 1024)).write(to: mount.appendingPathComponent("filler"))
+        try Self.fill(mount, leaving: 256 * 1024)
         let before = Self.startedCount
         let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
         do {
@@ -240,12 +251,33 @@ struct SceneExportProofTests {
         } catch let error as VoxClipError {
             let said = "\(error)"
             print("full disk: \(said)")
-            #expect({ if case .diskFull = error { true } else { said.contains("space") } }(), "\(said)")
+            if case .diskFull(let folder, _) = error {
+                #expect(URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
+                        == data.appendingPathComponent("Cache", isDirectory: true).resolvingSymlinksInPath().path, "\(said)")
+            } else { Issue.record("not a full disk: \(said)") }
         }
         #expect(!FileManager.default.fileExists(atPath: out.path))
         #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
         let left = (FileManager.default.enumerator(atPath: data.appendingPathComponent("Cache").path)?.allObjects as? [String]) ?? []
         #expect(!left.contains { $0.hasSuffix(".tmp") }, "\(left)")
+    }
+
+    /// A full disk while a mask file is written (package 6c): the store says the disk is full and names its folder, never
+    /// a storage fault in other words, and leaves no temporary file.
+    @Test func aFullDiskWhileAMaskIsWrittenNamesItsFolder() throws {
+        let (mount, detach) = try Self.smallDisk("mask-disk")
+        defer { detach() }
+        let list = PictureList(starts: [.zero], ends: [CMTime(value: 1, timescale: 30)], edits: [0])
+        let store = try MaskStore.shared(folder: mount.appendingPathComponent("masks", isDirectory: true), contentKey: "full",
+                                         method: "test", width: 32, height: 32, list: list, register: false)
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try Self.fill(mount, leaving: 64 * 1024)
+        let made = MaskFile.Made(hasPerson: true, coverage: 0.5, payload: Data(repeating: 1, count: 512 * 1024))
+        let result = MaskQueue.lanes[0].sync { Result { try store.write(0, [made]) } }
+        guard case .failure(let error) = result else { Issue.record("a mask file was written on a full disk"); return }
+        #expect(error as? VoxClipError == .diskFull(store.directory.path), "\(error)")
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? []
+        #expect(left.isEmpty, "\(left)")
     }
 
     /// What the test below shares with the export's hook and a detached task (a class: Xcode 26 refuses a local Mutex there).
