@@ -170,7 +170,20 @@ import VoxClipTestSupport
         let off = try AgentChatPrompt(shared: SharedResources.locate())
         #expect(requests[0].system == off.system)
         #expect(!requests[0].instruction.contains("scene_guide"))
-        #expect(requests[1].instruction.contains(AgentScenes.tokenBilledRefusal))
+        #expect(requests[1].instruction.contains(AgentScenes.notListedRefusal))
+    }
+
+    /// Step 6: a local model's requests carry the whole run every step, the 15 KB guide and every page again, so only
+    /// connections that keep the conversation (Claude Code, Codex) list the tools; there each thing is sent once.
+    @Test(arguments: [ConnectorID.ollama, .lmstudio])
+    func onALocalServerTheToolsAreNotListed(_ id: ConnectorID) async throws {
+        let requests = try await Self.ask(scenes: true, connector: id)
+        try #require(requests.count == 2)
+        let off = try AgentChatPrompt(shared: SharedResources.locate())
+        #expect(requests[0].system == off.system)
+        #expect(!requests[0].instruction.contains("scene_guide"))
+        #expect(requests[1].instruction.contains(AgentScenes.notListedRefusal))
+        #expect(AgentScenes.notListedRefusal == "Graphics need Claude Code or Codex for now.")
     }
 
     @Test func onTheGuideComesBackAsData() async throws {

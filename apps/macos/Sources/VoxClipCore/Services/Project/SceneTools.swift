@@ -27,7 +27,7 @@ public enum AgentScenes {
     package static let outOfLooks = "Finish now: this request already looked at this clip's finished picture eight times."
 
     /// What a scene or music tool answers on such a connector.
-    package static let tokenBilledRefusal = "Graphics need Claude Code, Codex or a local model for now."
+    package static let notListedRefusal = "Graphics need Claude Code or Codex for now."
 }
 
 /// Where a directing run is, for the screens of package 7: writing its first page, a page being checked, a look at the

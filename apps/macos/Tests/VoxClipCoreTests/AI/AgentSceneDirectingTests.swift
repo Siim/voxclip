@@ -103,7 +103,7 @@ import VoxClipTestSupport
                 await Rows.send(session, "Direct this clip.")
                 let requests = await connector.requests
                 try #require(requests.count == 2)
-                #expect(!requests[1].instruction.contains(AgentScenes.tokenBilledRefusal))
+                #expect(!requests[1].instruction.contains(AgentScenes.notListedRefusal))
                 #expect(requests[1].maxOutputTokens == AgentScenes.directingOutputTokens)
             }
         }

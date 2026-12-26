@@ -690,7 +690,7 @@ extension AgentChatSession {
     /// A scene or music tool's answer on `snapshot` (scene plan package 5). The arguments are checked first, by the rules
     /// Windows shares; a page that passes comes back as the project it makes, not saved.
     private func sceneAnswer(_ tool: SceneTool, _ arguments: JSONValue, on snapshot: Project) async throws -> SceneTools.Answer {
-        guard sceneTools else { throw HarnessError.invalid(AgentScenes.tokenBilledRefusal) }
+        guard sceneTools else { throw HarnessError.invalid(AgentScenes.notListedRefusal) }
         try SceneToolArguments.check(tool, arguments)
         switch tool {
         case .sceneGuide: return .init(result: try SceneTools.guide(arguments: arguments, shared: shared), project: nil)

@@ -1,0 +1,7 @@
+@font-face { font-family: "Anton"; src: url("fonts/Anton.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+[data-layer] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; isolation: isolate; }
+.beat { position: absolute; display: flex; flex-direction: column; align-items: center; font-family: "Anton", sans-serif; }
+.row { display: flex; align-items: flex-end; }
+.number { line-height: 0.86; font-variant-numeric: tabular-nums; transform-origin: 50% 70%; }
+.label { display: flex; flex-direction: column; line-height: 1; letter-spacing: 0.12em; }

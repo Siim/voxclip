@@ -407,8 +407,9 @@ public enum BillingRecency {
     private let prompt: AgentChatPrompt
     /// The prompt with the scene and music tools (version 15), made only while the scene switch is on.
     private let scenePrompt: AgentChatPrompt?
-    /// Whether this busy period's runs list the scene and music tools: the switch is on and the connector doesn't bill by
-    /// the token (`AgentScenes.onTokenBilledConnectors`). Set by each connector check that finds out.
+    /// Whether this busy period's runs list the scene and music tools: the switch is on, the connection keeps the
+    /// conversation (Claude Code, Codex; never a local server, step 6) and doesn't bill by the token
+    /// (`AgentScenes.onTokenBilledConnectors`). Set by each connector check that finds out.
     private(set) var sceneTools = false
 
     var scheduler: AgentChatScheduler
@@ -2985,7 +2986,9 @@ public enum BillingRecency {
         guard availability != .cancelled, !Task.isCancelled else { return .stopped }
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer {
-            sceneTools = scenes
+            // A local model's requests carry the whole run every step, the guide and every page again (scene plan package
+            // 5, step 6): only connections that keep the conversation list the scene tools, so each thing is sent once.
+            sceneTools = false
             return nil
         }
         let signIn: CLISignIn?
