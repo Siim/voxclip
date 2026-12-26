@@ -7066,6 +7066,7 @@ member VoxClip.Core.Domain.Editing.AgentChangeContext :: field private TextKinds
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: field public PreviewPadding
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal AddedEffects(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Display(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal FootageIds(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Items(VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal OriginalItems(VoxClip.Core.Domain.Editing.AgentChange,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal OriginalItems(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)

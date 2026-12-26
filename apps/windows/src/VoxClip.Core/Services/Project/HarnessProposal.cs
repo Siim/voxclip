@@ -417,8 +417,8 @@ public sealed class HarnessProposal
         if (proposal.Font is { } font && !fonts.ContainsKey(font)) throw new HarnessException("Choose a bundled caption font.");
         var stickers = proposal.Effects is null ? null : AskClaudePrompt.Load(sharedRoot).Stickers;
         var planned = ClipAutopilotMapping.Operations(proposal, clipId, snapshot, fonts, stickers);
-        var operations = AvoidingDeleted((ids ?? AgentChangeContext.ProposalIds()).Invoke(planned, snapshot), timelines[index].Edits,
-            snapshot, clipId);
+        var operations = AvoidingDeleted(AgentChangeContext.FootageIds((ids ?? AgentChangeContext.ProposalIds()).Invoke(planned, snapshot), snapshot),
+            timelines[index].Edits, snapshot, clipId);
         var clipStyle = operations.Any(operation => operation.Decision == ClipAutopilotDecision.Captions)
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);

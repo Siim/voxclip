@@ -287,6 +287,20 @@ public struct AgentChangeContext: Equatable, Sendable {
         }
     }
 
+    /// `operations` with each new footage placement under an id no placement in `project` has (review 2 of the finished
+    /// picture, finding C). Planned ids count from 0 in every proposal and a placement replaces the one with its id, so
+    /// without this a second picture removes the first. Footage has no change row whose id a revision could keep, so every
+    /// proposal takes fresh ones; the run's earlier placements are in `project`.
+    static func footageIDs(_ operations: [ClipAutopilotOperation], in project: Project) -> [ClipAutopilotOperation] {
+        var used = Set(project.media.footage.map(\.id))
+        return operations.map { operation in
+            guard case .footage(var entry) = operation.action else { return operation }
+            entry.id = unusedID(entry.id, used: used)
+            used.insert(entry.id)
+            return .init(id: operation.id, decision: operation.decision, action: .footage(entry), reason: operation.reason)
+        }
+    }
+
     /// The effects the applied changes of `turn` added that `project` still holds, in the order they were added.
     static func addedEffects(_ turn: AgentTurn, in project: Project) -> [ClipEffect] {
         let ids = turn.changes.filter { $0.state == .applied }.flatMap(\.patch).compactMap { patch -> String? in

@@ -327,8 +327,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         if let font = proposal.font, fonts[font] == nil { throw HarnessError.invalid("Choose a bundled caption font.") }
         let stickers = proposal.effects == nil ? [] : try AskClaudePrompt.load(shared: shared).stickers
         let planned = try ClipAutopilotMapping.operations(for: proposal, clipID: clipID, project: project, fonts: fonts, stickers: stickers)
-        let operations = Self.avoidingDeleted((ids ?? AgentChangeContext.proposalIDs())(planned, project), edits: timelines[index].edits,
-                                              project: project, clipID: clipID)
+        let operations = Self.avoidingDeleted(AgentChangeContext.footageIDs((ids ?? AgentChangeContext.proposalIDs())(planned, project), in: project),
+                                              edits: timelines[index].edits, project: project, clipID: clipID)
         let clipStyle = operations.contains(where: { $0.decision == .captions })
             ? try (project.clipStyle ?? ClipStyleCatalog.load(shared: shared).initial(saved: nil)) : nil
         // A look is any look of shared/looks/clip-looks.json at its amount (looks spec §8.5), checked against the file here.

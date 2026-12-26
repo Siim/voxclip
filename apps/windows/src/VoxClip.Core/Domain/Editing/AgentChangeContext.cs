@@ -373,6 +373,23 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
         }).ToList();
     };
 
+    /// <summary><paramref name="operations"/> with each new footage placement under an id no placement in
+    /// <paramref name="project"/> has (review 2 of the finished picture, finding C), as on the Mac. Planned ids count from 0
+    /// in every proposal, so without this a second picture would take the first one's id and be refused. Footage has no
+    /// change row whose id a revision could keep, so every proposal takes fresh ones; the run's earlier placements are in
+    /// <paramref name="project"/>.</summary>
+    internal static IReadOnlyList<ClipAutopilotOperation> FootageIds(IReadOnlyList<ClipAutopilotOperation> operations, Project project)
+    {
+        var used = (project.Media.Footage ?? []).Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+        return operations.Select(operation =>
+        {
+            if (operation.Action is not ClipAutopilotAction.Footage footage) return operation;
+            var id = UnusedId(footage.Entry.Id, used);
+            used.Add(id);
+            return id == footage.Entry.Id ? operation : operation with { Action = new ClipAutopilotAction.Footage(footage.Entry with { Id = id }) };
+        }).ToList();
+    }
+
     /// <summary>The effects the applied changes of <paramref name="turn"/> added that <paramref name="project"/> still holds,
     /// in the order they were added.</summary>
     internal static IReadOnlyList<JsonElement> AddedEffects(AgentTurn turn, Project project) =>
