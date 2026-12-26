@@ -260,6 +260,31 @@ import VoxClipSceneClient
         #expect(controller.sceneRecomposesForTest >= 1, "and the paused picture with them")
     }
 
+    /// The scene's folder removed while the project is open (scene plan 4b, Prove): the next build of the preview says so
+    /// and gives the clip back, even with every frame in the cache, and shows the paused frame as without the scene.
+    @Test func removingTheFolderWhileOpenGivesTheClipBack() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], data: ["run": "folder-gone"], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 45)
+        plain.controller.close()
+        let (controller, output, _) = try await Self.paused(request, at: 45, quiet: .milliseconds(100))
+        defer { controller.close() }
+        #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
+        try FileManager.default.removeItem(at: SceneAssets(root: data.root.appendingPathComponent("Scenes")).folder(data.digest))
+        // An edit that builds the composition again (a cut, say) checks the folder.
+        try await controller.load(request)
+        let item = try #require(controller.player.currentItem)
+        item.add(output)
+        let words = "The scene's files are not on this Mac."
+        #expect(try await Self.until(10) { controller.sceneState == .unavailable(words) }, "\(controller.sceneState)")
+        try await controller.seek(to: 45.0 / 30, exact: true)
+        #expect(try await Self.pausedPicture(output, controller) == plain.picture, "the frame as without the scene")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.sceneDrawer.helperPIDs.count <= 1, "no helper for a scene that can't be shown: \(controller.sceneDrawer.log)")
+    }
+
     /// With `behind`, the paused frame's mask is made right after its graphics, and the picture shows the words behind
     /// the person as the export does.
     @Test func aPausedFrameShowsTheWordsBehindThePerson() async throws {
