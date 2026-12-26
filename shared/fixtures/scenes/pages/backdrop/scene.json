@@ -1,0 +1,7 @@
+{
+  "colors": { "under": "#ff00ff", "front": "#00ff00" },
+  "bar": [0, 1700, 1080, 120],
+  "beats": [
+    { "id": "backdrop", "name": "Backdrop", "start": 0.5, "end": 2.5 }
+  ]
+}

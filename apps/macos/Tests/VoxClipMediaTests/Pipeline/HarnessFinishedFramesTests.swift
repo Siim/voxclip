@@ -62,6 +62,23 @@ extension HeavyMediaTests {
         #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
     }
 
+    /// A stretch after the last frame the render writes holds no frame (second review, J): a clip that keeps 0–1 s and
+    /// then 10 ms more writes 30 frames, so a look at the second stretch is refused as a moment without a frame of its
+    /// own, never answered with frame 29 of the shot before.
+    @Test(.timeLimit(.minutes(2)))
+    func aStretchAfterTheLastWrittenFrameHasNoFrame() async throws {
+        var request = ClipGradeExportTests.request(try await ClipGradeExportTests.clip(), controls: nil)
+        request.plan = EditPlan(sampleRate: 48_000, totalSamples: 96_000, kept: [MediaInterval(startSample: 0, endSample: 48_000),
+                                                                                 MediaInterval(startSample: 72_000, endSample: 72_480)])
+        #expect(request.frameCount == 30)
+        do {
+            let frames = try await HarnessFinishedFrames.render(request, readableFootage: [], times: [.init(seconds: 1.0, piece: 1.0..<1.01)])
+            Issue.record("a frame from the shot before: \(frames.map(\.renderedSeconds))")
+        } catch HarnessFinishedPicture.Failure.noFrame(let index) {
+            #expect(index == 0)
+        }
+    }
+
     /// Through the MCP server Claude Code uses: a project with a coloured recording, a 9:16 crop, captions, a title and the
     /// creator's own picture. Its finished frame equals the frame of the same project's exported file at the same time,
     /// within a mean of 3 and a 99th percentile of 40 (of 255) per channel: both are lossy (H.264 at the export's bitrate,

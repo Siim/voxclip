@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}[data-layer]{position:absolute;inset:0;isolation:isolate}#out div{font:28px monospace;color:#fff;white-space:nowrap;height:34px}</style></head><body>
+<div data-layer="front" id="out"></div><script>
+// Does the page count as clicked by the person? It only asks; it never touches the clipboard, a picker or the screen.
+const R={};
+const ask=tag=>{const u=navigator.userActivation;R[tag+' activation']=u?u.isActive+'/'+u.hasBeenActive:'none';
+  try{R[tag+' copy']=document.queryCommandSupported('copy')+'/'+document.queryCommandEnabled('copy')}catch(e){R[tag+' copy']='threw '+e.name}};
+ask('load');R.loaded='no';R.fonts='no';R.leaving='0';addEventListener('load',()=>R.loaded='yes');document.fonts.ready.then(()=>R.fonts='yes');
+for(const e of ['beforeunload','pagehide','unload'])addEventListener(e,()=>R.leaving=String(+R.leaving+1));
+window.scene={ready:new Promise(r=>{ask('ready');r()}),
+  async init(){ask('init');await new Promise(r=>setTimeout(r,300));ask('later')},
+  async seek(n){ask('seek');R.readyState=document.readyState;const o=document.getElementById('out');o.textContent='';for(const k of Object.keys(R).sort()){const e=document.createElement('div');e.textContent=k+'='+R[k];o.appendChild(e)}}};
+</script></body></html>

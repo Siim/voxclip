@@ -61,7 +61,7 @@ public final class CacheKeyRegistry: Sendable {
     }
 
     /// Takes the folder's eviction turn, waiting in arrival order while another pass has it.
-    func beginEviction() async {
+    package func beginEviction() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state in
                 guard state.evictionRunning else { state.evictionRunning = true; return true }
@@ -73,7 +73,7 @@ public final class CacheKeyRegistry: Sendable {
     }
 
     /// Hands the eviction turn to the next waiting pass, if any.
-    func endEviction() {
+    package func endEviction() {
         let next = state.withLock { state -> CheckedContinuation<Void, Never>? in
             guard !state.evictionWaiters.isEmpty else { state.evictionRunning = false; return nil }
             return state.evictionWaiters.removeFirst()
@@ -87,7 +87,7 @@ public final class CacheKeyRegistry: Sendable {
     var waitingLeases: Int { state.withLock { $0.leaseWaiters.count } }
 
     /// Claims an entry for eviction unless it is leased or in `protected`. Until `endClaim`, a new lease on it waits.
-    func claim(_ key: String, unless protected: Set<String>) -> Bool {
+    package func claim(_ key: String, unless protected: Set<String>) -> Bool {
         state.withLock { state in
             guard state.leases[key] == nil, !protected.contains(key) else { return false }
             state.evicting = key
@@ -95,7 +95,7 @@ public final class CacheKeyRegistry: Sendable {
         }
     }
 
-    func endClaim() {
+    package func endClaim() {
         let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             state.evicting = nil
             defer { state.leaseWaiters.removeAll() }

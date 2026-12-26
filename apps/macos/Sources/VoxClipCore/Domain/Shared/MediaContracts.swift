@@ -268,6 +268,11 @@ public struct RenderRequest: Sendable, Equatable {
     /// The files a harness read checked, each with its identity as checked; the look refuses when one changed before its
     /// pictures are encoded (`HarnessMedia.requireUnchanged`).
     public var checkedFiles: [URL: HarnessMedia.FileIdentity] = [:]
+    /// The clip's scene (doc/spec/scenes.md section 18); nil keeps the render exactly as before.
+    public var scene: SceneRenderInput?
+    /// The shapes the clip's scene has variants for when this render's shape has none, so the scene is left out and the
+    /// app can say "made for 9:16"; empty otherwise (`SceneRenderInput.madeFor`).
+    public var sceneMadeFor: [ClipShape] = []
     public init(sourceURL: URL, plan: EditPlan, captions: CaptionTrack = CaptionTrack(), style: CaptionStyle? = nil, placement: CaptionPosition? = nil, output: OutputSpec, forPreview: Bool = false, captionLayout: CaptionLayoutResult? = nil, voiceLab: VoiceLabRenderInput? = nil, contextDemo: ContextDemoRenderInput? = nil, contextDemoRoot: URL? = nil, motionCues: [MotionCue] = [], motionClipID: String? = nil, reduceMotion: Bool = false, sourceContentKey: String? = nil) {
         self.sourceURL = sourceURL; self.plan = plan; self.captions = captions; self.style = style; self.placement = placement; self.output = output; self.forPreview = forPreview
         self.captionLayout = captionLayout
@@ -496,6 +501,27 @@ public enum PreviewEvent: Sendable, Equatable {
     /// The preview failed. `reason` names the compositor step whose frames failed (design.md §5.4.4 g); nil for an item
     /// that failed as a whole.
     case failed(VoxClipError, reason: PreviewFailureReason? = nil)
+    /// What the clip's scene shows now (doc/spec/scenes.md section 18), sent when it changes.
+    case scene(PreviewSceneState)
+}
+
+/// What the preview's scene shows (scene plan 4b, decision 2), for the screens to say (package 7). Only `ready` shows
+/// every graphic; in each other state the clip plays without what is missing.
+public enum PreviewSceneState: Sendable, Equatable {
+    /// The clip has no scene, it is switched off, or none of its beats plays.
+    case none
+    /// The render's shape has no variant of the clip's scene: the clip plays without it ("made for 9:16").
+    case noVariant(madeFor: [ClipShape])
+    /// This Mac hasn't allowed the scene's page yet: the clip plays as without it.
+    case needsOK
+    /// The scene can't be shown, in plain words: its folder missing or changed, the helper unavailable, a page that
+    /// broke a limit or crashed twice. The clip plays exactly as without it.
+    case unavailable(String)
+    /// Graphics and the person's masks are being made, 0…1 ("drawing graphics, 40 %"): frames not drawn yet play
+    /// without the scene. Drawing waits while the preview plays.
+    case drawing(Double)
+    /// Every graphic and mask is made.
+    case ready
 }
 /// Why the preview's frame compositor could not draw a frame: a fixed, app-authored tag for the log and the stage
 /// message, never user text or a path (design.md §5.4.4 g).

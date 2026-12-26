@@ -1,0 +1,5 @@
+<!doctype html><html><body style="margin:0"><div data-layer="front" id="out" style="position:absolute;inset:0;isolation:isolate"></div><div id="z"></div><script>
+// Runs one attempt given as text, so a test can try them one at a time.
+const z=document.getElementById('z');const live=(t,at,x)=>{const e=document.createElement(t);for(const k in at)e.setAttribute(k,at[k]);if(x)e.textContent=x;(t==='link'||t==='meta'?document.head:z).appendChild(e);return e};
+window.scene={ready:Promise.resolve(),async init(d){const H=d.h;try{eval(d.js)}catch(e){}await new Promise(r=>setTimeout(r,d.wait||1200))},async seek(){document.getElementById('out').textContent='A='+(window.__a||'')}};
+</script></body></html>

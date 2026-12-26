@@ -25,6 +25,15 @@ public static class ClipEffects
     private static readonly string[] Common = ["id", "clipId", "kind", "start", "end"];
     private static readonly HashSet<string> Censor = new(["bleep", "mute", "blur", "pixelate"], StringComparer.Ordinal);
     private static readonly string[] BundledSounds = ["whoosh", "pop", "ding"];
+    private static readonly string[] GeneratedSettings = ["lengthSeconds", "brightness", "pitchSemitones", "pan", "peakDb", "variation"];
+
+    /// <summary>The sounds the Mac makes from their settings (schema v11), with the lengths each kind can have. Windows keeps
+    /// them and renders them silent, as the Mac does until package 6c plays them.</summary>
+    public static (double Min, double Max)? GeneratedLengthRange(string? kind) => kind switch
+    {
+        "hit" => (0.3, 4), "riser" => (0.25, 30), "whoosh" => (0.15, 3), "tick" => (0.01, 0.15), "pop" => (0.05, 0.5), "chime" => (0.5, 6),
+        _ => null
+    };
     private static readonly string[] Positions = ["top", "center", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"];
 
     /// <summary>The keys a kind writes besides id, clipId, kind, start and end; null for an unknown kind.</summary>
@@ -64,13 +73,13 @@ public static class ClipEffects
             Math.Abs(end.GetDouble() - start.GetDouble() - duration.GetDouble()) >= 1e-6;
     }
 
-    internal static void ValidateWire(JsonElement value, bool timelineEdits)
+    internal static void ValidateWire(JsonElement value, bool timelineEdits, bool generatedSounds = false)
     {
         Require(value.ValueKind == JsonValueKind.Array && value.GetArrayLength() is >= 1 and <= 500);
-        foreach (var entry in value.EnumerateArray()) ValidateWireEntry(entry, timelineEdits);
+        foreach (var entry in value.EnumerateArray()) ValidateWireEntry(entry, timelineEdits, generatedSounds);
     }
 
-    private static void ValidateWireEntry(JsonElement entry, bool timelineEdits = true)
+    private static void ValidateWireEntry(JsonElement entry, bool timelineEdits = true, bool generatedSounds = true)
     {
         {
             Require(entry.ValueKind == JsonValueKind.Object);
@@ -134,13 +143,22 @@ public static class ClipEffects
             {
                 Require(sound.ValueKind == JsonValueKind.Object && sound.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String);
                 var bundled = sound.GetProperty("source").GetString() == "bundled";
-                Require(bundled || sound.GetProperty("source").GetString() == "library");
+                var generated = sound.GetProperty("source").GetString() == "generated";
+                Require(bundled || sound.GetProperty("source").GetString() == "library" || (generated && generatedSounds));
                 Object(sound, bundled ? ["source", "id", "durationSeconds", "title", "license"]
-                                      : ["source", "file", "sha256", "durationSeconds", "title", "creator", "license", "attribution", "sourceUrl"]);
+                    : generated ? ["source", "kind", "settings", "durationSeconds", "title", "license"]
+                    : ["source", "file", "sha256", "durationSeconds", "title", "creator", "license", "attribution", "sourceUrl"]);
                 Number(sound.GetProperty("durationSeconds"));
-                foreach (var key in bundled ? new[] { "id", "title", "license" } : ["file", "sha256", "title", "license"])
+                foreach (var key in bundled ? new[] { "id", "title", "license" } : generated ? ["kind", "title", "license"] : ["file", "sha256", "title", "license"])
                     Require(sound.GetProperty(key).ValueKind == JsonValueKind.String);
-                if (!bundled)
+                if (generated)
+                {
+                    var settings = sound.GetProperty("settings");
+                    Object(settings, GeneratedSettings);
+                    foreach (var key in GeneratedSettings) Number(settings.GetProperty(key));
+                    Require(settings.GetProperty("variation").TryGetInt64(out _));
+                }
+                else if (!bundled)
                     foreach (var key in new[] { "creator", "attribution", "sourceUrl" })
                         Require(sound.GetProperty(key).ValueKind is JsonValueKind.String or JsonValueKind.Null);
             }
@@ -235,6 +253,16 @@ public static class ClipEffects
             else Require(Math.Abs(length - duration) < 1e-6);
             if (sound.GetProperty("source").GetString() == "bundled")
                 Require(BundledSounds.Contains(sound.GetProperty("id").GetString()) && license == "cc0");
+            else if (sound.GetProperty("source").GetString() == "generated")
+            {
+                var settings = sound.GetProperty("settings");
+                var range = GeneratedLengthRange(sound.GetProperty("kind").GetString());
+                var seconds = settings.GetProperty("lengthSeconds").GetDouble();
+                Require(range is { } kindRange && seconds >= kindRange.Min && seconds <= kindRange.Max && duration == seconds && license == "cc0");
+                Require(settings.GetProperty("brightness").GetDouble() is >= 0 and <= 1 && settings.GetProperty("pitchSemitones").GetDouble() is >= -12 and <= 12 &&
+                    settings.GetProperty("pan").GetDouble() is >= -1 and <= 1 && settings.GetProperty("peakDb").GetDouble() is >= -60 and <= -1 &&
+                    settings.GetProperty("variation").GetInt64() is >= 0 and <= int.MaxValue);
+            }
             else
             {
                 var file = sound.GetProperty("file").GetString();

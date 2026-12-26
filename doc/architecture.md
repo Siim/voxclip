@@ -191,6 +191,7 @@ let package = Package(
 - No SwiftPM `resources:`. The generated `Bundle.module` accessor puts a bundle at the `.app` root, which breaks code signing. `bundle.sh` copies `shared/` assets into `Contents/Resources/shared/` (section 2.4).
 - `Info.plist` is embedded into both executables with `-sectcreate` so an unbundled `swift run` binary has usage strings and `Bundle.main.infoDictionary` returns the version.
 - Tests use the swift-testing framework (`import Testing`).
+- Scenes (ADR-R63, scenes spec section 11): `VoxClipSceneClient` depends on nothing in VoxClip and never links WebKit or AppKit; the helper `voxclip-scene` links WebKit, runs in its own App Sandbox and ships in `Contents/Helpers`. `scene-test-parent` and `PersonMaskTestSupport` are test only.
 - `VoxClipMedia` is a refinement of the locked target list: the CLI must share the media pipeline with the app, and Core must stay media-free (decisions.md, ADR-R1).
 - The SDK version written into the binary decides how macOS draws the app. Release builds pass `-Xlinker -platform_version -Xlinker macos 26.0 <SDK>` and verify it (release.md section 2.3); without it the app can lose Liquid Glass.
 
@@ -610,6 +611,8 @@ On macOS, GUI and CLI export partials, sidecars and writer work live only inside
   transcripts/<raw file>.unreadable-<unix ms>   an unreadable raw file set aside before a paid upload (transcription spec 14.3); never read back
   thumbs/strip-160.jpg      filmstrip, 160 px high
   faces/                    M2 detections
+  masks/<SHA-256 of contentKey>/<method version>/<n>.vxpm   person masks of pictures 30n…30n+29, made only for the
+                              ranges a scene uses (VoxClipMedia `PersonMasks`; scenes spec section 17)
 <data>/Cache/encoders.json        Windows encoder probe result
 <data>/Cache/llm-models.json      refreshed LLM model lists per connector (AI spec section 9; no keys)
 <data>/apple-speech-locales.json  macOS: reserved SpeechTranscriber locales and last use (transcription spec section 10.3)
@@ -620,7 +623,7 @@ Topic specs may add files inside a cache entry (for example the transcription sp
 - Writes are atomic (temp file in the same directory, then rename).
 - Audio extraction writes into the source's own entry, never into `<data>/Cache/` itself: `CacheStore.extractAudio` (macOS) and `CacheIndex.ExtractAudioAsync` (Windows) choose the directory from the content key, and extraction records `meta.json` with the envelope, keeping `createdAt`. Timestamps are written as UTC ending in Z; readers accept any RFC 3339 offset, because Windows extractions before 2026-10-27 wrote `+00:00`. Builds before 2026-10-27 wrote `audio-16k.wav`, `envelope-10ms.f32` and `meta.json` at the cache root, where each transcription overwrote the last. They also left Apple speech's `apple-*.caf` copies and the `*.partial` temporaries of interrupted writes (`audio-16k-*`, `audio-16k.wav.*`, `envelope-*`, `meta.json.*`) there. Extraction and eviction delete these regular files at the root, never links, folders or anything inside an entry. Extraction refuses an entry that is a link or not a folder, so it never writes outside the cache.
 - Eviction: least recently used by `lastAccessAt`, cap 5 GB by default (Settings → General → "Cache size limit": 2 / 5 / 10 / 20 GB, decimal gigabytes), run in the background 30 s after launch, after each import and as soon as the user lowers the limit. `lastAccessAt` is set when an extraction starts and when it ends, and when a project opens. Passes never overlap: a background pass, Clear cache and Clear everything wait for each other, and a request made while a pass waits to start is answered by that pass. An entry in use is never evicted, though it counts towards the cap: the entry of a project open in any window, and any entry while the app reads or writes it (audio extraction, transcription and language detection, the waveform envelope, thumbnail posters, including those of Home's recent projects). An entry whose `meta.json` is missing or unreadable sorts as the least recently used, but no pass, Clear cache included, touches it until an hour after anything in it was last written: it may be an extraction under way in the CLI, which holds no lease in the app. For the same reason no pass touches an entry that holds a `*.partial` temporary written in the last hour, as a CLI extraction into an entry that already has metadata does. Marking an entry used at the start of an extraction only changes the order. The CLI never evicts. Only entry folders are evicted; files and folders the app keeps at the cache root, such as `encoders.json`, `llm-models.json` and Voice Lab's `voice-consent/`, are not, apart from the legacy root files above. A failed pass is logged and never shown. Over the cap, eviction runs two passes, oldest entry first:
-  1. An entry loses what can be made again (`audio-16k.wav`, `thumbs/`, `faces/` and any other file) and keeps `envelope-10ms.f32`, `transcripts/` and `meta.json`, whose `bytes` is rewritten. An entry left with neither an envelope nor a raw transcript is removed whole. The audio goes first: the envelope is about 1.25% of its size and is what the audiogram and the timeline draw when the video is gone (design §5.4.6 and §5.4.10), and raw transcripts may be paid results (transcription spec 14.1).
+  1. An entry loses what can be made again (`audio-16k.wav`, `thumbs/`, `faces/`, `masks/` and any other file) and keeps `envelope-10ms.f32`, `transcripts/` and `meta.json`, whose `bytes` is rewritten. An entry left with neither an envelope nor a raw transcript is removed whole. The audio goes first: the envelope is about 1.25% of its size and is what the audiogram and the timeline draw when the video is gone (design §5.4.6 and §5.4.10), and raw transcripts may be paid results (transcription spec 14.1).
   2. Only if the cache is still over the cap are whole entries removed, envelopes and transcripts with them.
 - "Clear cache" runs the first pass with a cap of 0, so every entry not in use keeps its envelope and raw transcripts. "Clear everything" runs both passes and removes everything not in use.
 - Models are not cache: only the user removes them (Settings → Transcription).
@@ -1063,7 +1066,7 @@ run does not satisfy the merge gate.
 | Local lanes | Coverage |
 |---|---|
 | `python-setup`, `swift-debug-build`, `swift-release-build`, `dotnet-build` | Shared test prerequisites and builds |
-| `swift-core`, `swift-app`, `swift-media`, `swift-caption` | Swift Core, headless app, Media and caption golden tests |
+| `swift-core`, `swift-app`, `swift-media`, `swift-caption`, `swift-scene` | Swift Core with the scene client's suites without a web view, headless app, Media, caption golden tests with the person mask, and the scene pages one at a time (scenes spec section 16) |
 | `dotnet-core`, `dotnet-media`, `dotnet-ui` | Portable .NET Core, Media and WinUI view-model tests |
 | `macos-e2e`, `harness`, `plan-parity`, `caption-parity` | Ten macOS Release CLI E2E reports, offline harness replay, and Swift/C# plan and caption comparisons |
 | `hygiene`, `recorder`, `hevc-fixture`, `release-checks`, `release-boundary`, `release-bundle` | Fixture and repo checks, standalone recorder tests, Windows Main 10 fixture generation and verification, and macOS release safety, access and licence checks |
@@ -1080,7 +1083,7 @@ The local gate cannot replace those results.
 
 | Job | Runner | Steps |
 |---|---|---|
-| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay, the headless app suite, Media without caption parity, and caption golden tests. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
+| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay and the scene engine (its suites without a web view, then the pages one at a time), the headless app suite, Media without caption parity or the person mask, and caption golden tests followed by the person mask. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
 | `macos-e2e` | `macos-26` (arm64) | Builds the Release CLI, checks the own-voice access boundary, and validates and uploads ten structured CLI E2E reports. |
 | `macos-dotnet` | `macos-26` (arm64) | Runs .NET Core, portable Media and WinUI view-model tests. |
 | `macos-parity` | `macos-26` (arm64) | Builds both CLIs, replays the .NET overlay proposal offline, checks shared plan and caption parity, and uploads caption differences. |

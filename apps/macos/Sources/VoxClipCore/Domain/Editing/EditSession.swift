@@ -259,6 +259,7 @@ extension Project {
             next.clipEffects.removeAll { $0.clipId == id }
             next.clipControls.removeAll { $0.clipId == id }
             next.captionTranslations.removeAll { $0.clipId == id }
+            next.scenes.removeAll { $0.clipId == id }
         }
         // A whole-clip revoice names its clip: when any command removes that clip, its record goes in the same step.
         WholeClipRevoice.pruneDangling(&next)
@@ -279,5 +280,6 @@ extension Project {
         clipControls = []
         captionTranslations = [] // Translations name the old words.
         contextDemo = nil // This explicit transcript replacement resets narration placement; Undo retains the prior Project.
+        scenes = [] // Their beats name the old words and their clips are gone.
     }
 }

@@ -209,6 +209,8 @@ internal static class EffectAudio
         var sounds = new List<PlacedSound>();
         foreach (var effect in input.Audio.Where(effect => effect.Kind == "sound"))
         {
+            // A sound the Mac makes from its settings is silent here (SilentSounds says so).
+            if (effect.Sound?.Source == "generated") continue;
             if (!input.SoundPaths.TryGetValue(effect.Id, out var path))
                 throw new VoxClipException(VoxClipErrorCode.SharedResourcesMissing, "VoxClip's bundled sound effects are missing. Reinstall VoxClip. Your edits are saved.");
             var start = (long)Math.Round(Map(effect.Start) * rate, MidpointRounding.AwayFromZero);

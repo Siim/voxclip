@@ -82,11 +82,42 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
 
     public enum Position: String, Codable, Sendable, CaseIterable { case top, center, bottom, topLeft, topRight, bottomLeft, bottomRight }
 
-    /// A sound effect: one of the bundled synthesized sounds (CC0, `shared/sfx/`), or a free library clip stored under
-    /// `<data folder>/SFX/<projectId>/` with its licence (cc0, by or pdm only, as library music).
+    /// A sound effect: one of the bundled synthesized sounds (CC0, `shared/sfx/`), a free library clip stored under
+    /// `<data folder>/SFX/<projectId>/` with its licence (cc0, by or pdm only, as library music), or (schema v11) one of
+    /// the six sounds the Mac makes from its kind and settings (`generated`; played from package 6c on, silent until then).
     public struct Sound: Codable, Sendable, Equatable {
-        public enum Source: String, Codable, Sendable { case bundled, library }
+        public enum Source: String, Codable, Sendable { case bundled, library, generated }
+        /// The sounds the Mac makes itself.
+        public enum Kind: String, Codable, Sendable, CaseIterable {
+            case hit, riser, whoosh, tick, pop, chime
+            /// The lengths the kind can have, in seconds, as the built-in sound's recipe allows them (`BuiltInSound`, music
+            /// spec), and at most `ClipEffect.maximumSoundSeconds` in a project.
+            public var lengthRange: ClosedRange<Double> { BuiltInSound(rawValue: rawValue)!.lengthRange }
+        }
+        /// The values that make a generated sound; the same values always make the same sound.
+        public struct Settings: Codable, Sendable, Equatable, Hashable {
+            public var lengthSeconds: Double
+            /// 0 dark … 1 bright.
+            public var brightness: Double
+            /// Semitones from the sound's own pitch, −12…12.
+            public var pitchSemitones: Double
+            /// −1 left … 1 right.
+            public var pan: Double
+            /// The sound's true peak, dBTP, −60…−1.
+            public var peakDb: Double
+            /// Another noise pattern for the same values, 0 or more.
+            public var variation: Int
+            public init(lengthSeconds: Double, brightness: Double = 0.5, pitchSemitones: Double = 0, pan: Double = 0, peakDb: Double,
+                        variation: Int = 0) {
+                self.lengthSeconds = lengthSeconds; self.brightness = brightness; self.pitchSemitones = pitchSemitones
+                self.pan = pan; self.peakDb = peakDb; self.variation = variation
+            }
+            static let keys: Set<String> = ["lengthSeconds", "brightness", "pitchSemitones", "pan", "peakDb", "variation"]
+        }
         public var source: Source
+        /// A generated sound's kind and settings; nil otherwise.
+        public var kind: Kind?
+        public var settings: Settings?
         /// The bundled sound's id (`whoosh`, `pop`, `ding`); nil for a library clip.
         public var id: String?
         /// `<projectId>/sfx-<slug>.<ext>` under the SFX root; nil for a bundled sound.
@@ -107,7 +138,15 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
 
         static let bundledKeys: Set<String> = ["source", "id", "durationSeconds", "title", "license"]
         static let libraryKeys: Set<String> = ["source", "file", "sha256", "durationSeconds", "title", "creator", "license", "attribution", "sourceUrl"]
-        private enum CodingKeys: String, CodingKey { case source, id, file, sha256, durationSeconds, title, creator, license, attribution, sourceUrl }
+        static let generatedKeys: Set<String> = ["source", "kind", "settings", "durationSeconds", "title", "license"]
+
+        /// A sound the Mac makes: `durationSeconds` is the settings' length, the licence cc0.
+        public static func generated(_ kind: Kind, settings: Settings, title: String) -> Sound {
+            var sound = Sound(source: .generated, durationSeconds: settings.lengthSeconds, title: title, license: "cc0")
+            sound.kind = kind; sound.settings = settings
+            return sound
+        }
+        private enum CodingKeys: String, CodingKey { case source, id, file, sha256, durationSeconds, title, creator, license, attribution, sourceUrl, kind, settings }
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             source = try values.decode(Source.self, forKey: .source)
@@ -120,6 +159,8 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
                 file = try values.decode(String.self, forKey: .file); sha256 = try values.decode(String.self, forKey: .sha256)
                 creator = try values.decode(String?.self, forKey: .creator); attribution = try values.decode(String?.self, forKey: .attribution)
                 sourceUrl = try values.decode(String?.self, forKey: .sourceUrl)
+            case .generated:
+                kind = try values.decode(Kind.self, forKey: .kind); settings = try values.decode(Settings.self, forKey: .settings)
             }
         }
         public func encode(to encoder: any Encoder) throws {
@@ -130,6 +171,7 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
             case .library:
                 try values.encode(file, forKey: .file); try values.encode(sha256, forKey: .sha256); try values.encode(creator, forKey: .creator)
                 try values.encode(attribution, forKey: .attribution); try values.encode(sourceUrl, forKey: .sourceUrl)
+            case .generated: try values.encode(kind, forKey: .kind); try values.encode(settings, forKey: .settings)
             }
             try values.encode(durationSeconds, forKey: .durationSeconds); try values.encode(title, forKey: .title)
             try values.encode(license, forKey: .license)
@@ -459,12 +501,19 @@ public enum ClipEffects {
                 try require(sound.license != "by" || (sound.attribution.map { !$0.isEmpty && $0.count <= 1_000 } == true), "attribution")
                 try require(sound.creator.map { !$0.isEmpty && $0.count <= 200 } ?? true, "creator")
                 try require(sound.sourceUrl.map { $0.count <= 2_048 && matches($0, #"\Ahttps://[^\s]+\z"#) } == true, "source URL")
+            case .generated:
+                guard let kind = sound.kind, let settings = sound.settings else { throw ClipEffectError.invalidEntry("generated sound") }
+                try require(sound.license == "cc0" && sound.durationSeconds == settings.lengthSeconds, "generated sound")
+                try require(kind.lengthRange.contains(settings.lengthSeconds), "generated sound length")
+                try require((0...1).contains(settings.brightness) && (-12...12).contains(settings.pitchSemitones)
+                            && (-1...1).contains(settings.pan) && (-60...(-1)).contains(settings.peakDb)
+                            && (0...Int(Int32.max)).contains(settings.variation), "generated sound settings")
             }
         }
     }
 
     /// Strict wire shape before decoding: exact keys per kind and JSON types.
-    static func validateWire(_ value: JSONValue, timelineEdits: Bool) throws {
+    static func validateWire(_ value: JSONValue, timelineEdits: Bool, generatedSounds: Bool = false) throws {
         guard case .array(let entries) = value, !entries.isEmpty, entries.count <= ClipEffect.maximumEntries else {
             throw ClipEffectError.invalidEntry("not a list")
         }
@@ -511,11 +560,19 @@ public enum ClipEffects {
             if let points = object["gainPoints"] { valid = valid && ItemShape.validGainPointsWire(points) }
             if let value = object["sound"] {
                 guard case .object(let sound) = value, case .string(let source) = sound["source"],
-                      Set(sound.keys) == (source == "bundled" ? ClipEffect.Sound.bundledKeys : source == "library" ? ClipEffect.Sound.libraryKeys : []) else {
+                      Set(sound.keys) == (source == "bundled" ? ClipEffect.Sound.bundledKeys : source == "library" ? ClipEffect.Sound.libraryKeys
+                                          : source == "generated" && generatedSounds ? ClipEffect.Sound.generatedKeys : []) else {
                     throw ClipEffectError.invalidEntry("sound fields")
                 }
                 valid = valid && number(sound["durationSeconds"]) && string(sound["title"]) && string(sound["license"])
                 if source == "bundled" { valid = valid && string(sound["id"]) }
+                else if source == "generated" {
+                    guard case .object(let settings) = sound["settings"], Set(settings.keys) == ClipEffect.Sound.Settings.keys,
+                          case .number(let variation) = settings["variation"], variation.rounded() == variation else {
+                        throw ClipEffectError.invalidEntry("generated sound settings")
+                    }
+                    valid = valid && string(sound["kind"]) && ClipEffect.Sound.Settings.keys.allSatisfy { number(settings[$0]) }
+                }
                 else {
                     valid = valid && string(sound["file"]) && string(sound["sha256"]) && string(sound["creator"], nullable: true)
                         && string(sound["attribution"], nullable: true) && string(sound["sourceUrl"], nullable: true)

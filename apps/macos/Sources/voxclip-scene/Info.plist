@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Linked into the helper (__TEXT,__info_plist): the App Sandbox wants a bundle identifier. The container is named
+     after the signing identifier: bundle.sh signs the shipped helper com.voxconvo.voxclip.scene, and the tests sign
+     their own copy com.voxconvo.voxclip.scene-test, so they never touch the real container. The version and build are the
+     app's (tools/release/version.py sets both): the scene frames' cache key takes them. -->
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>com.voxconvo.voxclip.scene</string>
+    <key>CFBundleName</key><string>voxclip-scene</string>
+    <key>CFBundleExecutable</key><string>voxclip-scene</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0-beta.1</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>LSUIElement</key><true/>
+    <key>LSBackgroundOnly</key><true/>
+</dict></plist>

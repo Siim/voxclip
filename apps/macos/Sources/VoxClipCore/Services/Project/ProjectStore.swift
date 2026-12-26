@@ -309,6 +309,9 @@ public actor JSONProjectStore: ProjectStore {
         }
         result.share.captions = project.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
         warn("share caption", project.share.captions.count - result.share.captions.count)
+        // A scene whose clip is gone goes with it: such a file would not open again (doc/spec/scenes.md section 18).
+        result.scenes.removeAll { !clipIDs.contains($0.clipId) }
+        warn("scene", project.scenes.count - result.scenes.count)
         // A whole-clip revoice whose clip was just dropped goes with it (ADR-R46).
         let revoices = result.voiceLab.wholeClipRevoices?.count ?? 0
         WholeClipRevoice.pruneDangling(&result)

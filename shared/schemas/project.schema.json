@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Siim/voxclip/main/shared/schemas/project.schema.json",
-  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8, 9 or 10",
+  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 or 11",
   "description": "One portable UTF-8 JSON document per project, identical on macOS and Windows. It references the source media (never embeds it) and stores the transcript, the edits (cut set, corrections, clip range layer), caption choices, export choices, share captions and cached AI clip results. Caches (levels, thumbnails, proxies) live in the app support directory, never here. Secrets never appear in this file. Semantics that JSON Schema cannot express are normative in doc/spec/editing.md section 10. The apps do not run a JSON Schema engine at runtime; they decode strictly into typed models (doc/architecture.md section 2.1), and tests validate every file the apps write against this schema.",
   "type": "object",
   "additionalProperties": false,
@@ -37,7 +37,8 @@
         7,
         8,
         9,
-        10
+        10,
+        11
       ]
     },
     "id": {
@@ -223,6 +224,13 @@
       },
       "description": "Creator notes on raw recordings, written in schema v9 when nonempty."
     },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/projectScene"
+      },
+      "description": "Graphics clips own (doc/spec/scenes.md, editing.md §10.12): one scene page per clip at most, written in schema v11 when nonempty. Checked at runtime, beyond this schema: one scene per clip, unique ids, the clip exists, and each variant's weight (a string's UTF-8 bytes plus 2, a number 8, true and null 4, false 5, containers 2 plus items, commas and keys) is at most 262144, nesting at most 32 levels, its numbers finite and whole numbers within ±9007199254740991."
+    },
     "styleKit": {
       "$ref": "#/$defs/styleKit"
     }
@@ -272,7 +280,8 @@
               7,
               8,
               9,
-              10
+              10,
+              11
             ]
           }
         }
@@ -876,6 +885,46 @@
               "not": {
                 "required": [
                   "region"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "Scenes and generated sounds (ADR-R64) need v11.",
+      "if": {
+        "properties": {
+          "schemaVersion": {
+            "maximum": 10
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "scenes"
+          ]
+        },
+        "properties": {
+          "clipEffects": {
+            "items": {
+              "not": {
+                "properties": {
+                  "sound": {
+                    "properties": {
+                      "source": {
+                        "const": "generated"
+                      }
+                    },
+                    "required": [
+                      "source"
+                    ]
+                  }
+                },
+                "required": [
+                  "sound"
                 ]
               }
             }
@@ -4426,6 +4475,9 @@
             },
             {
               "$ref": "#/$defs/clipEffectLibrarySound"
+            },
+            {
+              "$ref": "#/$defs/clipEffectGeneratedSound"
             }
           ]
         },
@@ -7413,6 +7465,362 @@
         }
       },
       "minProperties": 1
+    },
+    "projectScene": {
+      "description": "A clip's scene (schema v11): a page drawn under, behind and in front of the person. The page's folder lives in the app's data under `asset`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "clipId",
+        "title",
+        "enabled",
+        "asset",
+        "layers",
+        "captions",
+        "beats",
+        "variants"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+        },
+        "clipId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "asset": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Lowercase SHA-256 over the folder's names and bytes."
+        },
+        "layers": {
+          "description": "Some of under, behind, front, in that order.",
+          "enum": [
+            [
+              "under"
+            ],
+            [
+              "behind"
+            ],
+            [
+              "front"
+            ],
+            [
+              "under",
+              "behind"
+            ],
+            [
+              "under",
+              "front"
+            ],
+            [
+              "behind",
+              "front"
+            ],
+            [
+              "under",
+              "behind",
+              "front"
+            ]
+          ]
+        },
+        "captions": {
+          "enum": [
+            "shown",
+            "hidden"
+          ]
+        },
+        "beats": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/projectSceneBeat"
+          }
+        },
+        "variants": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "9:16",
+              "16:9",
+              "4:5",
+              "1:1"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object"
+          },
+          "description": "The page's data for each shape, scene.json without the times."
+        }
+      }
+    },
+    "projectSceneBeat": {
+      "description": "One moment of a scene, anchored to the clip's words; VoxClip writes its start and end into the page's data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "firstWordId",
+        "lastWordId",
+        "startOffset",
+        "endOffset"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "firstWordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lastWordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "startOffset": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10
+        },
+        "endOffset": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10
+        }
+      }
+    },
+    "clipEffectGeneratedSound": {
+      "description": "A sound the Mac makes from its kind and settings (schema v11). Rendered silent until package 6c plays it. durationSeconds equals settings.lengthSeconds.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "kind",
+        "settings",
+        "durationSeconds",
+        "title",
+        "license"
+      ],
+      "properties": {
+        "source": {
+          "const": "generated"
+        },
+        "kind": {
+          "enum": [
+            "hit",
+            "riser",
+            "whoosh",
+            "tick",
+            "pop",
+            "chime"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lengthSeconds",
+            "brightness",
+            "pitchSemitones",
+            "pan",
+            "peakDb",
+            "variation"
+          ],
+          "properties": {
+            "lengthSeconds": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 10
+            },
+            "brightness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "pitchSemitones": {
+              "type": "number",
+              "minimum": -12,
+              "maximum": 12
+            },
+            "pan": {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
+            },
+            "peakDb": {
+              "type": "number",
+              "minimum": -60,
+              "maximum": -1
+            },
+            "variation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "durationSeconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "license": {
+          "const": "cc0"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "hit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.3,
+                    "maximum": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "riser"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.25,
+                    "maximum": 10
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "whoosh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.15,
+                    "maximum": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "tick"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.01,
+                    "maximum": 0.15
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "pop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.05,
+                    "maximum": 0.5
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "chime"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "lengthSeconds": {
+                    "minimum": 0.5,
+                    "maximum": 6
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

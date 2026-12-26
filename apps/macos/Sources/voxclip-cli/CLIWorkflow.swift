@@ -358,17 +358,34 @@ enum CLIWorkflow {
         try await export(options, prepared: try await prepare(options, input: input))
     }
 
+    /// What an export says about the clip's scene (doc/spec/scenes.md section 18): a timeline or subtitles leave the
+    /// graphics out, and a shape without a variant has none. Printed on stderr unless quiet, and given as `notes`.
+    static func sceneNotes(_ options: Export, prepared: PreparedExport) -> [String] {
+        var notes: [String] = []
+        let madeFor = prepared.render.sceneMadeFor
+        if options.format != "fcpxml", !madeFor.isEmpty {
+            notes.append("This clip's graphics were made for \(madeFor.map(\.rawValue).joined(separator: " and ")), so this export has none.")
+        }
+        if options.format == "fcpxml" || options.srt != nil,
+           let leftOut = ProjectScenes.leftOut(prepared.project, clipIDs: [prepared.activeClip?.id]) { notes.append(leftOut) }
+        if !options.quiet { for note in notes { FileHandle.standardError.write(Data(("Note: " + note + "\n").utf8)) } }
+        return notes
+    }
+
     /// The export of what `prepare` made of `options`.
     static func export(_ options: Export, prepared: PreparedExport) async throws -> JSONValue {
         let project = prepared.project, render = prepared.render, activeClip = prepared.activeClip
         let aspect = prepared.aspect, quality = prepared.quality, styleID = prepared.styleID
         try Task.checkCancellation()
+        let notes = sceneNotes(options, prepared: prepared)
         if options.format == "fcpxml", let output = options.output {
             let name = activeClip?.title ?? project.title ?? render.sourceURL.deletingPathExtension().lastPathComponent
             let url = try await FCPXMLExporter.write(name: name, render: render, to: URL(fileURLWithPath: output), replacing: true,
                 cleanupRegistry: DataLocations().root.appendingPathComponent("Scratch", isDirectory: true))
-            return success("export", fields: ["format": .string("fcpxml"), "output": .string(url.path),
-                "captionStyle": .string(styleID), "aspect": .string(prepared.aspectName), "music": .null])
+            var fields: [String: JSONValue] = ["format": .string("fcpxml"), "output": .string(url.path),
+                "captionStyle": .string(styleID), "aspect": .string(prepared.aspectName), "music": .null]
+            if !notes.isEmpty { fields["notes"] = .array(notes.map(JSONValue.string)) }
+            return success("export", fields: fields)
         }
         let exporter = AVExporter(appVersion: VoxClipCLI.configuration.version,
                                   cleanupRegistry: DataLocations().root.appendingPathComponent("Scratch"))
@@ -404,6 +421,7 @@ enum CLIWorkflow {
         fields["output"] = .string(result.outputURL.path); fields["srt"] = result.srtURL.map { .string($0.path) } ?? .null
         fields["captionStyle"] = .string(styleID); fields["aspect"] = .string(prepared.aspectName)
         fields["music"] = CLIMusic.json(render.music?.entry)
+        if !notes.isEmpty { fields["notes"] = .array(notes.map(JSONValue.string)) }
         return success("export", fields: fields)
     }
 

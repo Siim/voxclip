@@ -135,6 +135,26 @@ struct ExportRecord: Codable, Equatable {
         let footage: [ClipFootage]?
         /// Absent at the defaults, so a fingerprint without clip controls is unchanged.
         let clipControls: ProjectClipControls?
+        /// Absent when the render draws no scene, so a fingerprint from before scenes is unchanged.
+        let scene: SceneInput?
+    }
+    /// A clip's scene as this render draws it (scenes.md, "Exported or edited since"): the beats' times are in the groups' data.
+    private struct SceneInput: Encodable {
+        let asset: String
+        let layers: [ProjectScene.Layer]
+        let captions: ProjectScene.Captions
+        let shape: ClipShape
+        let groups: [Group]
+        let problem: String?
+        struct Group: Encodable {
+            let first: Int
+            let end: Int
+            let data: String
+        }
+        init(_ scene: SceneRenderInput) {
+            asset = scene.asset; layers = scene.layers; captions = scene.captions; shape = scene.shape; problem = scene.problem
+            groups = scene.groups.map { Group(first: $0.frames.lowerBound, end: $0.frames.upperBound, data: String(decoding: $0.data, as: UTF8.self)) }
+        }
     }
 
     /// The frame a render of `clipID` (nil: the full take) uses: the clip's own shape and turn (design.md §6.9), else the project frame.
@@ -244,7 +264,11 @@ struct ExportRecord: Codable, Equatable {
                 let footage = project.media.footage.filter { $0.clipID == selected.id }
                 return footage.isEmpty ? nil : footage
             },
-               clipControls: ClipControlsProject.controls(for: clip?.id, in: project).flatMap { $0.isDefault ? nil : $0 })
+               clipControls: ClipControlsProject.controls(for: clip?.id, in: project).flatMap { $0.isDefault ? nil : $0 },
+               // The folder's place on this Mac draws nothing, so any root gives the same groups.
+               scene: try clip.flatMap { selected in
+                   try SceneRenderInput.resolve(project: project, clipID: selected.id, output: output, dataRoot: URL(fileURLWithPath: "/", isDirectory: true)).map(SceneInput.init)
+               })
         let encoder = ProjectJSON.encoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(input)
@@ -335,6 +359,14 @@ extension EditorModel {
         }
         return nil
     }
+    /// That graphics stay out of an editable timeline and subtitles, when a target clip has a scene (doc/spec/scenes.md
+    /// section 18): said where the timeline and the subtitles already say what they are.
+    func graphicsLeftOutNotice(_ targets: [ExportTarget]) -> String? {
+        ProjectScenes.leftOut(project, clipIDs: targets.map { target in
+            switch target { case .fullEdit: nil; case .clip(let id): id }
+        })
+    }
+
     static func exportDisclosureNotice(required: Bool) -> String? {
         required ? "This video contains AI-modified speech. It will show AI MODIFIED." : nil
     }

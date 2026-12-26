@@ -64,6 +64,8 @@ struct ClipExportReview: Identifiable {
         case .loudness where result.items.contains(where: { $0.kind == .timelineAudioLevel || $0.kind == .timelineAudioGap }):
             Text("Listen at the marked time and check the music or sound edit before exporting again.")
         case .loudness: Text("Check that the voice isn't muted and adjust the voice or music level, then export again.")
+        case .captions where result.items.contains(where: { $0.kind == .graphics }):
+            Text("Export the clip in the shape its graphics were made for, or give this Mac its OK for them.")
         case .captions where result.items.contains(where: { $0.kind == .titleBand }):
             Text("Move the title away from the frame edge before exporting again.")
         case .captions: Text("Move the captions inside the safe area before exporting again.")
@@ -104,6 +106,7 @@ struct ClipExportReview: Identifiable {
             }
             return result.status == .ok ? "The edited music and sound match the timeline mix." : "No audible mix was measured."
         case .captions:
+            if let graphics = result.items.first(where: { $0.kind == .graphics })?.reason { return graphics }
             return result.status == .ok ? "Every caption is inside the safe area for \(review.aspect.rawValue)." : "A caption or title reaches outside the safe area."
         }
     }

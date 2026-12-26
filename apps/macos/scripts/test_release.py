@@ -905,6 +905,95 @@ fi
         self.environment["MOCK_CLI_ID"] = "com.voxconvo.voxclip"
         self.assert_failed(self.run_function("verify_cli_identity"), "CLI signing identifier differs")
 
+    scene_marker = b"voxclip-scene: test switches are compiled into this build\n"
+
+    def test_scene_helper_gate_refuses_test_switches_and_fails_closed(self):
+        helper = self.root / "voxclip-scene"
+        helper.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 64 + self.scene_marker + b"\0" * 64)
+        result = self.run_function('scene_helper_gate "$WORK_DIR/voxclip-scene"')
+        self.assert_failed(result, "Scene helper gate")
+        self.assertNotIn("Scene helper gate passed", result.stdout)
+        # The switch names alone are no proof: Swift keeps short strings inside the code, where no scan sees them.
+        helper.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 64 + b"--test-disable\0voxclip-scene: \0" + b"\0" * 64)
+        result = self.run_function('scene_helper_gate "$WORK_DIR/voxclip-scene"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Scene helper gate passed: voxclip-scene", result.stdout)
+        self.assert_failed(self.run_function('scene_helper_gate "$WORK_DIR/missing"'), "Missing scene helper")
+        self.write_command("grep", '#!/bin/bash\nprintf "grep: simulated read error\\n" >&2\nexit 2\n')
+        result = self.run_function('scene_helper_gate "$WORK_DIR/voxclip-scene"')
+        self.assert_failed(result, "Cannot scan the scene helper")
+        self.assertNotIn("Scene helper gate passed", result.stdout)
+
+    def test_scene_helper_gate_refuses_the_built_debug_helper(self):
+        # The real binaries: the debug build has the test switches and must be refused; a release build passes.
+        for config, refused in (("debug", True), ("release", False)):
+            with self.subTest(config=config):
+                helper = PACKAGE / ".build" / config / "voxclip-scene"
+                if not helper.is_file():
+                    self.skipTest(f"no {config} build of voxclip-scene (swift build -c {config} --product voxclip-scene)")
+                result = self.run_function(f'scene_helper_gate "{helper}"')
+                if refused:
+                    self.assert_failed(result, "Scene helper gate")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bundle_gates_and_signs_the_scene_helper_inside_out(self):
+        source = (PACKAGE / "bundle.sh").read_text()
+        self.assertIn('for binary in "$BIN_DIR/$EXECUTABLE" "$BIN_DIR/$CLI" "$BIN_DIR/$SCENE_HELPER"; do\n    verify_sdk', source)
+        copy = source.index('cp "$BIN_DIR/$SCENE_HELPER" "$APP_BUNDLE/Contents/Helpers/"')
+        gate = source.index('[ "$ADHOC" = true ] || scene_helper_gate "$APP_BUNDLE/Contents/Helpers/$SCENE_HELPER"')
+        licence = source.index('license_gate "$binary"')
+        sign_helper = source.index("\nsign_scene_helper\n")
+        sign_cli = source.index('"${SIGN[@]}" --identifier "$BUNDLE_ID.cli"')
+        sign_app = source.index('"${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"\n')
+        verify = source.index("\nverify_scene_helper\n")
+        self.assertLess(copy, gate)
+        self.assertLess(gate, licence)
+        self.assertLess(licence, source.index("SIGN=(codesign"))
+        self.assertLess(source.index("SIGN=(codesign"), sign_helper)
+        self.assertLess(sign_helper, sign_cli)
+        self.assertLess(sign_cli, sign_app)
+        self.assertLess(sign_app, verify)
+        # Every Developer ID mode refuses a helper with test switches; only the ad-hoc debug and profile builds skip it.
+        self.assertIn('[ "$MODE" != debug ] && [ "$MODE" != profile ] || ADHOC=true', source)
+
+    def test_scene_helper_is_signed_with_its_identifier_and_exactly_two_entitlements(self):
+        entitlements = PACKAGE / "voxclip-scene.entitlements"
+        self.assertEqual(plistlib.loads(entitlements.read_bytes()),
+                         {"com.apple.security.app-sandbox": True, "com.apple.security.network.client": True})
+        helpers = self.root / "VoxClip.app/Contents/Helpers"
+        helpers.mkdir(parents=True)
+        (helpers / "voxclip-scene").touch()
+        signed = self.root / "signed.plist"
+        self.environment.update({"APP_BUNDLE": str(self.root / "VoxClip.app"), "BUNDLE_ID": "com.voxconvo.voxclip",
+                                 "SCENE_HELPER": "voxclip-scene", "SCENE_ENTITLEMENTS": str(entitlements),
+                                 "MOCK_SIGNED": str(signed)})
+        self.write_command("codesign", '''#!/bin/bash
+printf 'codesign %s\\n' "$*" >> "$MOCK_CALLS"
+case "$*" in
+    *--verbose=4*) echo "Identifier=${MOCK_ID:-com.voxconvo.voxclip.scene}" >&2 ;;
+    *"--entitlements - --xml"*) cat "$MOCK_SIGNED" ;;
+esac
+''')
+        result = self.run_function("SIGN=(codesign --force --sign -); sign_scene_helper")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"codesign --force --sign - --identifier com.voxconvo.voxclip.scene --entitlements {entitlements} "
+                      f"{helpers / 'voxclip-scene'}", self.calls.read_text())
+        signed.write_bytes(plistlib.dumps({"com.apple.security.network.client": True, "com.apple.security.app-sandbox": True}))
+        result = self.run_function("verify_scene_helper")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("App Sandbox and network.client only", result.stdout)
+        for extra in ({"com.apple.security.files.user-selected.read-only": True}, {"com.apple.security.device.camera": True}):
+            with self.subTest(extra=extra):
+                signed.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True,
+                                                   "com.apple.security.network.client": True, **extra}))
+                self.assert_failed(self.run_function("verify_scene_helper"), "Signed scene helper entitlements differ")
+        signed.write_bytes(plistlib.dumps({"com.apple.security.network.client": True}))
+        self.assert_failed(self.run_function("verify_scene_helper"), "Signed scene helper entitlements differ")
+        signed.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True, "com.apple.security.network.client": True}))
+        self.environment["MOCK_ID"] = "com.voxconvo.voxclip.scene-test"
+        self.assert_failed(self.run_function("verify_scene_helper"), "Scene helper signing identifier differs")
+
     def test_test_artifacts_cannot_be_uploaded_later(self):
         script = self.prepare_upload(test_build=True)
         result = subprocess.run([str(script), "--upload-only", "--dry-run"],

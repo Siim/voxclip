@@ -34,19 +34,21 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        // v9 (ADR-R59) adds recording notes and v10 (ADR-R60, ADR-R61) adds change-row clips and picture marks to the v8
-        // frame; nothing else changes shape.
-        let isV10 = wireVersion == .number(10)
+        // v9 (ADR-R59) adds recording notes, v10 (ADR-R60, ADR-R61) adds change-row clips and picture marks and v11
+        // (ADR-R64) adds scenes and generated sounds to the v8 frame; nothing else changes shape.
+        let isV11 = wireVersion == .number(11)
+        let isV10 = isV11 || wireVersion == .number(10)
         let isV9 = isV10 || wireVersion == .number(9)
         let isV8 = isV9 || wireVersion == .number(8)
         let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
         let isV5 = isV6 || wireVersion == .number(5)
         let isV4 = isV5 || wireVersion == .number(4)
-        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : "") + (isV9 ? " notes" : ""), at: "/")
+        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : "") + (isV9 ? " notes" : "") + (isV11 ? " scenes" : ""), at: "/")
         if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
         if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, agentFields: isV10) }
         if let notes = root["notes"] { try validateNotes(notes) }
+        if let scenes = root["scenes"] { try ProjectScenes.validateWire(scenes) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
             for (key, pick) in try map(style["captionPicks"], at: "clipStyle/captionPicks") {
@@ -286,7 +288,7 @@ enum ProjectValidation {
         }
         if let cues = root["motionCues"] { try validateMotionCues(cues, regions: isV10) }
         if let music = root["music"] { try MusicProject.validateWire(music, timelineEdits: isV6) }
-        if let effects = root["clipEffects"] { try ClipEffects.validateWire(effects, timelineEdits: isV6) }
+        if let effects = root["clipEffects"] { try ClipEffects.validateWire(effects, timelineEdits: isV6, generatedSounds: isV11) }
         if let controls = root["clipControls"] { try ClipControlsProject.validateWire(controls) }
         if let translations = root["captionTranslations"] { try CaptionTranslations.validateWire(translations) }
         try validateDates(raw)

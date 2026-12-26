@@ -27,7 +27,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.suite }})
     runs-on: macos-26
-    timeout-minutes: 105
+    timeout-minutes: 125
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +156,38 @@ jobs:
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label core -- swift test --jobs 2 --filter VoxClipCoreTests
 
+      # The scene engine (doc/spec/scenes.md section 16), in the core job because it already builds the test targets and
+      # ran 31 of its 105 minutes on 2026-12-25. One test at a time: CheckerMemoryTests measures this process, and the
+      # page suites start real helpers whose limits count processor time. First the suites without a web view.
+      - name: Swift test (scene client, no web view)
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: apps/macos
+        env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "1"
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-client -- swift test --jobs 2 --no-parallel
+          --filter 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)|VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests|SceneRenderInputTests|SceneCaptionTests)'
+
+      # The pages: sealed helpers with WebKit, so they need the runner's login session (a missing window server fails
+      # here instead of skipping). They ran 15 min on 2026-12-26, half of it the checker (one reload and three frames per
+      # data value it changes); the 5,000-frame run and the 40 s nap run only on request. The scenes in a clip
+      # (VoxClipScenesTests) run optimized in the Release CLI E2E job, their DEBUG-only suites in the caption job.
+      - name: Swift test (scene pages)
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 45
+        working-directory: apps/macos
+        env: &scene-page-env
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "1"
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+          VOXCLIP_DATA_DIR: ${{ runner.temp }}/voxclip-scene-tests
+          VOXCLIP_REQUIRE_SCENE_PAGES: "1"
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-pages --silent-seconds 2400 -- swift test --jobs 2 --no-parallel
+          --filter VoxClipSceneClientTests
+          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+
       - name: Swift test (headless Voice Lab app model)
         if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}
         # 814 tests ran 592 s on 2026-11-03; 1,012 ran 15 min on 2026-11-05 and 1,060 ran 19 min 58 s on 2026-11-06
@@ -188,7 +220,8 @@ jobs:
         # 42770795464), so every perform now runs on VisionQueue. test-watchdog.py ends a run that is silent and idle for
         # 6 min and uploads its stacks (macos-swift-test-stacks). The test process's stdout is block-buffered, so the log
         # can stop a whole buffer of lines before the hang: read the stacks, not the last tests that started.
-        run: python3 scripts/test-watchdog.py --label media -- swift test --jobs 2 --filter VoxClipMediaTests --skip CaptionParityTests
+        # The person mask's Vision tests run optimized in the Release CLI E2E job (below): this step used 42 of its 60 minutes on 2026-12-25.
+        run: python3 scripts/test-watchdog.py --label media -- swift test --jobs 2 --filter VoxClipMediaTests --skip 'CaptionParityTests|PersonMask'
 
       # The caption golden renders keep all three runner cores busy for minutes, so they run alone instead
       # of beside the one-minute heavy media tests.
@@ -203,6 +236,17 @@ jobs:
           VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
+
+      # The scene suites that need the test hooks of a debug build: a helper killed or Stop pressed in the middle of an
+      # export, and the live preview. Slow here, because the person mask's pixel loops have no optimizer.
+      - name: Swift test (scene exports and preview, debug hooks)
+        if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 70
+        working-directory: apps/macos
+        env: *scene-page-env
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-hooks --silent-seconds 4000 -- swift test --jobs 2 --no-parallel
+          --filter 'VoxClipScenesTests\.(SceneExportProofTests|ScenePreviewTests)'
 
       # test-watchdog.py writes here only when a Swift test step hung: no output and no CPU for 6 min, or no output for
       # 20 min. See apps/macos/CONTRACTS.md for how to read it.
@@ -219,7 +263,7 @@ jobs:
   macos-e2e:
     name: macOS (Release CLI E2E)
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -254,8 +298,9 @@ jobs:
 
       - name: Canonical macOS CLI E2E (Release)
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
-        # Most of this step is compiling every test target in Release before the E2E filter runs (about 22 minutes on hosted runners).
-        timeout-minutes: 40
+        # Most of this step is compiling every test target in Release before the E2E filter runs: 34 minutes on a good hosted
+        # runner on 2026-12-26, and more than 40 on a slow one.
+        timeout-minutes: 65
         shell: bash
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
@@ -274,6 +319,37 @@ jobs:
               raise SystemExit("\n".join(errors))
           print("Validated ten structured macOS CLI E2E reports")
           PY
+
+      # The person mask (VoxClipMedia/PersonMask): Vision on real test videos, one at a time (HeavyMediaTests). Here because
+      # its pixel loops need the optimizer: in the debug build 29 of the 53 took 20 minutes on a hosted runner on 2026-12-26,
+      # and this job has just compiled every test target in Release. --skip-build uses that build: without it SwiftPM compiled
+      # them again, 15 minutes here and 6 in the next step. Test output comes in blocks, so silence alone says little.
+      - name: Swift test (person mask, Release)
+        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
+        timeout-minutes: 60
+        working-directory: apps/macos
+        env:
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+        run: python3 scripts/test-watchdog.py --label person-mask --silent-seconds 3400 -- swift test -c release --skip-build --filter PersonMask
+
+      # A clip's scene drawn, masked, moved and exported (VoxClipScenesTests), in Release for the same reason: 55 tests ran
+      # 17 minutes on 2026-12-26.
+      - name: Swift test (scenes in a clip, Release)
+        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
+        timeout-minutes: 45
+        working-directory: apps/macos
+        env: *scene-page-env
+        run: python3 scripts/test-watchdog.py --label scenes --silent-seconds 2400 -- swift test -c release --skip-build --no-parallel --filter VoxClipScenesTests
+
+      - name: Upload hung Swift test stacks
+        if: failure() && steps.detect.outputs.swift == 'true'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-swift-test-stacks-e2e
+          path: ${{ runner.temp }}/voxclip-test-stacks
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload macOS CLI E2E reports
         if: always() && steps.detect.outputs.swift == 'true'

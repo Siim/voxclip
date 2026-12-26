@@ -2108,7 +2108,8 @@ public sealed class AgentChatSessionTests
         var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         Assert.Equal([region, region], reopened.MotionCues.Select(cue => cue.Region));
         Assert.Equal([region], (reopened.Media.Footage ?? []).Select(entry => entry.Region));
-        Assert.Equal(ProjectSerialization.CurrentVersion, reopened.SchemaVersion);
+        // Marked regions are v10 fields (ADR-R61); v11 is only for scenes and generated sounds (ADR-R64).
+        Assert.Equal(ProjectSerialization.AgentFieldsVersion, reopened.SchemaVersion);
     }
 
     [Theory]

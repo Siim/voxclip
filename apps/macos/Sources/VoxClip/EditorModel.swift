@@ -122,6 +122,8 @@ enum ScrubEnd {
     var timelineKeyframeFocus: (id: TimelineItemID, time: Double)?
     var timelineAudioFieldFocusRequest = 0
     var timelineItemRefusal: String?
+    /// Why the last scene edit couldn't be made (`applySceneEdit`), for the scene's screens; nil after one that was.
+    var sceneEditRefusal: String?
     /// The last frame or word-boundary step of the playhead (, / . on the timeline): where it
     /// started and where it asked to go, so a key repeat steps on before the seek lands.
     @ObservationIgnored var timelineStep: (axis: TimelineAxis, from: Double, to: Double)?
@@ -151,6 +153,9 @@ enum ScrubEnd {
     /// passing line, so a later send or decision clears it (r18 S7).
     static let restoreRoomNotice = "There isn’t room to restore the chat from then. Your chat is unchanged."
     var previewError: String?
+    /// What the clip's scene shows in the preview now, for the scene's screens (package 7): "drawing graphics, 40 %",
+    /// "needs your OK", "made for 9:16" (doc/spec/scenes.md section 18).
+    var sceneState: PreviewSceneState = .none
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
     @ObservationIgnored private var previewRecordingRetryRevision: Int?
@@ -1179,6 +1184,7 @@ enum ScrubEnd {
                 case .failed(let error, let reason):
                     if let reason { await previewFailed(reason) } else { previewError = await app.safeError(error, context: .preview) }
                 case .frame: break
+                case .scene(let state): if sceneState != state { sceneState = state }
                 }
                 #if DEBUG
                 previewEventsHandledForAudit += 1
@@ -1971,6 +1977,7 @@ enum ScrubEnd {
             next.motionCues.removeAll { $0.clipID == id }; next.music.removeAll { $0.clipId == id }
             next.clipEffects.removeAll { $0.clipId == id }; next.clipControls.removeAll { $0.clipId == id }
             next.captionTranslations.removeAll { $0.clipId == id }
+            next.scenes.removeAll { $0.clipId == id }
         }
         let clipIDs = Set(changed.clips.map(\.id))
         next.share.captions = next.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
@@ -2004,6 +2011,7 @@ enum ScrubEnd {
         next.music.removeAll { $0.clipId.map(removedClips.contains) ?? false }
         next.clipControls.removeAll { removedClips.contains($0.clipId) }
         next.captionTranslations.removeAll { $0.clipId.map(removedClips.contains) ?? false }
+        next.scenes.removeAll { removedClips.contains($0.clipId) }
         let clipIDs = Set(changed.clips.map(\.id))
         next.share.captions = next.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
         if onlyScopeDiffers(next) { return setScope(next.edits.activeClipId) }

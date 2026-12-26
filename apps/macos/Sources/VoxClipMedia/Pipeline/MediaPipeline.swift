@@ -69,6 +69,8 @@ public struct RenderGraph {
     public let effectsLease: EffectAudioLease?
     /// Normalized recording audio, or the clip's voice staged with its controls (design.md §6.9).
     public let clipVoiceLease: ClipVoiceLease?
+    /// The clip's scene (doc/spec/scenes.md section 18): an export prepares it before it reads a frame; nil without one.
+    public var scene: SceneFrames?
     /// The tracks a reader mixes: the voice, then the music bed and the effects when there are any.
     public var mixedAudioTracks: [AVMutableCompositionTrack] { [audioTrack, musicTrack, effectsTrack].compactMap { $0 } }
     public init(composition: AVMutableComposition, videoTrack: AVMutableCompositionTrack, audioTrack: AVMutableCompositionTrack?, videoComposition: AVVideoComposition, audioMix: AVAudioMix?, renderSize: CGSize, frameDuration: CMTime, voiceLabLease: VoiceLabRenderLease? = nil, contextDemoLease: ContextDemoCompositionLease? = nil, musicTrack: AVMutableCompositionTrack? = nil, musicLease: MusicBedLease? = nil, effectsTrack: AVMutableCompositionTrack? = nil, effectsLease: EffectAudioLease? = nil, clipVoiceLease: ClipVoiceLease? = nil) {
@@ -201,7 +203,7 @@ public struct CompositionBuilder: Sendable {
             try withExtendedLifetime(asset) { try audio.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: track, at: .zero) }
             recordingVoice = staged
         }
-        try EffectAudio.freeze(request, video: video, sources: sources, primaryKey: primaryKey, videoSpans: videoSpans, duration: duration)
+        let holds = try EffectAudio.freeze(request, video: video, sources: sources, primaryKey: primaryKey, videoSpans: videoSpans, duration: duration)
         let demos = try await ContextDemoCompositionRoute.insert(request, into: composition, scratchRoot: scratchRoot)
         let lipsync = try await LipsyncComposition.insert(request, into: composition, scratchRoot: scratchRoot)
         var lease: VoiceLabRenderLease?
@@ -261,20 +263,23 @@ public struct CompositionBuilder: Sendable {
             voiceTrack = track
         }
         let storyLayers = try StoryPictureLayer.insert(request, spans: videoSpans, sources: sources, primaryKey: primaryKey, into: composition)
+        let scene = try await SceneFrames.make(request, holds: holds)
         let videoComposition = try makeVideoComposition(request, trackID: video.trackID, duration: duration,
             orientation: orientation, videoSpans: videoSpans, recordingOrientations: sources.mapValues(\.orientation),
             recordingLogProfiles: sources.compactMapValues(\.cameraLogProfile),
             demoLayers: demos.layers, contextDemoLease: demos.lease, lipsyncLayers: lipsync, footageLayers: footage,
-            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures, storyLayers: storyLayers)
+            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures, storyLayers: storyLayers,
+            scene: scene)
         let size = videoComposition.renderSize
         let frameDuration = videoComposition.frameDuration
         var musicTrack: AVMutableCompositionTrack?
         var musicLease: MusicBedLease?
         if !pictureOnly, let music = request.music, music.entry.segments?.isEmpty != true {
-            // The bed is fitted to the rendered length, never sped up, and ducks under the voice as it plays.
+            // The bed is fitted to the rendered length, never sped up, and ducks under the voice as it plays; its clock is
+            // the one a music placement checks against (doc/spec/music.md §4).
+            let clock = request.musicBedClock
             let bed = try await MusicBedRenderer.stage(music, composition: composition, voiceTrack: voiceTrack,
-                                                       durationSeconds: rendered.seconds, scratchRoot: scratchRoot,
-                                                       mapTime: { timing.rendered(request.timeline.mapTime($0)) })
+                                                       durationSeconds: clock.seconds, scratchRoot: scratchRoot, mapTime: clock.time)
             let bedAsset = AVURLAsset(url: bed.url) // Held while its track is inserted.
             guard let bedTrack = try await MediaSupport.audioTrack(in: bedAsset),
                   let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -301,10 +306,12 @@ public struct CompositionBuilder: Sendable {
             }
             effectsTrack = track
         }
-        return RenderGraph(composition: composition, videoTrack: video, audioTrack: voiceTrack, videoComposition: videoComposition,
-                           audioMix: mix, renderSize: size, frameDuration: frameDuration, voiceLabLease: lease,
-                           contextDemoLease: demos.lease, musicTrack: musicTrack, musicLease: musicLease,
-                           effectsTrack: effectsTrack, effectsLease: effectsLease, clipVoiceLease: voiceLease ?? recordingVoice)
+        var graph = RenderGraph(composition: composition, videoTrack: video, audioTrack: voiceTrack, videoComposition: videoComposition,
+                                audioMix: mix, renderSize: size, frameDuration: frameDuration, voiceLabLease: lease,
+                                contextDemoLease: demos.lease, musicTrack: musicTrack, musicLease: musicLease,
+                                effectsTrack: effectsTrack, effectsLease: effectsLease, clipVoiceLease: voiceLease ?? recordingVoice)
+        graph.scene = scene
+        return graph
     }
 
     func makeVideoComposition(_ request: RenderRequest, trackID: CMPersistentTrackID, duration: CMTime,
@@ -315,7 +322,8 @@ public struct CompositionBuilder: Sendable {
                               contextDemoLease: ContextDemoCompositionLease? = nil,
                               lipsyncLayers: [LipsyncVideoLayer] = [], footageLayers: [FootageLayer] = [], includeDisclosure: Bool = true,
                               colorCorrection: (scale: Double, bias: Double)? = nil,
-                              previewFailures: PreviewFrameFailures? = nil, storyLayers: [StoryPictureLayer] = []) throws -> AVVideoComposition {
+                              previewFailures: PreviewFrameFailures? = nil, storyLayers: [StoryPictureLayer] = [],
+                              scene: SceneFrames? = nil) throws -> AVVideoComposition {
         let size = CGSize(width: request.output.size.width, height: request.output.size.height)
         guard size.width >= 2, size.height >= 2, max(size.width, size.height) <= 1920,
               request.output.fps.isFinite, request.output.fps >= 1, request.output.fps <= 60 else {
@@ -380,7 +388,7 @@ public struct CompositionBuilder: Sendable {
                 lipsyncLayers: lipsyncLayers.filter { $0.output.start < end && $0.output.end > start }, colorCorrection: colorCorrection,
                 effects: effects, previewFailures: request.forPreview ? previewFailures : nil, captionDrawHook: captionDrawHook,
                 footage: footageLayers.first { $0.output.start <= start && $0.output.end > start },
-                storyLayer: storyLayers.first { $0.output.start <= start && $0.output.end > start })
+                storyLayer: storyLayers.first { $0.output.start <= start && $0.output.end > start }, scene: scene)
         }
         let usesLogConversion = instructions.contains { instruction in
             RecordingLogChoice.resolve(instruction.sourceLogChoice,

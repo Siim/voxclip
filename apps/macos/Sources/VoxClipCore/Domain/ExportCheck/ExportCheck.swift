@@ -25,6 +25,9 @@ public struct ExportCheckItem: Codable, Sendable, Equatable {
         case integratedLoudness, truePeak, silent, timelineAudioLevel, timelineAudioGap
         /// A caption card or the title reaches into a safe-zone band.
         case captionBand, titleBand
+        /// The clip has graphics this export can't have (`reason` says why: no variant for its shape, the folder, this
+        /// Mac's OK); Mac only (doc/spec/scenes.md section 18).
+        case graphics
     }
 
     public var kind: Kind
@@ -188,6 +191,8 @@ public struct ExportCheckInput: Sendable, Equatable {
         }
     }
     public var recordingMeasurements: [RecordingMeasurement] = []
+    /// Why the clip's graphics can't be in this export, in words; nil when it has none or they can be drawn.
+    public var graphics: String?
     public var boxes: [Box]
     /// The export frame's pixel size, which picks the safe-zone bands.
     public var frame: PixelSize
@@ -451,6 +456,16 @@ public enum ExportCheck {
     // MARK: Captions
 
     static func captions(_ input: ExportCheckInput) -> ExportCheckResult {
+        var result = boxes(input)
+        // What the frame shows besides captions: a clip's graphics that can't be drawn are a line of their own.
+        if let graphics = input.graphics {
+            result.items.append(ExportCheckItem(kind: .graphics, time: 0, reason: graphics))
+            result.status = .warning; result.reason = nil
+        }
+        return result
+    }
+
+    static func boxes(_ input: ExportCheckInput) -> ExportCheckResult {
         guard !input.boxes.isEmpty else { return .skipped(.captions, "No captions or title in this export") }
         let bands = CaptionSafeZones.bands(width: input.frame.width, height: input.frame.height)
         var items: [ExportCheckItem] = []

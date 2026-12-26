@@ -2,11 +2,13 @@ import Foundation
 
 public enum TimelineItemID: Hashable, Sendable {
     case effect(String), footage(String), motion(String), music(String), clip(String), part(String), contextDemo(String), voice(String)
+    /// A beat of the clip's scene, by its id (doc/spec/scenes.md section 18): read-only here, its times follow its words.
+    case scene(String)
 
     public var value: String {
         switch self {
         case .effect(let id), .footage(let id), .motion(let id), .music(let id), .clip(let id), .part(let id),
-             .contextDemo(let id), .voice(let id): id
+             .contextDemo(let id), .voice(let id), .scene(let id): id
         }
     }
 }
@@ -139,6 +141,7 @@ struct TimelineEntry {
         case "videoStack": "video stack"
         case "colourLook": "look"
         case "speedForPart": "speed change"
+        case "scene": "graphics"
         default: kind
         }
     }
@@ -198,6 +201,16 @@ struct TimelineEntries {
                 result.append(.init(id: .contextDemo(placement.id), kind: "contextDemo", lane: .pictures,
                                     span: .init(start: start, end: start + placement.editedEndSeconds - placement.editedStartSeconds),
                                     ownLength: true))
+            }
+        }
+        // One item per beat of the clip's scene, on the titles' lane and drawn as they are: the beat the render draws (its
+        // surviving words, offsets in rendered seconds), brought back from rendered seconds to the editor's clock.
+        if let scope, let scene = ProjectScenes.scene(of: scope, in: project), scene.enabled,
+           let placed = SceneTiming.beats(of: scene, in: project, clipID: scope, fps: 30) {
+            for beat in placed.beats {
+                let start = clock.source(at: placed.speed.edited(beat.start)), end = clock.sourceEnd(at: placed.speed.edited(beat.end))
+                guard end > start else { continue }
+                result.append(.init(id: .scene(beat.id), kind: "scene", lane: .titles, span: .init(start: start, end: end)))
             }
         }
         for segment in project.voiceLab.segments where segment.enabled {
@@ -281,6 +294,14 @@ struct TimelineClock {
     func source(at edited: Double) -> Double {
         if edited >= plan.duration, let last = pieces.last { return last.source.end }
         return plan.sourceTime(edited)
+    }
+
+    /// `source(at:)` for the end of a span: an edited time at the end of a piece stays in that piece, not the next one.
+    func sourceEnd(at edited: Double) -> Double {
+        if let piece = pieces.first(where: { $0.edited.start < edited && edited <= $0.edited.end }) {
+            return piece.source.start + edited - piece.edited.start
+        }
+        return source(at: edited)
     }
 
     func projected(_ span: TimeRange) -> [Piece] {

@@ -1045,6 +1045,8 @@ public struct Project: Codable, Sendable, Equatable {
     public var captionTranslations: [CaptionTranslation]
     public var agentThread: AgentThread?
     public var notes: [RecordingNote] = []
+    /// Graphics clips own (scene pages, doc/spec/scenes.md); schema v11 only, omitted when empty (editing.md §10.12).
+    public var scenes: [ProjectScene] = []
     public var pendingSpokenRetakes: SpokenEditCommands.Proposal? {
         get {
             guard case .object(let receipt) = extensions?["voxclip.spoken-retakes"],
@@ -1129,6 +1131,7 @@ public struct Project: Codable, Sendable, Equatable {
         case captionTranslations
         case agentThread
         case notes
+        case scenes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1160,6 +1163,7 @@ public struct Project: Codable, Sendable, Equatable {
         self.captionTranslations = try values.decodeIfPresent([CaptionTranslation].self, forKey: .captionTranslations) ?? []
         self.agentThread = try values.decodeIfPresent(AgentThread.self, forKey: .agentThread)
         self.notes = try values.decodeIfPresent([RecordingNote].self, forKey: .notes) ?? []
+        self.scenes = try values.decodeIfPresent([ProjectScene].self, forKey: .scenes) ?? []
         guard schemaVersion >= 4 || (!values.contains(.contextDemo) && !values.contains(.motionCues)) else {
             throw ContextDemoError.unsupportedVersion
         }
@@ -1172,6 +1176,7 @@ public struct Project: Codable, Sendable, Equatable {
         try ClipEffects.validate(self)
         try ClipControlsProject.validate(self)
         try CaptionTranslations.validate(self)
+        try ProjectScenes.validate(self)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1180,6 +1185,7 @@ public struct Project: Codable, Sendable, Equatable {
         try ClipEffects.validate(self)
         try ClipControlsProject.validate(self)
         try CaptionTranslations.validate(self)
+        try ProjectScenes.validate(self)
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(self.format, forKey: .format)
         try values.encode(self.schemaVersion, forKey: .schemaVersion)
@@ -1207,6 +1213,7 @@ public struct Project: Codable, Sendable, Equatable {
         if !self.captionTranslations.isEmpty { try values.encode(self.captionTranslations, forKey: .captionTranslations) }
         try values.encodeIfPresent(self.agentThread, forKey: .agentThread)
         if !notes.isEmpty { try values.encode(notes, forKey: .notes) }
+        if !scenes.isEmpty { try values.encode(scenes, forKey: .scenes) }
     }
 
 }

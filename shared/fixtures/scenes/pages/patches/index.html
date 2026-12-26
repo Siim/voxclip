@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- Colour and alpha check: flat patches, a gradient and see-through fills, all placed and coloured from scene.json. -->
+<style>html,body{margin:0;background:transparent;overflow:hidden}
+[data-layer]{position:absolute;left:0;top:0;width:100%;height:100%;isolation:isolate}
+.p{position:absolute}</style></head><body>
+<div data-layer="under" id="under"></div><div data-layer="behind" id="behind"></div><div data-layer="front" id="front"></div>
+<script>
+const box=(layer,r,bg)=>{const e=document.createElement('div');e.className='p';e.style.cssText=`left:${r[0]}px;top:${r[1]}px;width:${r[2]}px;height:${r[3]}px;background:${bg}`;document.getElementById(layer).appendChild(e);return e};
+window.scene={ready:Promise.resolve(),
+  init(d){for(const p of d.patches||[])box(p.layer||'front',p.rect,p.color);
+    if(d.gradient){const g=d.gradient;box(g.layer||'front',g.rect,`linear-gradient(to right, ${g.from}, ${g.to})`)}
+    for(const s of d.shadows||[]){const e=box(s.layer||'front',s.rect,s.color);e.style.boxShadow=s.shadow;e.style.borderRadius='24px'}},
+  async seek(n){return n}};
+</script></body></html>
