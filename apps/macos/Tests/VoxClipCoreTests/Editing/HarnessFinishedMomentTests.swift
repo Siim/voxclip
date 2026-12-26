@@ -90,21 +90,21 @@ import VoxClipTestSupport
         #expect(frame(1.0, 1.0..<2) == 1.0)
         #expect(frame(1.011, 1.010..<1.02) == nil)
         #expect(frame(0.5, 0..<1, fps: 24) == 0.5)
-        #expect(frame(2.5, 0..<Double.infinity, fps: 25) == 2.52)
+        #expect(frame(2.5, 0..<Double.infinity, fps: 25) == 2.48)
     }
 
-    /// The frame at or after the asked time, inside its stretch (review 2 of the finished picture, finding I): at 30 fps a
-    /// title or a cutaway that starts at 1.010 s over an uncut speaker shows on the frame at 1.0333 s, never on 1.000 s
-    /// before it, without a list of where pictures change; when the stretch has no frame after the time, its last one.
-    @Test func theFrameIsTheFirstAtOrAfterTheTime() {
+    /// The frame that contains the asked time, inside its stretch, as the paused picture and the cover take it (second
+    /// review, J; it was the first frame at or after the time): at 30 fps 29.75/30 s is frame 29, where the pause shows it.
+    @Test func theFrameIsTheOneThatContainsTheTime() {
         func frame(_ seconds: Double, _ piece: Range<Double>, fps: Double = 30) -> Double? {
             HarnessFinishedTime(seconds: seconds, piece: piece).frame(fps: fps)
         }
-        #expect(frame(1.010, 0..<2) == 31.0 / 30)
-        #expect(frame(1.04, 0..<2) == 32.0 / 30)
+        #expect(frame(29.75 / 30, 0..<2) == 29.0 / 30)
+        #expect(frame(1.010, 0..<2) == 30.0 / 30)
+        #expect(frame(1.04, 0..<2) == 31.0 / 30)
         #expect(frame(1.0, 0..<2) == 1.0)
         #expect(frame(1.99, 0..<2) == 59.0 / 30)
-        #expect(frame(0.98, 0..<1.010) == 30.0 / 30)
+        #expect(frame(0.98, 0..<1.010) == 29.0 / 30)
     }
 
     /// A time a refusal names never lies in a stretch without a frame: at 30 fps with 0–1.010, 2–2.010 and 3–4 s kept,
