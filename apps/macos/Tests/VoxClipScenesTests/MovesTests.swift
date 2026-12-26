@@ -230,16 +230,40 @@ struct SceneMovesTests {
         var request = try await Self.request(shared.upright, key: String(repeating: "e", count: 64))
         request.effects = ClipEffectsRenderInput(effects: [ClipEffect(id: "freeze", clipId: "clip", kind: .freeze, start: 0.2, end: 1.5)],
                                                  soundURLs: [:])
-        let export = try #require(try await SceneFrames.make(request))
+        let export = try #require(try await CompositionBuilder().build(request).scene)
         try await export.prepare()
         // A preview makes no mask while it looks one up: what it finds is what the export prepared.
         var previewRequest = request
         previewRequest.forPreview = true
-        let preview = try #require(try await SceneFrames.make(previewRequest))
-        guard case .mask(let held) = try preview.person(at: 1.0) else { Issue.record("no mask of the held picture"); return }
+        let preview = try #require(try await CompositionBuilder().build(previewRequest).scene)
+        guard case .mask(let held) = try preview.person(atEdited: 1.0) else { Issue.record("no mask of the held picture"); return }
         #expect(abs(held.frameTime.start.seconds - 0.2) < 0.001, "the held picture's: \(held.frameTime.start.seconds)")
-        guard case .mask(let moving) = try preview.person(at: 1.6) else { Issue.record("no mask after the freeze"); return }
+        guard case .mask(let moving) = try preview.person(atEdited: 1.6) else { Issue.record("no mask after the freeze"); return }
         #expect(abs(moving.frameTime.start.seconds - 1.6) < 1.0 / 30, "\(moving.frameTime.start.seconds)")
+    }
+
+    /// The mask follows the freezes the video really applies (second review, C): of two freezes, 0.6–1.6 s and 1.1–2.1 s,
+    /// the later holds its picture over the earlier from 1.1 s on; a freeze shorter than a frame (2.29–2.31 s) holds
+    /// nothing. The export prepares those masks and the preview finds them.
+    @Test func theMaskFollowsTheFreezesTheVideoApplies() async throws {
+        let shared = try await Shared.one.get()
+        var request = try await Self.request(shared.upright, key: String(repeating: "d", count: 64))
+        let freezes = [(0.6, 1.6), (1.1, 2.1), (2.29, 2.31)].enumerated().map { index, range in
+            ClipEffect(id: "freeze-\(index)", clipId: "clip", kind: .freeze, start: range.0, end: range.1)
+        }
+        request.effects = ClipEffectsRenderInput(effects: freezes, soundURLs: [:])
+        let export = try #require(try await CompositionBuilder().build(request).scene)
+        try await export.prepare()
+        var previewRequest = request
+        previewRequest.forPreview = true
+        let preview = try #require(try await CompositionBuilder().build(previewRequest).scene)
+        func picture(_ seconds: Double) throws -> Double? {
+            guard case .mask(let mask) = try preview.person(atEdited: seconds) else { return nil }
+            return mask.frameTime.start.seconds
+        }
+        let later = try picture(1.35), short = try picture(2.3)
+        #expect(later.map { abs($0 - 1.1) < 0.001 } == true, "the later freeze's picture: \(String(describing: later))")
+        #expect(short.map { abs($0 - 2.3) < 0.001 } == true, "no hold shorter than a frame: \(String(describing: short))")
     }
 
     /// A clip longer than its recording's video track shows the track's last picture to its end: under a beat there, the

@@ -347,7 +347,7 @@ extension ClipStillFrame {
             return nil
         }
         var mask: CIImage?
-        if case .mask(let frame) = try scene.person(at: framed.sourceTime) {
+        if case .mask(let frame) = try scene.person(atEdited: framed.editedTime) {
             var moved = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)
             moved = CompositionFrameGeometry.fill(moved, crop: framed.crop, output: size)
             let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)

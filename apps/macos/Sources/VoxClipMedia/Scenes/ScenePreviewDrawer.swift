@@ -17,7 +17,8 @@ import VoxClipSceneClient
     var onState: ((PreviewSceneState) -> Void)?
     /// Rendered `frames` of `scene` now look different (drawn, masked, or the scene given up): a paused picture among
     /// them is composed again.
-    var onDrawn: ((SceneFrames, Range<Int>) -> Void)?
+    /// Says `frames` of the scene are drawn; true when the player took the new picture (it can't while a seek is on its way).
+    var onDrawn: ((SceneFrames, Range<Int>) -> Bool)?
     /// How long the edits must be quiet before anything is drawn.
     var quiet: Duration = .milliseconds(500)
     /// Views of the warm session: preview draws beside the editor, so fewer than an export.
@@ -25,7 +26,7 @@ import VoxClipSceneClient
 
     private var scene: SceneFrames?
     /// The rendered frame the paused preview shows; nil while it plays.
-    private var paused: Int?
+    private(set) var paused: Int?
     private var quietFrom = ContinuousClock.now
     private var task: Task<Void, Never>?
     private var warm: (key: String, session: SceneSession)?
@@ -47,11 +48,14 @@ import VoxClipSceneClient
         paused = frame
         if scene == nil { publish(madeFor.isEmpty ? .none : .noVariant(madeFor: madeFor)) }
         guard scene !== self.scene else { restart(); return }
-        self.scene?.whenDamaged(nil)
-        // A chunk found damaged when read is gone: what is drawn is worked out again, and it is drawn again.
-        scene?.whenDamaged { [weak self, weak scene] in
+        self.scene?.whenMissing(nil)
+        // A chunk found damaged when read is gone, or the paused picture was composed without what the drawer counted as
+        // there: what is there is worked out again, and drawn or made again. A frame composed lacking while drawing goes
+        // on is the drawing's own business.
+        scene?.whenMissing { [weak self, weak scene] frame in
             Task { @MainActor in
                 guard let self, let scene, scene === self.scene else { return }
+                if let frame, self.state != .ready || frame != self.paused { return }
                 self.restart()
             }
         }
@@ -64,9 +68,13 @@ import VoxClipSceneClient
         restart()
     }
 
-    /// The preview is paused (again) on rendered `frame`.
+    /// The preview is paused (again) on rendered `frame`. On the same frame (a seek that landed or stopped inside it) a
+    /// redraw the player couldn't take is tried again.
     func pause(at frame: Int) {
-        guard paused != frame else { return }
+        guard paused != frame else {
+            if let scene { Task { await settle(scene) } }
+            return
+        }
         paused = frame
         restart()
     }
@@ -80,7 +88,7 @@ import VoxClipSceneClient
 
     /// No composition any more: stops drawing and ends the warm session.
     func close() {
-        scene?.whenDamaged(nil)
+        scene?.whenMissing(nil)
         scene = nil; paused = nil
         let old = task
         old?.cancel()
@@ -118,7 +126,9 @@ import VoxClipSceneClient
             publish(Self.state(problem))
             return await closeWarm()
         }
-        await refresh(scene, masks: maskedShare == nil)
+        // A paused picture composed without its mask reads the masks again: a file lost since they counted as made
+        // (second review, G) must not leave the old share standing.
+        await refresh(scene, masks: maskedShare == nil || paused.map(scene.composedLacking) == true)
         guard state != .ready else { return await settle(scene) }
         let wait = quietFrom + quiet - .now
         if wait > .zero { try? await Task.sleep(for: wait) }
@@ -151,9 +161,12 @@ import VoxClipSceneClient
 
     /// Nothing is left to draw for the paused frame (review 4b, 15): a paused picture composed without what is there now
     /// (drawn by another writer, or while it played) is composed again, and the session closes once the scene is made.
+    /// The redraw counts only when the player took it; while a seek is on its way it can't, and it is tried again where
+    /// the seek lands or stops (`pause(at:)`, second review, I).
     private func settle(_ scene: SceneFrames) async {
-        if let frame = paused, await Self.completed(scene, frame), scene === self.scene, paused == frame {
-            onDrawn?(scene, frame..<(frame + 1))
+        if let frame = paused, await Self.completed(scene, frame), scene === self.scene, paused == frame,
+           onDrawn?(scene, frame..<(frame + 1)) == true {
+            scene.forgetLacking(frame)
         }
         if state == .ready { await closeWarm() }
     }
@@ -175,7 +188,7 @@ import VoxClipSceneClient
     private func stop(_ scene: SceneFrames, _ reason: String) async {
         scene.giveUp(reason)
         publish(Self.state(scene.problem ?? reason))
-        onDrawn?(scene, 0..<scene.input.frameCount)
+        _ = onDrawn?(scene, 0..<scene.input.frameCount)
         await closeWarm()
     }
 
@@ -215,20 +228,20 @@ import VoxClipSceneClient
         case .frame(let n, let g):
             try await scene.drawAlone(n, with: session(scene, group: g))
             note("frame \(n)")
-            onDrawn?(scene, n..<(n + 1))
+            _ = onDrawn?(scene, n..<(n + 1))
         case .mask(let n):
             try await scene.prepareMasks([n..<(n + 1)])
             note("mask \(n)")
-            onDrawn?(scene, n..<(n + 1))
+            _ = onDrawn?(scene, n..<(n + 1))
         case .chunk(let chunk, let g):
             try await SceneDrawQueue.drawChunk(chunk, of: scene.jobs[g], with: session(scene, group: g), store: scene.store)
             note("chunk \(g):\(chunk)")
             let first = input.groups[g].frames.lowerBound + chunk * SceneFrameStore.framesPerFile
-            onDrawn?(scene, first..<min(input.groups[g].frames.upperBound, first + SceneFrameStore.framesPerFile))
+            _ = onDrawn?(scene, first..<min(input.groups[g].frames.upperBound, first + SceneFrameStore.framesPerFile))
         case .masks(let g):
             try await scene.prepareMasks([input.groups[g].frames])
             note("masks \(g)")
-            onDrawn?(scene, input.groups[g].frames)
+            _ = onDrawn?(scene, input.groups[g].frames)
         }
     }
 

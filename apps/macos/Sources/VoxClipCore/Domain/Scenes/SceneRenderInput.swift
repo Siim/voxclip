@@ -109,19 +109,19 @@ public struct SceneRenderInput: Sendable, Equatable {
         return lower < groups.count && groups[lower].frames.contains(frame) ? lower : nil
     }
 
-    /// The source seconds that rendered `frames` (by default every frame inside a beat) show, as the person masks need
-    /// them: each range through the clip's speed and timeline pieces, merged, in source order.
-    public func sourceRanges(of frames: [Range<Int>]? = nil, timeline: RenderTimeline, speed: ClipSpeedTiming) -> [Range<Double>] {
-        let pieces = TimelinePieces(timeline).pieces
+    /// The source seconds of the pictures rendered `frames` (by default every frame inside a beat) show, as the person masks
+    /// need them: frame by frame through the clip's speed and the timeline's `sourceTime`, the compositor's own mapping
+    /// (second review, G: a Voice Lab piece's video cuts included), or the picture `held` holds at that edited time (a
+    /// freeze). Each picture counts for one frame; merged, in source order.
+    public func sourceRanges(of frames: [Range<Int>]? = nil, timeline: RenderTimeline, speed: ClipSpeedTiming,
+                             held: (Double) -> Double? = { _ in nil }) -> [Range<Double>] {
+        guard fps > 0 else { return [] }
         var ranges: [Range<Double>] = []
         for range in frames ?? self.frames {
-            let from = speed.edited(Double(range.lowerBound) / fps), to = speed.edited(Double(range.upperBound) / fps)
-            for piece in pieces where piece.edited.lowerBound < to && from < piece.edited.upperBound {
-                let a = max(from, piece.edited.lowerBound), b = min(to, piece.edited.upperBound)
-                let scale = piece.edited.isEmpty ? 0 : (piece.source.upperBound - piece.source.lowerBound) / (piece.edited.upperBound - piece.edited.lowerBound)
-                let s = piece.source.lowerBound + (a - piece.edited.lowerBound) * scale
-                let e = piece.source.lowerBound + (b - piece.edited.lowerBound) * scale
-                if e > s { ranges.append(s..<e) }
+            for n in range {
+                let edited = speed.edited(Double(n) / fps)
+                let source = held(edited) ?? timeline.sourceTime(edited)
+                ranges.append(source..<(source + 1 / fps))
             }
         }
         ranges.sort { $0.lowerBound < $1.lowerBound }

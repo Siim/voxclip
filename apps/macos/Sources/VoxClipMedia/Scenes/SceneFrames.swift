@@ -28,13 +28,13 @@ public final class SceneFrames: @unchecked Sendable {
     private let recordings: [Masked]
     private let timeline: RenderTimeline
     private let speed: ClipSpeedTiming
-    /// The render's effects: its freezes hold a picture (`pictureTime`).
-    private let effects: ClipEffectsRenderInput?
+    /// The freezes as the composition applied them (`EffectAudio.freeze`): where they hold a picture.
+    private let holds: [EffectAudio.Hold]
     private let leases: (frames: [CacheKeyLease], masks: [CacheKeyLease])
     /// Frames drawn alone for stills (look change 2), never written as chunks: the newest few, by rendered frame.
     private let loose = Mutex<(frames: [Int: [SceneLayer: SceneStoredFrame]], order: [Int])>(([:], []))
-    /// Told, from whichever thread read it (the compositor's among them), that a drawn chunk was damaged and is gone.
-    private let damaged = Mutex<(@Sendable () -> Void)?>(nil)
+    /// Told, from whichever thread found it (the compositor's among them), that something shown is missing (`whenMissing`).
+    private let missing = Mutex<(@Sendable (Int?) -> Void)?>(nil)
     /// Rendered frames a preview composed without a layer or a mask they show (not drawn or not made then): composed again
     /// once they are there, whoever made them (review 4b, 15).
     private let lacking = Mutex<Set<Int>>([])
@@ -49,10 +49,10 @@ public final class SceneFrames: @unchecked Sendable {
     }
 
     private init(input: SceneRenderInput, store: SceneFrameStore, keys: [SceneFrameKey], forPreview: Bool, helper: URL?,
-                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, effects: ClipEffectsRenderInput?,
+                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, holds: [EffectAudio.Hold],
                  leases: (frames: [CacheKeyLease], masks: [CacheKeyLease]), blocked: String? = nil) {
         self.input = input; self.store = store; self.keys = keys; self.forPreview = forPreview; self.helper = helper; self.blocked = blocked
-        self.recordings = recordings; self.timeline = timeline; self.speed = speed; self.effects = effects
+        self.recordings = recordings; self.timeline = timeline; self.speed = speed; self.holds = holds
         layers = input.layers.map(Self.layer)
         self.leases = leases
     }
@@ -99,10 +99,12 @@ public final class SceneFrames: @unchecked Sendable {
     static func forgetBroken(_ key: SceneFrameKey) { _ = broken.withLock { $0.removeValue(forKey: key.value) } }
 
     /// The scene of a render, or nil without one. An export that can't use its scene fails here in plain words; a preview
-    /// plays without it and says why (a person mask folder that can't be made, say).
-    static func make(_ request: RenderRequest, helper: () throws -> URL = { try SceneHelper.locate() }) async throws -> SceneFrames? {
+    /// plays without it and says why (a person mask folder that can't be made, say). `holds` are the freezes the render's
+    /// composition applied (`EffectAudio.freeze`); none when it has none.
+    static func make(_ request: RenderRequest, holds: [EffectAudio.Hold] = [],
+                     helper: () throws -> URL = { try SceneHelper.locate() }) async throws -> SceneFrames? {
         guard let input = request.scene else { return nil }
-        do { return try await make(input, request: request, helper: helper) } catch {
+        do { return try await make(input, request: request, holds: holds, helper: helper) } catch {
             guard request.forPreview, !(error is CancellationError) else { throw error }
             return blocked(input, request: request, reason: Self.words(error))
         }
@@ -111,7 +113,7 @@ public final class SceneFrames: @unchecked Sendable {
     /// A preview's scene that shows nothing, for `reason`.
     private static func blocked(_ input: SceneRenderInput, request: RenderRequest, reason: String) -> SceneFrames {
         SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: [], forPreview: true, helper: nil,
-                    recordings: [], timeline: request.timeline, speed: request.speedTiming, effects: request.effects, leases: ([], []), blocked: reason)
+                    recordings: [], timeline: request.timeline, speed: request.speedTiming, holds: [], leases: ([], []), blocked: reason)
     }
 
     /// An error's own words.
@@ -138,7 +140,8 @@ public final class SceneFrames: @unchecked Sendable {
         }
     }
 
-    private static func make(_ input: SceneRenderInput, request: RenderRequest, helper locate: () throws -> URL) async throws -> SceneFrames {
+    private static func make(_ input: SceneRenderInput, request: RenderRequest, holds: [EffectAudio.Hold],
+                             helper locate: () throws -> URL) async throws -> SceneFrames {
         let helper: URL, identity: SceneHelperIdentity
         do { helper = try locate(); identity = try SceneHelperIdentity.of(helper) }
         catch let error as SceneError {
@@ -162,8 +165,9 @@ public final class SceneFrames: @unchecked Sendable {
         var frameLeases: [CacheKeyLease] = []
         for key in keys { frameLeases.append(await store.lease(key.value)) }
         var recordings: [Masked] = [], leases: [CacheKeyLease] = []
-        // A scene that can't be shown needs no masks.
-        if blocked == nil, input.layers.contains(where: { $0 != .front }) {
+        // A preview's scene that can't be shown needs no masks. An export opens them anyway: its folder may come back
+        // before it draws, and it must never draw over the person then (second review, B).
+        if blocked == nil || !request.forPreview, input.layers.contains(where: { $0 != .front }) {
             let rate = request.timeline.sampleRate
             let sources: [(key: String?, url: URL, start: Double, end: Double)] = request.recordings.isEmpty
                 ? [(request.sourceContentKey, request.sourceURL, 0, .infinity)]
@@ -182,7 +186,7 @@ public final class SceneFrames: @unchecked Sendable {
         }
         return SceneFrames(input: input, store: store, keys: keys, forPreview: request.forPreview,
                            helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming,
-                           effects: request.effects, leases: (frameLeases, leases), blocked: blocked)
+                           holds: holds, leases: (frameLeases, leases), blocked: blocked)
     }
 
     /// Recordings' person masks as opened last, newest last: a preview is built again after every edit, and opening reads
@@ -280,10 +284,11 @@ public final class SceneFrames: @unchecked Sendable {
         return stats
     }
 
-    /// Each recording's pictures that rendered `frames` show, on its own timeline: the ones `person(at:)` looks up (a
-    /// freeze's held picture, the first and last pictures held where the track is shorter).
+    /// Each recording's pictures that rendered `frames` show, on its own timeline: the ones `person(atEdited:)` looks up,
+    /// frame by frame through the compositor's own mapping (a freeze's held picture, the first and last pictures held where
+    /// the track is shorter).
     private func maskRanges(_ frames: [Range<Int>]) -> [(recording: Masked, ranges: [CMTimeRange])] {
-        let ranges = shown(input.sourceRanges(of: frames, timeline: timeline, speed: speed))
+        let ranges = input.sourceRanges(of: frames, timeline: timeline, speed: speed) { held(atEdited: $0) }
         return recordings.map { recording in
             (recording, ranges.compactMap { range -> CMTimeRange? in
                 let a = max(range.lowerBound, recording.start), b = min(range.upperBound, recording.end)
@@ -294,29 +299,10 @@ public final class SceneFrames: @unchecked Sendable {
         }
     }
 
-    /// Source `ranges` as the pictures they show (`pictureTime`): a part a freeze holds becomes its held picture.
-    private func shown(_ ranges: [Range<Double>]) -> [Range<Double>] {
-        guard let freezes = effects?.freezes, !freezes.isEmpty else { return ranges }
-        var result: [Range<Double>] = []
-        for range in ranges {
-            // Cut at every edge where the rule can change: a freeze's start or end, a recording's.
-            let inside = (freezes.flatMap { [$0.start, $0.end] } + recordings.flatMap { [$0.start, $0.end] }).filter { range.contains($0) }
-            let edges = Set([range.lowerBound, range.upperBound] + inside).sorted()
-            for (a, b) in zip(edges, edges.dropFirst()) where b > a {
-                let held = pictureTime(a)
-                result.append(held == a ? a..<b : held..<(held + 0.001))
-            }
-        }
-        return result
-    }
-
-    /// The source time of the picture shown at source time `sourceTime` (review 4b, 7): while a freeze holds, its first
-    /// picture's (`ClipEffectsRenderInput.pictureTime`), inside the recording it started in, as the composition holds it.
-    func pictureTime(_ sourceTime: Double) -> Double {
-        guard let held = effects?.pictureTime(sourceTime), held != sourceTime,
-              let recording = recordings.first(where: { $0.start <= held && held < $0.end }),
-              recording.start <= sourceTime, sourceTime < recording.end else { return sourceTime }
-        return held
+    /// The source time of the picture a freeze holds at `edited` seconds of the edited timeline, as the composition applied
+    /// it (the later of two that overlap); nil where none holds (second review, C).
+    func held(atEdited edited: Double) -> Double? {
+        holds.last { $0.edited.contains(edited) }?.picture
     }
 
     /// Makes the person masks of the pictures rendered `frames` show, reporting 0…1. Cancel the task to stop; what was
@@ -441,26 +427,35 @@ public final class SceneFrames: @unchecked Sendable {
     }
 
     /// The compositor composed rendered frame `n` without a layer or a mask it shows.
-    func noteLacking(_ n: Int) { _ = lacking.withLock { $0.insert(n) } }
-
-    /// Whether frame `n` was composed lacking something that is there now; it is forgotten then. May read mask files:
-    /// keep it off the main thread.
-    func completedSinceComposed(_ n: Int) -> Bool {
-        guard lacking.withLock({ $0.contains(n) }), isDrawn(n), masksMade([n..<(n + 1)]) else { return false }
-        _ = lacking.withLock { $0.remove(n) }
-        return true
+    func noteLacking(_ n: Int) {
+        _ = lacking.withLock { $0.insert(n) }
+        missing.withLock { $0 }?(n)
     }
 
-    /// `action` runs when a read finds a drawn chunk damaged (it is removed then): the preview's drawer draws it again
-    /// (review 4b, 14). From any thread; nil stops it.
-    func whenDamaged(_ action: (@Sendable () -> Void)?) { damaged.withLock { $0 = action } }
+    /// Whether frame `n` was composed lacking something that is there now. May read mask files: keep it off the main
+    /// thread. `forgetLacking` once it is composed again.
+    func completedSinceComposed(_ n: Int) -> Bool {
+        lacking.withLock { $0.contains(n) } && isDrawn(n) && masksMade([n..<(n + 1)])
+    }
+
+    /// Whether frame `n` was composed lacking a layer or a mask and not composed again since.
+    func composedLacking(_ n: Int) -> Bool { lacking.withLock { $0.contains(n) } }
+
+    /// Frame `n` was composed again with what it shows.
+    func forgetLacking(_ n: Int) { _ = lacking.withLock { $0.remove(n) } }
+
+    /// `action` runs when something shown is missing: with nil when a read finds a drawn chunk damaged (it is removed
+    /// then, review 4b, 14), with `n` when a preview composed rendered frame `n` without a layer or a mask it shows (a
+    /// mask file lost after the drawer counted it made, second review, G). The preview's drawer works out again what is
+    /// there and draws or makes it. From any thread; nil stops it.
+    func whenMissing(_ action: (@Sendable (Int?) -> Void)?) { missing.withLock { $0 = action } }
 
     /// One layer of frame `n` as a premultiplied picture over `output` (code values, no colour management), scaled from
     /// the size it was drawn at.
     func image(_ layer: SceneLayer, frame n: Int, output: CGSize) -> LayerImage {
         guard layers.contains(layer), let g = input.group(of: n), keys.indices.contains(g) else { return .none }
         let read = store.frame(keys[g], layer, n - input.groups[g].frames.lowerBound)
-        if read == .damaged, let action = damaged.withLock({ $0 }) { action() }
+        if read == .damaged, let action = missing.withLock({ $0 }) { action(nil) }
         switch read.stored ?? loose.withLock({ $0.frames[n]?[layer] }) {
         case nil: return .missing
         case .empty?: return .none
@@ -483,11 +478,15 @@ public final class SceneFrames: @unchecked Sendable {
         case notMade
     }
 
-    /// The person in the camera picture shown at `sourceTime` (seconds on the project's source clock): the held picture's
-    /// during a freeze, the first or last picture's where the track is shorter (review 4b, 7). An export that finds a
-    /// mask not made (a damaged file, say) makes it again before it goes on; if that fails, the frame fails.
-    func person(at sourceTime: Double) throws -> Person {
-        let shown = pictureTime(sourceTime)
+    /// The person in the camera picture shown at `edited` seconds of the edited timeline, found as the compositor finds the
+    /// picture (`RenderTimeline.sourceTime`, a Voice Lab piece's video cuts included): the held picture's during a freeze
+    /// the composition applied, the first or last picture's where the track is shorter (review 4b, 7; second review, C
+    /// and G). An export made every mask it shows before it draws (`prepare`, and `prepare(still:)` for a cover or a
+    /// still), in a task Stop reaches; one lost since fails the frame instead of waiting for a repair here (second
+    /// review, F).
+    func person(atEdited edited: Double) throws -> Person {
+        let shown = held(atEdited: edited) ?? timeline.sourceTime(edited)
+        let sourceTime = shown
         guard let recording = recordings.first(where: { $0.start <= shown && shown < $0.end }) else { return .nobody }
         let time = recording.masks.held(CMTime(seconds: max(0, shown - recording.start), preferredTimescale: 600_000))
         func lookup() -> Person? {
@@ -499,23 +498,7 @@ public final class SceneFrames: @unchecked Sendable {
         }
         if let found = lookup() { return found }
         if forPreview { return .notMade }
-        guard Self.prepareNow(recording.masks, CMTimeRange(start: time, duration: CMTime(seconds: 1 / max(1, input.fps), preferredTimescale: 600_000))),
-              let found = lookup() else {
-            throw VoxClipError.exportFailed("The person mask at \(String(format: "%.2f", sourceTime)) s could not be made.")
-        }
-        return found
-    }
-
-    /// Makes masks for `range` and waits: an export's compositor queue may wait, preview's never does. The work runs on
-    /// the masks' own queues, never this one.
-    private static func prepareNow(_ masks: PersonMasks, _ range: CMTimeRange) -> Bool {
-        let done = DispatchSemaphore(value: 0)
-        let made = Mutex(false)
-        Task.detached(priority: .userInitiated) {
-            if (try? await masks.prepare([range])) != nil { made.withLock { $0 = true } }
-            done.signal()
-        }
-        return done.wait(timeout: .now() + 300) == .success && made.withLock { $0 }
+        throw VoxClipError.exportFailed("The person mask at \(String(format: "%.2f", sourceTime)) s is gone since it was made. Export again.")
     }
 }
 

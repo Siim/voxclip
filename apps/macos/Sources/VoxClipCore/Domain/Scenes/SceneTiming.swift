@@ -35,7 +35,9 @@ public enum SceneTiming {
 
     /// The beats that play, in the scene's order, with rendered seconds. `words` are the project clock's words in order
     /// (`ProjectClock.build(project).words`); `cut` the words cut by hand, which never count, even where a cut edge keeps
-    /// a few milliseconds of one (review 4b, 9); `duration` is the clip's rendered length. A beat is left out when its
+    /// a few milliseconds of one (review 4b, 9); `duration` is the clip's rendered length. A word plays only where the clip
+    /// plays a sample of it: a trim or a cut between two touching words can keep a sliver of one in seconds that the
+    /// sample grid doesn't (second review, D), and both its ends then map to the same sample. A beat is left out when its
     /// first or last word is unknown, when none of its words plays, or when less than one frame of it is left. Each word
     /// is placed once, however many beats name it.
     public static func beats(_ scene: ProjectScene, words: [Word], cut: Set<String> = [], timeline: RenderTimeline, speed: ClipSpeedTiming,
@@ -46,8 +48,9 @@ public enum SceneTiming {
         func rendered(_ i: Int) -> (start: Double, end: Double)? {
             if let known = placed[i] { return known }
             let word = words[i]
-            let result: (start: Double, end: Double)? = word.end > word.start && !cut.contains(word.id) && plays(word, in: kept)
-                ? (speed.rendered(timeline.mapTime(word.start)), speed.rendered(timeline.mapEndTime(word.end))) : nil
+            guard word.end > word.start, !cut.contains(word.id), plays(word, in: kept) else { return nil }
+            let start = timeline.mapTime(word.start), end = timeline.mapEndTime(word.end)
+            let result: (start: Double, end: Double)? = start != end ? (speed.rendered(start), speed.rendered(end)) : nil
             placed[i] = result
             return result
         }

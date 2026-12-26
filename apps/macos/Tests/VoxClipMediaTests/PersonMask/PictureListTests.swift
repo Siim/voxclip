@@ -10,11 +10,13 @@ extension HeavyMediaTests {
     @Suite(.serialized) struct PersonMaskPictureListTests {
         let portrait = CGSize(width: 540, height: 960)
 
-        /// The start of every picture the decoder hands out with an image.
-        func decodedStarts(_ recording: Recording) throws -> [CMTime] {
-            var starts: [CMTime] = []
-            try recording.read(recording.facts.timeRange) { _, time in starts.append(time); return true }
-            return starts
+        /// The start of every picture the decoder hands out with an image, read off the test's own thread as the app does.
+        func decodedStarts(_ recording: Recording) async throws -> [CMTime] {
+            try await MediaReadQueue.run {
+                var starts: [CMTime] = []
+                try recording.read(recording.facts.timeRange) { _, time in starts.append(time); return true }
+                return starts
+            }
         }
 
         func check(_ name: String, _ edits: [TestVideo.Edit], pictures: Int, extraDecoded: Int = 0) async throws -> PictureList {
@@ -28,7 +30,7 @@ extension HeavyMediaTests {
                 #expect(CMTimeCompare(list.starts[n], list.ends[n]) < 0)
                 if n + 1 < list.count { #expect(CMTimeCompare(list.ends[n], list.starts[n + 1]) <= 0) }
             }
-            let decoded = try decodedStarts(recording)
+            let decoded = try await decodedStarts(recording)
             let listed = decoded.filter { list.number(startingAt: $0) != nil }
             #expect(decoded.count == list.count + extraDecoded, "\(name): decoded \(decoded.count)")
             #expect(listed.count == list.count && zip(listed, list.starts).allSatisfy { CMTimeCompare($0, $1) == 0 }, "\(name)")
@@ -78,7 +80,7 @@ extension HeavyMediaTests {
             let vfr = try await PersonMaskFixtures.shared.video("vfr-2s", size: portrait, seconds: 2, timing: .variable)
             let recording = try await Recording.open(vfr.url, longSide: 1920)
             #expect(recording.list.starts == vfr.times)
-            let decoded = try decodedStarts(recording)
+            let decoded = try await decodedStarts(recording)
             #expect(decoded == vfr.times)
             let held = try await PersonMaskFixtures.shared.video("held-8s", size: portrait, seconds: 8,
                                                        timing: .custom([seconds(0), seconds(6), seconds(7)], end: seconds(8)))

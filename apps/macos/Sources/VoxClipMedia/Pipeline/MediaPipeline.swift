@@ -203,7 +203,7 @@ public struct CompositionBuilder: Sendable {
             try withExtendedLifetime(asset) { try audio.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: track, at: .zero) }
             recordingVoice = staged
         }
-        try EffectAudio.freeze(request, video: video, sources: sources, primaryKey: primaryKey, videoSpans: videoSpans, duration: duration)
+        let holds = try EffectAudio.freeze(request, video: video, sources: sources, primaryKey: primaryKey, videoSpans: videoSpans, duration: duration)
         let demos = try await ContextDemoCompositionRoute.insert(request, into: composition, scratchRoot: scratchRoot)
         let lipsync = try await LipsyncComposition.insert(request, into: composition, scratchRoot: scratchRoot)
         var lease: VoiceLabRenderLease?
@@ -263,7 +263,7 @@ public struct CompositionBuilder: Sendable {
             voiceTrack = track
         }
         let storyLayers = try StoryPictureLayer.insert(request, spans: videoSpans, sources: sources, primaryKey: primaryKey, into: composition)
-        let scene = try await SceneFrames.make(request)
+        let scene = try await SceneFrames.make(request, holds: holds)
         let videoComposition = try makeVideoComposition(request, trackID: video.trackID, duration: duration,
             orientation: orientation, videoSpans: videoSpans, recordingOrientations: sources.mapValues(\.orientation),
             recordingLogProfiles: sources.compactMapValues(\.cameraLogProfile),

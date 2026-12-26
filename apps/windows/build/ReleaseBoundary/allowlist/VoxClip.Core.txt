@@ -13197,9 +13197,11 @@ member VoxClip.Core.Domain.Scenes.ProjectScenes :: field private Layers
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field private Shapes
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MacOnlyMessage
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumBeats
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumDepth
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumOffset
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumTitle
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumVariantWeight
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumWholeNumber
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method internal ValidateWire(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private .cctor()
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Keys(System.Text.Json.JsonElement,string,string[])
@@ -13207,12 +13209,13 @@ member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Problem(string
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Require(bool,string,string)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Text(System.Text.Json.JsonElement,string,string,int)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Wire(VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public DataProblem(System.Text.Json.JsonElement,int)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNotice(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNoticeForTargets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<string>)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Pruned(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public SceneOf(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Validate(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Weight(System.Text.Json.JsonElement)
-member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public WithoutScenes(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyCollection`1<string>)
 member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Asset
 member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Beats
 member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Captions
