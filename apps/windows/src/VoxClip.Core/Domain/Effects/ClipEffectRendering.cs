@@ -193,8 +193,10 @@ public sealed record ClipEffectsRenderInput(IReadOnlyList<ClipEffect> Effects, I
     public (string ContentKey, string DataRoot)? FrameCacheSource { get; init; }
     /// <summary>Resolved generated illustration files, by effect ID.</summary>
     public IReadOnlyDictionary<string, string> Images { get; init; } = new Dictionary<string, string>();
-    /// <summary>Sound effects that render silent: sounds the Mac makes from their settings, which no render plays yet.</summary>
+    /// <summary>Sound effects that render silent here: sounds the Mac makes from their settings.</summary>
     public IReadOnlyList<ClipEffect> SilentSounds => Effects.Where(effect => effect.Kind == "sound" && effect.Sound?.Source == "generated").ToArray();
+    /// <summary>What to say beside <see cref="SilentSounds"/>: <see cref="ClipEffects.MacOnlySoundsMessage"/> when it isn't empty.</summary>
+    public string? SilentSoundsNotice => SilentSounds.Count == 0 ? null : ClipEffects.MacOnlySoundsMessage;
     /// <summary>Library sound credits for the export's metadata.</summary>
     public IReadOnlyList<string> Credits => Effects.Where(effect => SoundPaths.ContainsKey(effect.Id) && effect.Sound is { Source: "library", SourceUrl: not null })
         .Select(effect => effect.Sound!).DistinctBy(sound => sound.SourceUrl).Select(sound =>

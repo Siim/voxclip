@@ -198,7 +198,8 @@ public sealed class SceneSchemaTests
         Assert.Null(ProjectScenes.MacOnlyNotice(ProjectSerialization.Deserialize(off.ToJsonString()), "clip-main"));
     }
 
-    /// <summary>A generated sound has no file on Windows: it renders silent and is listed as silent.</summary>
+    /// <summary>A generated sound has no file on Windows: it renders silent, and the list of silent sounds, the export window
+    /// and the command line say only the Mac makes it (package 6c, decision 6), beside the graphics' line.</summary>
     [Fact]
     public void GeneratedSoundsRenderSilentAndSaySo()
     {
@@ -207,5 +208,22 @@ public sealed class SceneSchemaTests
         Assert.NotNull(input);
         Assert.Empty(input!.SoundPaths);
         Assert.Equal(["fx-riser-1"], input.SilentSounds.Select(effect => effect.Id));
+        Assert.Equal("This clip has sounds that only the Mac app can make yet", input.SilentSoundsNotice);
+        Assert.Equal(ClipEffects.MacOnlySoundsMessage, ClipEffects.MacOnlySoundsNotice(project, "clip-main"));
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(project, "clip-two"));
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(project, null));
+        Assert.Equal(ClipEffects.MacOnlySoundsMessage, ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-main"]));
+        Assert.Equal("Some of these clips have sounds that only the Mac app can make yet",
+            ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-main", "clip-two"]));
+        Assert.Null(ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-two", null]));
+        Assert.Equal(["This clip has graphics that only the Mac app can draw yet.", "This clip has sounds that only the Mac app can make yet."],
+            ProjectScenes.MacOnlyNotes(project, ["clip-main"]));
+        Assert.Empty(ProjectScenes.MacOnlyNotes(project, ["clip-two"]));
+        // A bundled sound plays here: nothing to say.
+        var bundled = JsonNode.Parse(Golden())!;
+        bundled["clipEffects"]![0]!["sound"] = JsonNode.Parse("""{"source": "bundled", "id": "whoosh", "durationSeconds": 1, "title": "Whoosh", "license": "cc0"}""");
+        var plain = ProjectSerialization.Deserialize(bundled.ToJsonString());
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(plain, "clip-main"));
+        Assert.Null(ClipEffectsRenderInput.Resolve(plain, "clip-main", Path.GetTempPath(), FixtureLoader.SharedRoot)?.SilentSoundsNotice);
     }
 }

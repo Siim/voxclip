@@ -27,8 +27,24 @@ public static class ClipEffects
     private static readonly string[] BundledSounds = ["whoosh", "pop", "ding"];
     private static readonly string[] GeneratedSettings = ["lengthSeconds", "brightness", "pitchSemitones", "pan", "peakDb", "variation"];
 
+    /// <summary>What Windows says about a clip whose render holds sounds the Mac makes from their settings (schema v11).</summary>
+    public const string MacOnlySoundsMessage = "This clip has sounds that only the Mac app can make yet";
+
+    /// <summary>What to say before exporting <paramref name="clipId"/> (null: the full video): <see cref="MacOnlySoundsMessage"/>
+    /// when its render holds a sound the Mac makes, otherwise null. The export goes on with them silent.</summary>
+    public static string? MacOnlySoundsNotice(Project project, string? clipId) =>
+        Rendered(project, clipId).Any(effect => effect.Kind == "sound" && effect.Sound?.Source == "generated") ? MacOnlySoundsMessage : null;
+
+    /// <summary>What to say before exporting <paramref name="clipIds"/>: <see cref="MacOnlySoundsMessage"/> for one target with
+    /// such sounds, a plural line when several targets include one, otherwise null.</summary>
+    public static string? MacOnlySoundsNoticeForTargets(Project project, IReadOnlyList<string?> clipIds)
+    {
+        var withSounds = clipIds.Count(id => MacOnlySoundsNotice(project, id) is not null);
+        return withSounds == 0 ? null : clipIds.Count == 1 ? MacOnlySoundsMessage : "Some of these clips have sounds that only the Mac app can make yet";
+    }
+
     /// <summary>The sounds the Mac makes from their settings (schema v11), with the lengths each kind can have. Windows keeps
-    /// them and renders them silent, as the Mac does until package 6c plays them.</summary>
+    /// them and renders them silent; the Mac makes them in every preview and export.</summary>
     public static (double Min, double Max)? GeneratedLengthRange(string? kind) => kind switch
     {
         "hit" => (0.3, 4), "riser" => (0.25, 30), "whoosh" => (0.15, 3), "tick" => (0.01, 0.15), "pop" => (0.05, 0.5), "chime" => (0.5, 6),

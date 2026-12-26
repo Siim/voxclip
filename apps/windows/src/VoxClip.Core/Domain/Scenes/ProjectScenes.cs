@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Scenes;
@@ -159,6 +160,13 @@ public static class ProjectScenes
         var withScene = clipIds.Count(id => MacOnlyNotice(project, id) is not null);
         return withScene == 0 ? null : clipIds.Count == 1 ? MacOnlyMessage : "Some of these clips have graphics that only the Mac app can draw yet";
     }
+
+    /// <summary>What Windows says before exporting <paramref name="clipIds"/>, each line a sentence: the graphics' line and the
+    /// sounds' line (<see cref="ClipEffects.MacOnlySoundsNoticeForTargets"/>), for what only the Mac app makes yet. The export
+    /// window shows them and the command line writes them on stderr.</summary>
+    public static IReadOnlyList<string> MacOnlyNotes(Project project, IReadOnlyList<string?> clipIds) =>
+        new[] { MacOnlyNoticeForTargets(project, clipIds), ClipEffects.MacOnlySoundsNoticeForTargets(project, clipIds) }
+            .OfType<string>().Select(note => note + ".").ToArray();
 
     /// <summary>The scenes of the clips in <paramref name="clipIds"/>: a clip's scene goes with the clip (editing §10.12). The
     /// same list when every scene's clip is there, so an edit that keeps the clips keeps the list.</summary>
