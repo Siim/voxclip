@@ -48,7 +48,14 @@ final class LeasedPlayerItem: AVPlayerItem {
     private var statusObservation: NSKeyValueObservation?
     /// The item whose failure was reported: one `.failed` per loaded item (design.md §5.4.4 g).
     private var reportedItem: ObjectIdentifier?
+    /// Makes what the installed scene lacks while the preview is paused, and says how far it is (doc/spec/scenes.md
+    /// section 18).
+    let sceneDrawer = ScenePreviewDrawer()
+    /// What the clip's scene shows now; each change is also sent as `.scene`.
+    public var sceneState: PreviewSceneState { sceneDrawer.state }
     #if DEBUG
+    /// Tests: how often a paused picture was composed again for its scene.
+    private(set) var sceneRecomposesForTest = 0
     var beforeBuildForTest: (@MainActor (RenderRequest) async -> Void)?
     var seekPlayerForTest: (@MainActor (AVPlayer, CMTime, CMTime) async -> Bool)?
     var sleepForTest: (@MainActor (Duration) async throws -> Void)?
@@ -62,6 +69,8 @@ final class LeasedPlayerItem: AVPlayerItem {
         // A failure must not be pushed out by the clock's ticks before the editor reads it.
         let stream = AsyncStream<PreviewEvent>.makeStream(bufferingPolicy: .bufferingNewest(8))
         events = stream.stream; continuation = stream.continuation
+        sceneDrawer.onState = { [continuation] state in continuation.yield(.scene(state)) }
+        sceneDrawer.onDrawn = { [weak self] scene, frames in self?.recompose(scene, frames) }
     }
 
     public func load(_ request: RenderRequest) async throws {
@@ -101,6 +110,8 @@ final class LeasedPlayerItem: AVPlayerItem {
             Task { @MainActor in self?.itemFailed(item) }
         }
         self.request = preview; installs &+= 1; editedTime = 0
+        sceneDrawer.show(graph.scene, madeFor: preview.sceneMadeFor,
+                         paused: rate != 0 ? nil : Self.renderedFrame(preview.speedTiming.rendered(carried ?? 0), fps: preview.output.fps))
         if observer == nil {
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
                 MainActor.assumeIsolated {
@@ -109,7 +120,12 @@ final class LeasedPlayerItem: AVPlayerItem {
                     self.editedTime = min(request.timeline.duration, max(0, request.speedTiming.edited(time.seconds)))
                     self.continuation.yield(.time(edited: self.editedTime, source: request.timeline.sourceTime(self.editedTime)))
                     let playing = self.player.rate != 0
-                    if self.isPlaying != playing { self.isPlaying = playing; self.continuation.yield(.playing(playing)) }
+                    if self.isPlaying != playing {
+                        self.isPlaying = playing; self.continuation.yield(.playing(playing))
+                        // However playing started or stopped (its end), the scene's drawing waits or goes on with it.
+                        if playing { self.sceneDrawer.play() }
+                        else { self.sceneDrawer.pause(at: Self.renderedFrame(time.seconds, fps: request.output.fps)) }
+                    }
                     if let item = self.player.currentItem, item.status == .failed { self.itemFailed(item) }
                 }
             }
@@ -233,6 +249,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         guard finished, current == seekRevision, player.currentItem === item, !Task.isCancelled else { return false }
         self.editedTime = time
         continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
+        if player.rate == 0 { sceneDrawer.pause(at: Self.renderedFrame(request.speedTiming.rendered(time), fps: request.output.fps)) }
         return true
     }
 
@@ -257,8 +274,36 @@ final class LeasedPlayerItem: AVPlayerItem {
         guard seconds.isFinite else { return nil }
         return { try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: seconds) }
     }
-    public func play() { guard player.currentItem != nil else { return }; playbackRevision &+= 1; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
-    public func pause() { playbackRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
+    public func play() {
+        guard player.currentItem != nil else { return }
+        playbackRevision &+= 1; player.play(); isPlaying = true; continuation.yield(.playing(true))
+        sceneDrawer.play()
+    }
+    public func pause() {
+        playbackRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false))
+        if let request { sceneDrawer.pause(at: Self.renderedFrame(player.currentTime().seconds, fps: request.output.fps)) }
+    }
+
+    /// The rendered frame a paused player shows at `renderedSeconds`: the one that started then or before.
+    static func renderedFrame(_ renderedSeconds: Double, fps: Double) -> Int {
+        guard renderedSeconds.isFinite, fps > 0 else { return 0 }
+        return max(0, Int((renderedSeconds * fps + 1e-6).rounded(.down)))
+    }
+
+    /// The scene drew rendered `frames`: a paused picture among them is composed again by setting the item's video
+    /// composition again (a copy with the same instructions). A seek to the player's own time is no change to AVPlayer
+    /// and composes nothing (probed 2026-12-26: no new picture in 5 s); a copy composes at once and the playhead stays.
+    /// A seek of the user's own on its way composes the picture anyway.
+    private func recompose(_ scene: SceneFrames, _ frames: Range<Int>) {
+        guard let item = player.currentItem as? LeasedPlayerItem, item.renderGraph.scene === scene, player.rate == 0,
+              seekTarget == nil, let composition = item.videoComposition?.mutableCopy() as? AVVideoComposition else { return }
+        let now = player.currentTime()
+        guard now.isNumeric, frames.contains(Self.renderedFrame(now.seconds, fps: scene.input.fps)) else { return }
+        #if DEBUG
+        sceneRecomposesForTest += 1
+        #endif
+        item.videoComposition = composition
+    }
     public func cancelPendingSeek() {
         guard let seekTarget else { return }
         seekRevision &+= 1
@@ -268,6 +313,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         let time = player.currentTime()
         if let request, time.isNumeric {
             editedTime = min(request.timeline.duration, max(0, request.speedTiming.edited(time.seconds)))
+            if player.rate == 0 { sceneDrawer.pause(at: Self.renderedFrame(time.seconds, fps: request.output.fps)) }
         }
     }
     public func close() {
@@ -275,6 +321,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         seekTarget = nil
         statusObservation = nil; failures = nil; reportedItem = nil
         player.pause(); player.replaceCurrentItem(with: nil); request = nil; installs &+= 1; isPlaying = false; editedTime = 0
+        sceneDrawer.close()
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
         lastCaptionUpdate = nil
         continuation.yield(.playing(false))

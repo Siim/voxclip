@@ -73,6 +73,14 @@ public struct SceneRenderInput: Sendable, Equatable {
                                 width: shape.size.width, height: shape.size.height, captions: scene.captions)
     }
 
+    /// The shapes the scene of `clipID` has variants for, when it is switched on and a render of `output` gets none of
+    /// them (its ratio is no shape, or that shape has no variant); empty otherwise.
+    public static func madeFor(project: Project, clipID: String?, output: OutputSpec) -> [ClipShape] {
+        guard let clipID, let scene = ProjectScenes.scene(of: clipID, in: project), scene.enabled else { return [] }
+        if let shape = shape(of: output.size), scene.variant(for: shape) != nil { return [] }
+        return ClipShape.allCases.filter { scene.variant(for: $0) != nil }
+    }
+
     /// Whether rendered frame `n` shows the scene.
     public func shows(_ frame: Int) -> Bool { group(of: frame) != nil }
 
