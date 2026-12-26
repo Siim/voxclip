@@ -1,11 +1,12 @@
 import Foundation
 
 extension HarnessTool {
-    package static func agentDefinitions(shared: SharedResources) throws -> [JSONValue] {
+    package static func agentDefinitions(shared: SharedResources, scenes: Bool = false) throws -> [JSONValue] {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("schemas/agent-tools.schema.json"))
         let definitions = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "$defs"]
         let shape = try alternateText("alternateShape", shared: shared)
         let paid = AgentPaidVersions.generationEnabled ? try alternateText("paidAlternates", shared: shared) : nil
+        // The scene and music tools follow the harness tools only while the scene switch is on (scene plan package 5).
         return try allCases.map { tool in
             let name = tool.rawValue
             guard let schema = definitions[ai: name].aiObject else { return try tool.definition(shared: shared) }
@@ -17,7 +18,7 @@ extension HarnessTool {
                 )
             }
             return .object(definition)
-        }
+        } + (scenes ? SceneTool.definitions(shared: shared) : [])
     }
 
     /// The wording that stands in for an alternate's schema in what the model reads. It names every key a version can't
@@ -60,8 +61,8 @@ extension HarnessTool {
     /// The agent definitions as MCP tools. An MCP input schema must be one root object: Claude Code drops a server's whole
     /// tool list when one schema's root is a bare `oneOf`. A root `oneOf` becomes one object holding every branch's
     /// properties; each call is still validated against the full schema when it is dispatched.
-    package static func mcpDefinitions(shared: SharedResources) throws -> [JSONValue] {
-        try agentDefinitions(shared: shared).map { definition in
+    package static func mcpDefinitions(shared: SharedResources, scenes: Bool = false) throws -> [JSONValue] {
+        try agentDefinitions(shared: shared, scenes: scenes).map { definition in
             guard case .object(var tool) = definition, case .object(let schema) = tool["inputSchema"], schema["type"] == nil,
                   case .array(let branches) = schema["oneOf"] else { return definition }
             var properties: [String: JSONValue] = [:]

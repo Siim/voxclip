@@ -255,7 +255,8 @@ final class Scratch {
         let paths = leaves.map(\.path)
         #expect(paths.contains("title") && paths.contains("beats[0].text") && paths.contains("beats[0].rect[2]"))
         #expect(!paths.contains("beats[0].id") && !paths.contains("_note"))
-        #expect(leaves.first { $0.path == "beats[0].text" }?.frames == [30, 44, 59], "first, middle and last frame of 1.0 ..< 2.0 s")
+        #expect(leaves.first { $0.path == "beats[0].text" }?.frames == [30, 33, 44, 56, 59],
+                "first, 0.1 s in, middle, 0.1 s before the end and last frame of 1.0 ..< 2.0 s")
         #expect(leaves.first { $0.path == "title" }?.frames == nil)
     }
 
@@ -281,7 +282,7 @@ final class Scratch {
             #expect((try? JSONSerialization.data(withJSONObject: m)) != nil, "\(leaf.path)")
         }
         #expect(w.leaves.first { $0.path == "beats[0].x" }?.frames == nil, "a beat after the movie has no frames")
-        #expect(w.leaves.first { $0.path == "beats[1].y" }?.frames == [0, 149, 299])
+        #expect(w.leaves.first { $0.path == "beats[1].y" }?.frames == [0, 3, 149, 296, 299])
     }
 
     /// Beats are half-open: 29/30 s ..< 1 s at 30 fps is frame 29 only, never 30; 0.1 s is frame 3, not 4.
@@ -291,6 +292,14 @@ final class Scratch {
         #expect(SceneChecker.beatFrames(start: 0.5, end: 0.51, fps: 30, last: 299) == [15], "frame 15 shows 0.5 s")
         #expect(SceneChecker.beatFrames(start: 0.51, end: 0.52, fps: 30, last: 299) == nil, "between two frames: never visible")
         #expect(SceneChecker.beatFrames(start: 1, end: 2, fps: 30, last: 29) == nil, "after the movie")
+    }
+
+    /// The lead's point on package 5's replay: a value inside a beat is also compared about 0.1 s after the beat starts and
+    /// 0.1 s before it ends, where a short movement still runs, besides its first, middle and last frames.
+    @Test func beatFramesLookATenthOfASecondInsideEachEnd() {
+        #expect(SceneChecker.beatFrames(start: 1, end: 3, fps: 30, last: 299) == [30, 33, 59, 86, 89])
+        #expect(SceneChecker.beatFrames(start: 1, end: 3, fps: 24, last: 299) == [24, 26, 47, 69, 71], "0.1 s is 2.4 frames: 2")
+        #expect(SceneChecker.beatFrames(start: 1, end: 1.1, fps: 30, last: 299) == [30, 31, 32], "a beat shorter than 0.2 s keeps its own frames")
     }
 
     /// A large but legal data file: one walk, counted without keeping every path, stoppable.

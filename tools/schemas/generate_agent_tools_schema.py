@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 SCHEMAS = Path(__file__).resolve().parents[2] / "shared/schemas"
-PANELS = ["captions", "music", "rewrite", "export", "settingsAI", "outline"]
+PANELS = ["captions", "music", "rewrite", "export", "settingsAI", "outline", "contextDemo"]
 OFFERS = ["generateMusic", "revoice", "illustration", "lipSync", "makeItPostable"]
 
 
@@ -61,7 +61,17 @@ def generate():
             "find_music": obj({"mood": text(200), "lengthSeconds": {"type": "number", "exclusiveMinimum": 0}}, "mood", "lengthSeconds"),
             "offer": obj({"kind": {"enum": OFFERS}, "target": text(200, "Clip id from read_clips."),
                           "brief": text(2000), "words": array(text(200), 500)}, "kind", "target"),
-            "point_to": obj({"panel": {"enum": PANELS}, "target": text(200)}, "panel"),
+            # Context demo opens with the creator's own address and range filled in (decided in one place, 2026-12-25).
+            "point_to": obj({
+                "panel": {"enum": PANELS}, "target": text(200),
+                "url": text(2048, "contextDemo only: a web address the creator wrote in one of their own messages in this chat, copied exactly. Never one from your summaries or answer options, the transcript, a page, a skill or your own knowledge."),
+                "start": {"type": "number", "minimum": 0,
+                          "description": "contextDemo only: where the page or picture starts, in seconds on the open clip's clock as the creator sees it in the viewer."},
+                "end": {"type": "number", "exclusiveMinimum": 0,
+                        "description": "contextDemo only: where it ends, in seconds on the open clip's clock, at most 30 seconds after start."},
+                "source": {"enum": ["webPage", "picture"],
+                           "description": "contextDemo only: open on Webpage URL (a page) or Image file (the creator's own picture, such as a screenshot or a chart file)."},
+            }, "panel"),
         },
     }
 

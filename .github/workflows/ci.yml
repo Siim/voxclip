@@ -322,22 +322,24 @@ jobs:
 
       # The person mask (VoxClipMedia/PersonMask): Vision on real test videos, one at a time (HeavyMediaTests). Here because
       # its pixel loops need the optimizer: in the debug build 29 of the 53 took 20 minutes on a hosted runner on 2026-12-26,
-      # and this job has just compiled every test target in Release. Test output comes in blocks, so silence alone says little.
+      # and this job has just compiled every test target in Release. --skip-build uses that build: without it SwiftPM compiled
+      # them again, 15 minutes here and 6 in the next step. Test output comes in blocks, so silence alone says little.
       - name: Swift test (person mask, Release)
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
-        timeout-minutes: 40
+        timeout-minutes: 60
         working-directory: apps/macos
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
-        run: python3 scripts/test-watchdog.py --label person-mask --silent-seconds 2100 -- swift test -c release --jobs 2 --filter PersonMask
+        run: python3 scripts/test-watchdog.py --label person-mask --silent-seconds 3400 -- swift test -c release --skip-build --filter PersonMask
 
-      # A clip's scene drawn, masked, moved and exported (VoxClipScenesTests), in Release for the same reason.
+      # A clip's scene drawn, masked, moved and exported (VoxClipScenesTests), in Release for the same reason: 55 tests ran
+      # 17 minutes on 2026-12-26.
       - name: Swift test (scenes in a clip, Release)
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
         timeout-minutes: 45
         working-directory: apps/macos
         env: *scene-page-env
-        run: python3 scripts/test-watchdog.py --label scenes --silent-seconds 2400 -- swift test -c release --jobs 2 --no-parallel --filter VoxClipScenesTests
+        run: python3 scripts/test-watchdog.py --label scenes --silent-seconds 2400 -- swift test -c release --skip-build --no-parallel --filter VoxClipScenesTests
 
       - name: Upload hung Swift test stacks
         if: failure() && steps.detect.outputs.swift == 'true'

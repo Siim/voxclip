@@ -1,0 +1,465 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scene-tools.schema.json",
+  "description": "The chat's scene and music tools (scene plan package 5), listed only while the apps' scene switch is on. Each entry is the tool exactly as the model reads it.",
+  "tools": [
+    {
+      "name": "scene_guide",
+      "description": "The page contract and the director's rules for graphics written as a page. Call it once before write_scene.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "write_scene",
+      "description": "Write a clip's graphics as a page. VoxClip checks the folder and runs the page on every shape given; with errors nothing is proposed and the answer is the checker's report. Otherwise it is one change for Keep or Undo.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clipId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "What the graphics show, in a few words."
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "A path in the folder: letters, digits, . _ - and / between parts; no part starts with a dot. index.html at the top; .html .css .js .svg .json .txt; scene.json comes from data."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "UTF-8 text, at most 400 KB."
+                }
+              },
+              "required": [
+                "name",
+                "text"
+              ]
+            }
+          },
+          "pictures": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A picture the project already has, by its id from read_scene: an own picture, a screenshot or a made illustration."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Its file name in the folder, ending .png: VoxClip copies it as a PNG at its own size."
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            }
+          },
+          "fonts": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "family": {
+                  "type": "string",
+                  "description": "A bundled family, as propose_timeline lists them."
+                },
+                "weight": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Its file name in the folder, with the bundled file's extension."
+                }
+              },
+              "required": [
+                "family",
+                "weight",
+                "name"
+              ]
+            }
+          },
+          "layers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "enum": [
+                "under",
+                "behind",
+                "front"
+              ]
+            },
+            "description": "The layers the page draws, in this order."
+          },
+          "captions": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "hidden"
+            ],
+            "description": "hidden only when the page draws the spoken words; VoxClip hides its captions inside the beats only."
+          },
+          "beats": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The beat's id, the same as in the data's beats."
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "firstWordId": {
+                  "type": "string",
+                  "description": "A word id from read_transcript: where the beat starts."
+                },
+                "lastWordId": {
+                  "type": "string",
+                  "description": "Where the beat ends."
+                },
+                "startOffset": {
+                  "type": "number",
+                  "minimum": -10,
+                  "maximum": 10,
+                  "description": "Seconds added to the first word's start."
+                },
+                "endOffset": {
+                  "type": "number",
+                  "minimum": -10,
+                  "maximum": 10,
+                  "description": "Seconds added to the last word's end."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "firstWordId",
+                "lastWordId"
+              ]
+            }
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "9:16": {
+                "type": "object"
+              },
+              "16:9": {
+                "type": "object"
+              },
+              "4:5": {
+                "type": "object"
+              },
+              "1:1": {
+                "type": "object"
+              }
+            },
+            "description": "scene.json for each shape; 9:16 is enough. Its beats have the same ids as beats and no start or end: VoxClip writes those from the words. At most 256 KB a shape."
+          }
+        },
+        "required": [
+          "clipId",
+          "files",
+          "layers",
+          "captions",
+          "beats",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "edit_scene",
+      "description": "Change the clip's present graphics without sending the page again: what the creator changed by hand stays. The same checks as write_scene, and one change for Keep or Undo.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clipId": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "find": {
+                  "type": "string",
+                  "description": "Exact text found once in the file."
+                },
+                "with": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "find",
+                "with"
+              ]
+            }
+          },
+          "set": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "shape": {
+                  "type": "string",
+                  "enum": [
+                    "9:16",
+                    "16:9",
+                    "4:5",
+                    "1:1"
+                  ]
+                },
+                "pointer": {
+                  "type": "string",
+                  "description": "A JSON pointer into that shape's data, such as /beats/0/text; /beats/- adds at the end."
+                },
+                "value": {
+                  "description": "Any JSON value."
+                }
+              },
+              "required": [
+                "shape",
+                "pointer",
+                "value"
+              ]
+            }
+          },
+          "beats": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The beat's id, the same as in the data's beats."
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "firstWordId": {
+                  "type": "string",
+                  "description": "A word id from read_transcript: where the beat starts."
+                },
+                "lastWordId": {
+                  "type": "string",
+                  "description": "Where the beat ends."
+                },
+                "startOffset": {
+                  "type": "number",
+                  "minimum": -10,
+                  "maximum": 10,
+                  "description": "Seconds added to the first word's start."
+                },
+                "endOffset": {
+                  "type": "number",
+                  "minimum": -10,
+                  "maximum": 10,
+                  "description": "Seconds added to the last word's end."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "firstWordId",
+                "lastWordId"
+              ]
+            },
+            "description": "The whole list of beats, in place of the present one."
+          },
+          "pictures": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A picture the project already has, by its id from read_scene: an own picture, a screenshot or a made illustration."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Its file name in the folder, ending .png: VoxClip copies it as a PNG at its own size."
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "Pictures to add, or to put in place of the file of the same name."
+          },
+          "captions": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "hidden"
+            ],
+            "description": "hidden only when the page draws the spoken words; VoxClip hides its captions inside the beats only."
+          }
+        },
+        "required": [
+          "clipId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read_scene",
+      "description": "Read a clip's graphics: the files, the data and the beats, in parts when long, what the creator changed by hand since, and the pictures write_scene can use.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clipId": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "One file to read; without it the answer lists the files."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With file, the byte to go on from."
+          }
+        },
+        "required": [
+          "clipId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "music_facts",
+      "description": "What is in the clip's music, or in a track from find_music: level, drops, bars, and where the facts are unsure. Only music the project or the library already has; nothing is bought.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clipId": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string",
+            "description": "A track id from find_music; without it, the clip's own music."
+          }
+        },
+        "required": [
+          "clipId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "place_music_moment",
+      "description": "Put a moment of the music on a word: trackSeconds of the track plays when the word starts. One change for Keep or Undo; a refusal says why.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clipId": {
+            "type": "string"
+          },
+          "wordId": {
+            "type": "string",
+            "description": "A word id from read_transcript."
+          },
+          "trackSeconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "trackId": {
+            "type": "string",
+            "description": "A track id from find_music; without it, the clip's own music."
+          },
+          "cuts": {
+            "type": "string",
+            "enum": [
+              "bars",
+              "quietSpots"
+            ],
+            "description": "Where the music may be cut: on whole bars (the default) or only on quiet spots."
+          }
+        },
+        "required": [
+          "clipId",
+          "wordId",
+          "trackSeconds"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

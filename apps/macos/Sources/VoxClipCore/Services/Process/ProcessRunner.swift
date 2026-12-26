@@ -16,6 +16,8 @@ public struct ProcessRequest: Sendable, Equatable {
     var cliCompletionResponseID: Int?
     var cliInitializationResponseID: Int?
     var stdoutObserver: ProcessOutputObserver?
+    /// Time the process may run beyond `timeout`, read while it runs (scene plan package 5, step 4).
+    var runClock: LLMRunClock?
     public init(executable: URL, arguments: [String], workingDirectory: URL, environment: [String: String], stdin: Data = Data(), timeout: Duration, maxOutputBytes: Int = 16 * 1024 * 1024) {
         self.executable = executable
         self.arguments = arguments
@@ -219,7 +221,7 @@ private enum CLIProcessExecution {
         while !reaped || outputOpen || errorsOpen ||
                 (terminationStarted != nil && killedAt == nil && kill(-processID, 0) == 0) {
             if cancellation.isCancelled { terminate(.cancelled) }
-            else if !reaped && terminationStarted == nil && now() >= deadline {
+            else if !reaped && terminationStarted == nil && now() >= deadline.advanced(by: request.runClock?.extra() ?? .zero) {
                 // Past the deadline, a leader that has already exited is reaped, not timed out,
                 // however late this thread got to run.
                 reap()

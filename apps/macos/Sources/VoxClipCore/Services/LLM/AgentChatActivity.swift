@@ -39,10 +39,13 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let finishedSteps: [FinishedStep]
         public let thoughtSummary: String
         public let stopping: Bool
+        /// Where a directing run is (scene plan package 5, step 4); nil for any other run.
+        public let scenePhase: AgentScenePhase?
 
         public init(id: String, requestID: String, scope: AgentChatScope, requestText: String, progress: String, step: Int,
                     startedAt: Date, activeStep: Step?, finishedSteps: [FinishedStep], thoughtSummary: String,
-                    stopping: Bool) {
+                    stopping: Bool, scenePhase: AgentScenePhase? = nil) {
+            self.scenePhase = scenePhase
             self.id = id
             self.requestID = requestID
             self.scope = scope

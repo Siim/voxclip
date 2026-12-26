@@ -186,6 +186,31 @@ After argument parsing and the Windows terms check, `apply-timeline` reports `ap
 
 Both commands exit `2` for invalid command-line arguments. Close the project in VoxClip before using `apply-timeline`. The CLI checks whether the saved file changed while applying, but cannot tell whether the app has it open or has unsaved edits. Run only one `apply-timeline` at a time per project; concurrent applies to the same project are not locked against each other.
 
+### Graphics written as a page (switched off)
+
+The chat's scene tools ([scenes](spec/scenes.md) section 19) are off in every build. On the Mac, `--scenes` turns them on for one command; without it each scene command exits `2` and says so.
+
+```sh
+voxclip-cli scene-guide --scenes
+```
+
+`scene-guide` prints `{"guide": "…"}`: the director's rules and the page contract, as the chat's `scene_guide` returns them.
+
+Pages are written, read and edited on a saved project that is closed in VoxClip. `write-scene` and `edit-scene` read the tool's JSON arguments on stdin, exactly as `write_scene` and `edit_scene` take them, check the page on every shape and save the project in one atomic write, as `apply-timeline` does:
+
+```sh
+voxclip-cli write-scene --project Talk.voxclip --scenes < page.json
+voxclip-cli read-scene --project Talk.voxclip --clip <clip id> --scenes
+voxclip-cli read-scene --project Talk.voxclip --clip <clip id> --file scene.js --offset 65536 --scenes
+voxclip-cli edit-scene --project Talk.voxclip --scenes < edit.json
+```
+
+They print the tool's answer as JSON and exit `0`. A page with problems, or a call the project's rules refuse, prints `{"refusal": "…"}` with the checker's report or the reason, leaves the project unchanged and exits `3`. More than 2 MB on stdin is refused with "The call is over 1 MB: send the page in smaller steps.". Pages are checked by the scene helper, which needs a logged-in session with a window server.
+
+A page that passes is drawn at the middle of each beat and the answer says where the person is: notes when the person hides the words behind them or the graphics in front cover the face, and under `person` the face and the free areas in the page's pixels; `read-scene` gives them before a first page. A check takes minutes: connecting `voxclip-cli mcp --scenes` to Claude Code yourself, set `MCP_TOOL_TIMEOUT=900000`; to Codex, `tool_timeout_sec = 900` on the server. VoxClip's own chat sets both.
+
+`voxclip-cli mcp --project Talk.voxclip --scenes` lists `scene_guide`, `write_scene`, `edit_scene` and `read_scene` after the harness tools and accepts messages up to 2 MB; a larger one gets the same words in a JSON-RPC error. A page written there is saved into the project at once, like the commands above. `music_facts` and `place_music_moment` are only in the app's chat, where a placed moment is a row that can wait for the creator.
+
 ## Review in VoxClip on Mac or Windows
 
 - Save edits before asking the agent to propose. The server reads the saved file, not unsaved edits in the editor.
@@ -200,6 +225,8 @@ The live host can serve the same MCP protocol on `127.0.0.1` for one chat reques
 Claude Code and Codex use this live endpoint. Both must list the tools before calling them. Codex receives the one server in its `mcp_servers` override, not from user config, and takes the bearer secret from a randomly named environment variable for that session so a user's `.env` does not replace it. The rest of the Codex sandbox is the same as for its step loop.
 
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
+
+An answer carries its fields as JSON text and again as `structuredContent`, except an answer with pictures (`read_frames`): it carries them only in the JSON text, before the pictures. Claude Code and Codex give the model only `structuredContent` when an answer has it ([Claude Code](https://code.claude.com/docs/en/agent-sdk/custom-tools#return-structured-data)), and Codex then drops the pictures with the text ([`CallToolResult::as_function_call_output_payload`](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs), `PreferStructured` by default), so a Codex chat would never see them.
 
 On Windows, the CLI starts inside a job that Stop closes, so even a launcher that immediately starts another process cannot leave it running.
 

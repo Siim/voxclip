@@ -1,6 +1,26 @@
 import Foundation
 
 public actor CLIConnector: LLMConnector {
+    /// How long Claude Code and Codex wait for one tool while the scene tools are listed: a page's check takes minutes.
+    static let sceneToolTimeoutSeconds = 900
+
+    /// What Claude Code's harness session adds to its environment: the scene tools' wait for one tool, while they are listed.
+    static func claudeHarnessEnvironment(scenes: Bool) -> [String: String] {
+        scenes ? ["MCP_TOOL_TIMEOUT": String(sceneToolTimeoutSeconds * 1000)] : [:]
+    }
+
+    /// Codex's `mcp_servers`: VoxClip's local server, its bearer secret in `bearerVariable`, and the scene tools' wait.
+    static func codexMCPServers(url: URL, bearerVariable: String, scenes: Bool) -> String {
+        "{voxclip={url=\(cliTOMLString(url.absoluteString)),bearer_token_env_var=\(cliTOMLString(bearerVariable)),default_tools_approval_mode=\"approve\""
+            + (scenes ? ",tool_timeout_sec=\(sceneToolTimeoutSeconds)" : "") + "}}"
+    }
+
+    /// The VoxClip tools Claude Code may call in a harness session: the harness tools, and the scene tools while the
+    /// scene switch is on.
+    static func allowedHarnessTools(scenes: Bool) -> String {
+        (HarnessTool.allCases.map(\.rawValue) + (scenes ? SceneTool.allCases.map(\.rawValue) : [])).map { "mcp__voxclip__\($0)" }.joined(separator: ",")
+    }
+
     public struct Installation: Sendable, Equatable {
         public let executable: URL
         public let version: String
@@ -205,6 +225,7 @@ public actor CLIConnector: LLMConnector {
             guard let billing = CLISignIn.agentChatBilling(method, connector: id), billing == .plan || request.agentChatKeyApproved else {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
+            if request.harnessConnection?.scenes == true, billing != .plan, !AgentScenes.onTokenBilledConnectors { throw AgentScenes.NeedsPlan() }
         }
         if request.claudeBudgetUSD != nil, id != .claudeCode || !detected.flags.contains("--max-budget-usd") {
             throw LLMError.cliTooOld(version: detected.version, missing: ["--max-budget-usd"])
@@ -230,7 +251,7 @@ public actor CLIConnector: LLMConnector {
                 if let connection = request.harnessConnection {
                     let config = directories.io.appendingPathComponent("mcp.json")
                     try JSONEncoder().encode(connection.config).write(to: config, options: .atomic)
-                    let allowed = HarnessTool.allCases.map { "mcp__voxclip__\($0.rawValue)" }.joined(separator: ",")
+                    let allowed = Self.allowedHarnessTools(scenes: connection.scenes)
                     claude += ["--setting-sources", "", "--mcp-config", config.path, "--allowedTools", allowed]
                     if detected.flags.contains("--include-partial-messages") { claude.append("--include-partial-messages") }
                 }
@@ -255,6 +276,9 @@ public actor CLIConnector: LLMConnector {
                     if let harnessBearerVariable {
                         environment[harnessBearerVariable] = connection.secret
                     } else {
+                        // A page's check can take minutes: Claude Code waits for a tool that long only while the scene
+                        // tools are listed (scene plan package 5, step 4).
+                        environment.merge(Self.claudeHarnessEnvironment(scenes: connection.scenes)) { _, new in new }
                         // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
                         environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
                         environment["CLAUDE_CODE_USE_COWORK_PLUGINS"] = nil
@@ -270,6 +294,7 @@ public actor CLIConnector: LLMConnector {
                 processRequest.cliCapturesTimeoutOutput = true
                 processRequest.skillDraftDispatch = request.skillDraftDispatch
                 processRequest.interactiveCancellation = request.harnessConnection != nil
+                processRequest.runClock = request.runClock
                 var result = try await execute(processRequest, observing: streamsThought ? request.thoughtObserver : nil)
                 if id == .claudeCode, !images.isEmpty || streamsThought { result = claudeStreamResult(result) }
                 exitCode = result.exitCode
@@ -695,7 +720,8 @@ public actor CLIConnector: LLMConnector {
             arguments += ["-c", "model_reasoning_effort=\"\(effort.rawValue)\""]
         }
         let servers = if let connection = request.harnessConnection, let harnessBearerVariable {
-            "{voxclip={url=\(cliTOMLString(connection.url.absoluteString)),bearer_token_env_var=\(cliTOMLString(harnessBearerVariable)),default_tools_approval_mode=\"approve\"}}"
+            // A page's check can take minutes: Codex waits for a tool that long only while the scene tools are listed.
+            Self.codexMCPServers(url: connection.url, bearerVariable: harnessBearerVariable, scenes: connection.scenes)
         } else { "{}" }
         arguments += ["-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers,
                       "-c", "developer_instructions=" + cliTOMLString(request.system)]

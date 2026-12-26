@@ -257,7 +257,10 @@ extension HeavyMediaTests {
         if reply[ai: "result"][ai: "isError"] == .bool(true) {
             return MCPReply(fields: .null, images: [], error: content.first?[ai: "text"].aiString)
         }
-        return MCPReply(fields: reply[ai: "result"][ai: "structuredContent"],
+        // An answer with pictures carries its fields only in its JSON text (doc/harness.md); every answer has that text.
+        let fields = content.first?[ai: "text"].aiString.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) } ?? .null
+        #expect(content.count == 1 || reply[ai: "result"].aiObject?["structuredContent"] == nil, "an answer with pictures has no structuredContent")
+        return MCPReply(fields: fields,
                         images: content.filter { $0[ai: "type"] == .string("image") }.compactMap { $0[ai: "data"].aiString }, error: nil)
     }
 
