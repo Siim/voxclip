@@ -47,6 +47,45 @@ import Testing
         #expect(unused.count == 2 && unused.contains { $0.contains("subtitle") } && unused.contains { $0.contains("colors.shadow") }, "\(unused)")
     }
 
+    /// The lead's point on package 5's replay: a landing of 0.3 s, its length in the data, is over before a beat's middle
+    /// frame; the frame about 0.1 s after the start still sees it, so the length counts as used and the page passes.
+    @Test func aShortLandingWhoseLengthIsInTheDataCounts() async throws {
+        let s = Scratch()
+        s.write("index.html", """
+        <!doctype html><html><head><meta charset="utf-8"><style>
+        html, body { margin: 0; background: transparent; overflow: hidden }
+        [data-layer] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; isolation: isolate }
+        .n { position: absolute; font: 800 200px -apple-system, sans-serif; white-space: nowrap }
+        </style></head><body><div data-layer="front" id="front"></div><script>
+        let fps = 30, beats = [];
+        window.scene = {
+          ready: Promise.resolve(),
+          init(data, info) {
+            fps = info.fps;
+            beats = data.beats.map(b => {
+              const e = document.createElement('div'); e.className = 'n'; e.textContent = b.text;
+              e.style.left = `${b.x}px`; e.style.top = `${b.y}px`; e.style.color = data.color;
+              document.getElementById('front').appendChild(e); return { b, e };
+            });
+          },
+          async seek(frame) {
+            const t = frame / fps;
+            for (const { b, e } of beats) {
+              const p = Math.min(1, Math.max(0, (t - b.start) / b.land));
+              e.style.opacity = t >= b.start && t < b.end ? p : 0;
+              e.style.transform = `translateY(${(1 - p) * 60}px)`;
+            }
+          },
+        };
+        </script></body></html>
+        """)
+        s.write("scene.json", ##"{"color": "#ffffff", "beats": [{"id": "eleven", "text": "11", "x": 400, "y": 800, "start": 1.0, "end": 3.0, "land": 0.3}]}"##)
+        let r = await SceneChecker.check(SceneSpec(folder: s.url, width: 1080, height: 1920, fps: 30, frameCount: 120), helper: Fixture.helper)
+        print(r.text)
+        #expect(r.passed && !r.has("unusedValue"), "\(r.text)")
+        #expect(r.valuesChecked == r.valuesTotal && r.valuesTotal == 7, "\(r.text)")
+    }
+
     @Test func runawayAndBrokenContractsAreReportedNotThrown() async throws {
         let loop = await SceneChecker.check(SceneSpec(folder: Fixture.page("runaway"), width: 1080, height: 1920, frameCount: 10,
                                                       sceneJSON: Fixture.json(["mode": "loop"])), helper: Fixture.helper)

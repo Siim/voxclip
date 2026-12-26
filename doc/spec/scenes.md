@@ -180,7 +180,7 @@ The report starts with a fixed line: text in quotes comes from the page or its d
   - At each frame: drawing after `seek` resolved, text size and edges, paint outside the layers, opaque layers, running animations, missing files, blocked loads, and forbidden calls seen at run time.
   - A text problem is named once per element, at the first frame it shows, even when the words change (a counting label).
   - It draws every checked frame again in another view and order, and compares each layer byte for byte.
-- **Values.** It changes up to 40 values in `scene.json`, one at a time, never labels or file names. It reloads and compares the frames where the value's beat shows: first, middle and last. Values outside any beat are compared at the sampled frames. It names every value whose change made no difference there.
+- **Values.** It changes up to 40 values in `scene.json`, one at a time, never labels or file names. It reloads and compares the frames where the value's beat shows: first, about 0.1 s in, middle, about 0.1 s before the end, and last, so the length of a short movement counts. Values outside any beat are compared at the sampled frames. It names every value whose change made no difference there.
 - **Coverage.** The last line says what was covered, as in "40 of 212 values checked". "Passes" means only that what was checked passed. A check that was stopped or that the page broke does not pass, and says so.
 - **Hints and errors.** A forbidden word in the source is a hint; errors come from what the page did.
 - **Not checked, so your job:**

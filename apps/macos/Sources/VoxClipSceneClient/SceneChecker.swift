@@ -412,13 +412,16 @@ public enum SceneChecker {
         return f <= 0 ? 0 : Int(f)
     }
 
-    /// The frames a beat is visible in (n / fps in start ..< end): its first, middle and last; nil if none.
+    /// The frames a beat is visible in (n / fps in start ..< end): its first, about 0.1 s in, middle, about 0.1 s before its
+    /// end, and last; nil if none.
     static func beatFrames(start s: Double, end e: Double, fps: Double, last: Int) -> [Int]? {
         guard s.isFinite, e.isFinite, e > s, let a = frameAt(s, fps: fps, last: last) else { return nil }
         let endFrame = (e * fps - 1e-6).rounded(.up) - 1     // the last frame whose time is before e
         guard !endFrame.isNaN, endFrame >= Double(a) else { return nil }
         let b = endFrame >= Double(last) ? last : Int(endFrame)
-        return Array(Set([a, a + (b - a) / 2, b])).sorted()
+        // Also about 0.1 s inside each end, where a short movement (a landing, a leaving) still runs: its length counts.
+        let inset = Int((0.1 * fps).rounded())
+        return Array(Set([a, min(b, a + inset), a + (b - a) / 2, max(a, b - inset), b])).sorted()
     }
 
     /// Frames spread over the scene, plus up to 8 frames from the beats (their middles).
