@@ -27,7 +27,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.suite }})
     runs-on: macos-26
-    timeout-minutes: 105
+    timeout-minutes: 125
     strategy:
       fail-fast: false
       matrix:
@@ -171,21 +171,22 @@ jobs:
           --filter 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)|VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests|SceneRenderInputTests|SceneCaptionTests)'
 
       # The pages: sealed helpers with WebKit, so they need the runner's login session (a missing window server fails
-      # here instead of skipping). 72 tests ran 17 min at load 77 to 245 on a 14-core Mac, two thirds of it the checker
-      # (one reload and three frames per data value it changes); the 5,000-frame run and the 40 s nap run only on request.
+      # here instead of skipping). They ran 15 min on 2026-12-26, half of it the checker (one reload and three frames per
+      # data value it changes); the 5,000-frame run and the 40 s nap run only on request. The scenes in a clip
+      # (VoxClipScenesTests) run optimized in the Release CLI E2E job, their DEBUG-only suites in the caption job.
       - name: Swift test (scene pages)
         if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
         timeout-minutes: 45
         working-directory: apps/macos
-        env:
+        env: &scene-page-env
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "1"
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
           VOXCLIP_DATA_DIR: ${{ runner.temp }}/voxclip-scene-tests
           VOXCLIP_REQUIRE_SCENE_PAGES: "1"
         run: >-
-          python3 scripts/test-watchdog.py --label scene-pages -- swift test --jobs 2 --no-parallel
-          --filter 'VoxClipSceneClientTests|VoxClipScenesTests'
-          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)|VoxClipScenesTests\.(SceneFrameStoreTests|SceneDrawOrderTests|SceneFrameKeyTests|SceneAssetsTests|SceneRenderInputTests|SceneCaptionTests)'
+          python3 scripts/test-watchdog.py --label scene-pages --silent-seconds 2400 -- swift test --jobs 2 --no-parallel
+          --filter VoxClipSceneClientTests
+          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
 
       - name: Swift test (headless Voice Lab app model)
         if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}
@@ -236,6 +237,17 @@ jobs:
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
 
+      # The scene suites that need the test hooks of a debug build: a helper killed or Stop pressed in the middle of an
+      # export, and the live preview. Slow here, because the person mask's pixel loops have no optimizer.
+      - name: Swift test (scene exports and preview, debug hooks)
+        if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 70
+        working-directory: apps/macos
+        env: *scene-page-env
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-hooks --silent-seconds 4000 -- swift test --jobs 2 --no-parallel
+          --filter 'VoxClipScenesTests\.(SceneExportProofTests|ScenePreviewTests)'
+
       # test-watchdog.py writes here only when a Swift test step hung: no output and no CPU for 6 min, or no output for
       # 20 min. See apps/macos/CONTRACTS.md for how to read it.
       - name: Upload hung Swift test stacks
@@ -251,7 +263,7 @@ jobs:
   macos-e2e:
     name: macOS (Release CLI E2E)
     runs-on: macos-26
-    timeout-minutes: 110
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -318,6 +330,14 @@ jobs:
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
         run: python3 scripts/test-watchdog.py --label person-mask --silent-seconds 2100 -- swift test -c release --jobs 2 --filter PersonMask
+
+      # A clip's scene drawn, masked, moved and exported (VoxClipScenesTests), in Release for the same reason.
+      - name: Swift test (scenes in a clip, Release)
+        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
+        timeout-minutes: 45
+        working-directory: apps/macos
+        env: *scene-page-env
+        run: python3 scripts/test-watchdog.py --label scenes --silent-seconds 2400 -- swift test -c release --jobs 2 --no-parallel --filter VoxClipScenesTests
 
       - name: Upload hung Swift test stacks
         if: failure() && steps.detect.outputs.swift == 'true'
