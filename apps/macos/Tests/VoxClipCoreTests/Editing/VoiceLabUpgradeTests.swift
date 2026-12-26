@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct VoiceLabUpgradeTests {
@@ -397,7 +398,7 @@ enum SchemaPython {
         process.standardOutput = output; process.standardError = output
         try process.run()
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        try #require(process.ended())
         return (process.terminationStatus, text)
     }
 }

@@ -91,7 +91,7 @@ public struct VoiceLabSpendLedger: Sendable {
         let root: Int32
         do { root = try VoiceLabPaidRoot.open(directory) } catch { return .writeFailed }
         defer { Darwin.close(root) }
-        let lock = Darwin.openat(root, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let lock = VoiceLabPaidRoot.openLock(lockName, in: root)
         guard lock >= 0 else { return .writeFailed }
         defer { Darwin.close(lock) }
         let turns = VoiceLabSpendTurns.shared(lock: directory.appendingPathComponent(lockName))

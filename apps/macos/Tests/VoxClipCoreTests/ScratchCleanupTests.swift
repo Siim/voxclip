@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 import Darwin
 @testable import VoxClipCore
 
@@ -59,14 +60,15 @@ import Darwin
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["60"]
         try child.run()
-        defer { if child.isRunning { child.terminate(); child.waitUntilExit() } }
+        defer { if child.isRunning { child.terminate(); child.ended() } }
         let owner = try #require(try ScratchCleanup.processOwner(of: child.processIdentifier))
         let registry = root.appendingPathComponent("Scratch")
         let owned = try ScratchCleanup.createExportDirectory(in: root, registry: registry, owner: owner)
         let partial = try file(owned.url, "video.partial")
         _ = ScratchCleanup.sweep(registry: registry, cache: root, temporary: root, before: .distantFuture)
         #expect(FileManager.default.fileExists(atPath: partial.path))
-        child.terminate(); child.waitUntilExit()
+        child.terminate()
+        try #require(child.ended())
         _ = ScratchCleanup.sweep(registry: registry, cache: root, temporary: root, before: .distantPast)
         #expect(!FileManager.default.fileExists(atPath: owned.url.path))
     }

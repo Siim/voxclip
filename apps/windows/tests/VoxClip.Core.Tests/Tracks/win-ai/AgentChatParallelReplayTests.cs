@@ -2543,6 +2543,7 @@ public sealed class AgentChatParallelReplayTests
         var queuedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStep1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseOwner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
         {
             var message = CurrentMessage(request.Instruction);
@@ -2550,6 +2551,7 @@ public sealed class AgentChatParallelReplayTests
             if (message.Contains(running, StringComparison.Ordinal) && request.Instruction.Contains(steer, StringComparison.Ordinal))
             {
                 step2.TrySetResult();
+                await releaseStep2.Task.WaitAsync(token); // Held until the test has looked: its end starts the queued request.
                 body = Reply("Followed.");
             }
             else if (message.Contains(running, StringComparison.Ordinal))
@@ -2586,6 +2588,7 @@ public sealed class AgentChatParallelReplayTests
         var followed = connector.Requests.Last(request => CurrentMessage(request.Instruction).Contains(running, StringComparison.Ordinal));
         Assert.Contains(say, followed.Instruction, StringComparison.Ordinal);
         Assert.DoesNotContain(connector.Requests, request => CurrentMessage(request.Instruction).Contains(queued, StringComparison.Ordinal));
+        releaseStep2.TrySetResult();
         await first.WaitAsync(TimeSpan.FromSeconds(10), ct);
         await second.WaitAsync(TimeSpan.FromSeconds(10), ct);
         await queuedIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
