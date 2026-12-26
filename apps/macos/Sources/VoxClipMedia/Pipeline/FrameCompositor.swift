@@ -341,7 +341,7 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         case .none: return nil
         case .image(let image): return image
         case .missing:
-            if scene.forPreview { return nil }
+            if scene.forPreview { scene.noteLacking(n); return nil }
             throw FrameFailure(reason: .frameBuffer, error: VoxClipError.exportFailed("The scene's graphics for frame \(n) are not drawn."))
         }
     }
@@ -357,7 +357,9 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         let layer = [under, behind].compactMap { $0 }.reduce(CIImage.empty()) { $1.composited(over: $0) }
         let shown: CIImage
         switch try scene.person(at: framed.sourceTime) {
-        case .notMade: return image
+        case .notMade:
+            scene.noteLacking(n)
+            return image
         case .nobody: shown = layer.composited(over: image).cropped(to: image.extent)
         case .mask(let frame):
             var mask = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)

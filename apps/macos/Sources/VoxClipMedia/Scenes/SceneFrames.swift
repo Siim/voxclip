@@ -35,6 +35,9 @@ public final class SceneFrames: @unchecked Sendable {
     private let loose = Mutex<(frames: [Int: [SceneLayer: SceneStoredFrame]], order: [Int])>(([:], []))
     /// Told, from whichever thread read it (the compositor's among them), that a drawn chunk was damaged and is gone.
     private let damaged = Mutex<(@Sendable () -> Void)?>(nil)
+    /// Rendered frames a preview composed without a layer or a mask they show (not drawn or not made then): composed again
+    /// once they are there, whoever made them (review 4b, 15).
+    private let lacking = Mutex<Set<Int>>([])
     static let looseFrames = 4
 
     /// A recording's masks and where its pictures sit on the project's source clock.
@@ -435,6 +438,17 @@ public final class SceneFrames: @unchecked Sendable {
         case none
         case missing
         case image(CIImage)
+    }
+
+    /// The compositor composed rendered frame `n` without a layer or a mask it shows.
+    func noteLacking(_ n: Int) { _ = lacking.withLock { $0.insert(n) } }
+
+    /// Whether frame `n` was composed lacking something that is there now; it is forgotten then. May read mask files:
+    /// keep it off the main thread.
+    func completedSinceComposed(_ n: Int) -> Bool {
+        guard lacking.withLock({ $0.contains(n) }), isDrawn(n), masksMade([n..<(n + 1)]) else { return false }
+        _ = lacking.withLock { $0.remove(n) }
+        return true
     }
 
     /// `action` runs when a read finds a drawn chunk damaged (it is removed then): the preview's drawer draws it again

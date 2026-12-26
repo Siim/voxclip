@@ -134,6 +134,50 @@ import VoxClipSceneClient
         #expect(controller.sceneDrawer.helperPIDs.isEmpty, "no helper for a scene that can't be shown")
     }
 
+    /// Switching the graphics off says no more what shapes they were made for, also when nothing else changes and the
+    /// preview keeps its composition (an update).
+    @Test func madeForGoesWhenTheSceneIsSwitchedOff() async throws {
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        var plain = try await SceneCompositeTests.request(layers: [.front])
+        plain.scene = nil
+        plain.sceneMadeFor = [.portrait]
+        try await controller.load(plain)
+        #expect(controller.sceneState == .noVariant(madeFor: [.portrait]))
+        plain.sceneMadeFor = []
+        try await controller.update(plain, debounce: .zero)
+        #expect(controller.sceneState == .none, "\(controller.sceneState)")
+    }
+
+    /// Another writer (an export) draws what the paused preview lacks while its edits are going quiet (review 4b, 15): the
+    /// drawer finds nothing left to draw, sees that the paused picture lacked its graphic, and composes it again, without
+    /// anyone setting the composition by hand; then it is ready and its session closed.
+    @Test func whatAnotherWriterDrewShowsInThePausedPicture() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 50)
+        plain.controller.close()
+        let opened = ContinuousClock.now
+        let (controller, output, first) = try await Self.paused(request, at: 50, quiet: .seconds(90))
+        defer { controller.close() }
+        #expect(Self.differing(first, plain.picture, rows: 850..<900) < 50, "not drawn yet")
+        let export = try #require(try await SceneFrames.make(request))
+        try await export.prepare()
+        try #require(ContinuousClock.now - opened < .seconds(80), "the export drew within the preview's quiet (else this proves nothing)")
+        var titled = false
+        let end = Date().addingTimeInterval(240)
+        while !titled, Date() < end {
+            guard let shown = try await Self.pausedPicture(output, controller, seconds: 10) else { continue }
+            titled = Self.differing(shown, plain.picture, rows: 850..<900) > 1_000
+        }
+        #expect(titled, "the paused picture comes again with its graphic: \(controller.sceneDrawer.log)")
+        #expect(controller.sceneState == .ready)
+        #expect(!controller.sceneDrawer.log.contains { $0.hasPrefix("frame") || $0.hasPrefix("chunk") }, "nothing drawn twice")
+        #expect(try await Self.until(10) { controller.sceneDrawer.helperPIDs.allSatisfy { !alive($0) } })
+    }
+
     /// Drawing waits until the edits are quiet and the preview is paused; the paused frame comes first, by itself, and
     /// shows as soon as it is drawn; then its chunk, then the other; the state climbs to ready.
     @Test func aPausedFrameIsDrawnFirstAndShownAtOnce() async throws {
