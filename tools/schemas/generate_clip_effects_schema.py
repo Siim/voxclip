@@ -84,7 +84,9 @@ def definitions():
         'template': {'$ref': '#/$defs/motionTemplate'},
         'position': {'enum': POSITIONS},
         'scale': {'type': 'number', 'minimum': 0.5, 'maximum': 3},
-        'sound': {'oneOf': [{'$ref': '#/$defs/clipEffectBundledSound'}, {'$ref': '#/$defs/clipEffectLibrarySound'}]},
+        # `clipEffectGeneratedSound` (schema v11) is written by hand in the schema, beside the scene records.
+        'sound': {'oneOf': [{'$ref': '#/$defs/clipEffectBundledSound'}, {'$ref': '#/$defs/clipEffectLibrarySound'},
+                            {'$ref': '#/$defs/clipEffectGeneratedSound'}]},
         'gainDb': {'type': 'number', 'minimum': -30, 'maximum': 6, 'description': 'Relative to the voice.'},
         'animation': {'enum': ['rise', 'pop'], 'description': 'Optional entrance on title, lowerThird or sticker.'},
         'look': {'enum': ['original', 'muted', 'warm', 'bw']},
