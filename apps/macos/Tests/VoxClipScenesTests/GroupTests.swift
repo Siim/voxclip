@@ -11,11 +11,11 @@ import VoxClipSceneClient
 @Suite(.serialized, .enabled(if: ScenesHost.canDrawPages, ScenesHost.noWindowServer), .timeLimit(.minutes(30)))
 struct SceneGroupTests {
     /// The v11 golden project with three separate beats on the `good` page: w2…w3 (frames 15…44), w7…w8 (90…119) and
-    /// w12…w14 (165…209), `front` only, so no person masks are needed.
-    static func project(asset: String) throws -> Project {
+    /// w12…w14 (165…209), `front` only unless `layers` says so (`behind` holds each beat's own word).
+    static func project(asset: String, layers: [ProjectScene.Layer] = [.front]) throws -> Project {
         var project = try ProjectJSON.decode(Data(contentsOf: ScenesFixture.shared.appendingPathComponent("fixtures/scenes/v11-project.voxclip")))
         project.scenes[0].asset = asset
-        project.scenes[0].layers = [.front]
+        project.scenes[0].layers = layers
         project.scenes[0].beats = [
             .init(id: "one", name: "One", firstWordId: "w2", lastWordId: "w3"),
             .init(id: "two", name: "Two", firstWordId: "w7", lastWordId: "w8"),
@@ -36,6 +36,11 @@ struct SceneGroupTests {
                                                           output: output, dataRoot: data))
         let plan = EditPlan(sampleRate: 48_000, totalSamples: 48_000, kept: [MediaInterval(startSample: 0, endSample: 48_000)])
         var request = RenderRequest(sourceURL: URL(fileURLWithPath: "/nowhere.mov"), plan: plan, output: output)
+        if input.layers != [.front] {
+            // `behind` goes behind a person: the composite tests' recording gives the masks.
+            request.sourceURL = try await SceneCompositeTests.Shared.one.get().video
+            request.sourceContentKey = SceneCompositeTests.contentKey
+        }
         request.scene = input
         return try #require(try await SceneFrames.make(request))
     }
@@ -95,7 +100,8 @@ struct SceneGroupTests {
 
     @Test func aCutDrawsOnlyTheGroupItChanges() async throws {
         let (data, digest) = try Self.dataFolder()
-        let project = try Self.project(asset: digest)
+        // `behind` too: each beat's own word is there, so a wrong word or a swapped group shows in the comparison below.
+        let project = try Self.project(asset: digest, layers: [.behind, .front])
         let first = try await Self.scene(project, data: data).prepare()
         #expect(first.framesDrawn == 30 + 30 + 45 && first.groupsDrawn == 3, "\(first)")
         func after(_ edit: (inout Project) -> Void) async throws -> ScenePrepareStats {
@@ -120,13 +126,19 @@ struct SceneGroupTests {
         #expect(kept.keys == new.keys)
         var compared = 0
         for (group, key) in zip(kept.input.groups, kept.keys) {
-            for frame in 0..<group.frames.count {
-                let a = kept.store.frame(key, .front, frame), b = new.store.frame(key, .front, frame)
-                #expect(a.stored != nil && a == b, "group \(group.frames) frame \(frame)")
-                compared += 1
+            for layer in key.layers {
+                for frame in 0..<group.frames.count {
+                    let a = kept.store.frame(key, layer, frame), b = new.store.frame(key, layer, frame)
+                    #expect(a.stored != nil && a == b, "group \(group.frames) \(layer) frame \(frame)")
+                    compared += 1
+                }
             }
         }
-        #expect(compared == 90)
+        #expect(compared == 180)
+        // The groups draw different words: comparing them proves which group is which.
+        let words = kept.keys.map { kept.store.frame($0, .behind, 10) }
+        #expect(words.allSatisfy { $0.stored != nil && $0 != .frame(.empty) })
+        for i in words.indices { for j in words.indices where i < j { #expect(words[i] != words[j], "groups \(i) and \(j) draw the same") } }
         let opens = first.sessionOpenSeconds
         print(String(format: "a session per group: %d opens, %.2f s median, %.2f s max; %d frames in %.1f s; load %@",
                      opens.count, median(opens), opens.max() ?? 0, first.framesDrawn, first.seconds, SceneDrawTests.load()))

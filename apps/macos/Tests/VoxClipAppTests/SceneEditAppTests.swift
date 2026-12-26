@@ -64,6 +64,28 @@ import Testing
         #expect(document.project.scenes == changed)
     }
 
+    /// Undo of cut words gives the scene's first groups back, and with them its first keys (the review's missing tests): a
+    /// cut inside a beat, a cut before one and a beat's every word, each one Undo step through the editor.
+    @Test func undoOfCutWordsGivesTheFirstGroupsBack() async throws {
+        let (_, editor, undo, _) = try await open()
+        defer { editor.close() }
+        func groups() throws -> [SceneGroup] {
+            let project = editor.project
+            return try #require(try SceneRenderInput.resolve(project: project, clipID: "clip-main",
+                                                              output: ExportFingerprint.output(project, clipID: "clip-main"),
+                                                              dataRoot: URL(fileURLWithPath: "/data"))).groups
+        }
+        let first = try groups()
+        #expect(first.count == 2)
+        for cut in [["w10"], ["w6"], ["w9", "w10", "w11", "w12"]] {
+            editor.selectedWordIDs = Set(cut)
+            step(undo) { editor.cutSelection() }
+            #expect(try groups() != first, "\(cut) changes the drawing")
+            undo.undo()
+            #expect(try groups() == first, "\(cut): Undo gives the first groups, so the first keys")
+        }
+    }
+
     /// An export knows its scene (review 4b, cause 7): the fingerprint holds the scene as this render draws it (digest,
     /// layers, captions, the shape's data and groups), so any change to that says "Edited since export". A scene that
     /// doesn't draw (off, or no variant for the render's shape) leaves the fingerprint of a project that never had one,

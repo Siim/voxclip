@@ -378,13 +378,16 @@ import VoxClipSceneClient
         defer { controller.close() }
         #expect(try await Self.until(900) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
         #expect(controller.sceneDrawer.log == ["open 0", "frame 45", "mask 45", "chunk 0:1", "chunk 0:0", "masks 0"])
-        // The words behind the head: changed beside the person, not on the person (the picture composed once more, now
-        // that everything is made).
-        let item = try #require(controller.player.currentItem)
-        item.videoComposition = item.videoComposition?.mutableCopy() as? AVVideoComposition
-        let shown = try #require(try await Self.pausedPicture(output, controller))
+        // The words behind the head: changed beside the person, not on the person, in the picture the preview shows by
+        // itself once everything is made (nothing composes it again by hand; the graphics and the mask may each bring
+        // a new one).
         let mask = try await SceneCompositeTests.mask(at: 1.5, data: data.root, key: String(repeating: "9", count: 64))
-        let d = SceneCompositeTests.differences(shown, plain.picture, mask: mask, rows: 40..<120)
+        var d = (person: 0, personPixels: 0, outside: 0)
+        let end = Date().addingTimeInterval(30)
+        while Date() < end, !(d.personPixels > 2_000 && Double(d.person) <= Double(d.personPixels) * 0.002 && d.outside > 1_000) {
+            guard let shown = try await Self.pausedPicture(output, controller, seconds: max(0, end.timeIntervalSinceNow)) else { break }
+            d = SceneCompositeTests.differences(shown, plain.picture, mask: mask, rows: 40..<120)
+        }
         #expect(d.personPixels > 2_000 && Double(d.person) <= Double(d.personPixels) * 0.002 && d.outside > 1_000, "\(d)")
         print("preview frame 45 with behind: \(d), \(controller.sceneDrawer.log)")
     }
