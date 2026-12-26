@@ -61,9 +61,12 @@ public final class ClipStillFrame: @unchecked Sendable {
         try await ClipStillCapturer(asset, videoComposition: videoComposition).frame(at: renderedSeconds)
     }
 
-    /// The whole frame as the export draws it at this time: its own colour, captions, titles and the disclosure.
+    /// The whole frame as the export draws it at this time: its own colour, captions, titles, the disclosure and the
+    /// clip's graphics, drawn first if the cache lacks them. Graphics that can't be drawn fail it in words, from a
+    /// preview's render too (the chat's finished frames, review 4b, 11).
     public func finished() async throws -> CGImage {
-        try Self.image(try await request().rendered(by: Self.compositor, instruction: instruction))
+        try await prepareScene(inWords: true)
+        return try Self.image(try await request().rendered(by: Self.compositor, instruction: instruction))
     }
 
     /// The creator's own Context demo picture or recording is drawn in this frame.
@@ -215,11 +218,13 @@ public final class ClipStillFrame: @unchecked Sendable {
 
     /// A still that waits shows the clip's scene as the export does (look change 2): its one frame is drawn if the cache
     /// lacks it, and its person mask is made. A preview's still that can't make them shows what is drawn; an export's
-    /// fails.
-    private func prepareScene() async throws {
-        guard let scene = instruction.scene, let n = scene.frame(at: renderedTime, size: size) else { return }
+    /// fails, and so does any still `inWords`, with the reason.
+    private func prepareScene(inWords: Bool = false) async throws {
+        guard let scene = instruction.scene, let n = scene.beatFrame(at: renderedTime, size: size) else { return }
+        if inWords, let problem = scene.problem { throw VoxClipError.exportFailed("This clip's graphics can't be drawn: \(problem)") }
+        guard scene.frame(at: renderedTime, size: size) != nil else { return }
         do { try await scene.prepare(still: n) } catch {
-            if scene.forPreview, !(error is CancellationError) { return }
+            if scene.forPreview, !inWords, !(error is CancellationError) { return }
             throw error
         }
     }

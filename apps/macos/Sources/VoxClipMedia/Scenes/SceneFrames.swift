@@ -62,13 +62,18 @@ public final class SceneFrames: @unchecked Sendable {
     var needsMasks: Bool { layers.contains(.under) || layers.contains(.behind) }
 
     /// Why the scene can't be shown, in words, or nil (look change 4): not allowed on this Mac yet, its folder missing or
-    /// changed, the helper unavailable, or a page that broke a limit. The clip then plays exactly as without a scene:
-    /// no layers, its captions as always. Frames still on their way are no such reason.
+    /// changed, the helper unavailable, or a page that broke a limit. A preview then plays exactly as without a scene:
+    /// no layers, its captions as always. Frames still on their way are no such reason. A limit another composition broke
+    /// is a preview's reason only: an export has what it prepared itself (review 4b, 5).
     public var problem: String? {
         if let blocked { return blocked }
         if let reason = gaveUp.withLock({ $0 }) { return reason }
-        let broken = Self.broken.withLock { $0 }
-        return keys.lazy.compactMap { broken[$0.value] }.first
+        guard forPreview else { return nil }
+        return Self.broken.withLock { broken -> String? in
+            guard !broken.isEmpty else { return nil }
+            for key in keys { if let reason = broken[key.value] { return reason } }
+            return nil
+        }
     }
 
     /// The preview stops showing this composition's scene, for `reason` (its own; another composition tries again).
@@ -85,14 +90,29 @@ public final class SceneFrames: @unchecked Sendable {
         broken.withLock { $0[key.value] = error.description }
     }
 
+    /// Forgets that the page of `key` broke a limit, so the next composition of it tries again (tests).
+    static func forgetBroken(_ key: SceneFrameKey) { _ = broken.withLock { $0.removeValue(forKey: key.value) } }
+
     /// The scene of a render, or nil without one. An export that can't use its scene fails here in plain words; a preview
-    /// plays without it.
+    /// plays without it and says why (a person mask folder that can't be made, say).
     static func make(_ request: RenderRequest, helper: () throws -> URL = { try SceneHelper.locate() }) async throws -> SceneFrames? {
         guard let input = request.scene else { return nil }
         do { return try await make(input, request: request, helper: helper) } catch {
-            if request.forPreview { return nil }
-            throw error
+            guard request.forPreview, !(error is CancellationError) else { throw error }
+            return blocked(input, request: request, reason: Self.words(error))
         }
+    }
+
+    /// A preview's scene that shows nothing, for `reason`.
+    private static func blocked(_ input: SceneRenderInput, request: RenderRequest, reason: String) -> SceneFrames {
+        SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: [], forPreview: true, helper: nil,
+                    recordings: [], timeline: request.timeline, speed: request.speedTiming, leases: ([], []), blocked: reason)
+    }
+
+    /// An error's own words.
+    static func words(_ error: any Error) -> String {
+        if case .exportFailed(let message)? = error as? VoxClipError { return message }
+        return (error as? SceneError)?.description ?? "\(error)"
     }
 
     /// Why the clip's graphics can't be in an export of `request`, in words, or nil when it has none or they can be
@@ -109,8 +129,7 @@ public final class SceneFrames: @unchecked Sendable {
             guard let frames = try await make(export, helper: helper), let problem = frames.problem else { return nil }
             return "This clip's graphics can't be drawn: \(problem)"
         } catch {
-            let words = (error as? VoxClipError).flatMap { if case .exportFailed(let m) = $0 { m } else { nil } } ?? "\(error)"
-            return "This clip's graphics can't be drawn: \(words)"
+            return "This clip's graphics can't be drawn: \(Self.words(error))"
         }
     }
 
@@ -120,8 +139,7 @@ public final class SceneFrames: @unchecked Sendable {
         catch let error as SceneError {
             // A preview plays as without the scene and says why; an export fails here.
             guard request.forPreview else { throw VoxClipError.exportFailed(error.description) }
-            return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: [], forPreview: true, helper: nil,
-                               recordings: [], timeline: request.timeline, speed: request.speedTiming, leases: ([], []), blocked: error.description)
+            return blocked(input, request: request, reason: error.description)
         }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         var blocked = input.problem
@@ -188,9 +206,10 @@ public final class SceneFrames: @unchecked Sendable {
 
     /// Draws every missing frame and makes every missing person mask of the scene, reporting 0…1; with `still`, only
     /// what rendered frame `still` needs: that one frame, unless its chunk is drawn, kept in memory for the still and
-    /// never written (look change 2), and its own mask. Each group is drawn by a session of its own, one after another. First checks this Mac's permission and the folder against its digest. Cancel the task
-    /// to stop; what was made stays. Errors are plain words: a broken limit, a second helper crash, a missing or changed
-    /// folder.
+    /// never written (look change 2), and its own mask. Each group is drawn by a session of its own, one after another,
+    /// while the masks are made beside them. First checks this Mac's permission and the folder against its digest. Cancel
+    /// the task to stop; what was made stays. Errors are plain words: a broken limit, a second helper crash, a missing or
+    /// changed folder.
     @discardableResult
     public func prepare(still: Int? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> ScenePrepareStats {
         let started = Date()
@@ -203,12 +222,39 @@ public final class SceneFrames: @unchecked Sendable {
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         guard assets.isAllowed(input.asset) else { throw VoxClipError.exportFailed(Self.needsOK) }
         do { _ = try assets.check(input.asset) } catch let problem as SceneAssetProblem { throw VoxClipError.exportFailed(problem.description) }
+        // The graphics and the masks are made at the same time: the page draws in the helper, the masks on other parts of
+        // the Mac (about a third off the wait). One progress: how much of the longer of the two is left, each weighed by
+        // what it took in the optimized build (graphics 71 ms a frame, masks 35 ms a picture, 2026-12-26). Stopping the
+        // task stops both; the first failure stops the other and is the error.
+        let weight = (graphics: 2.0, masks: needsMasks ? 1.0 : 0)
+        let done = Mutex((graphics: 0.0, masks: needsMasks ? 0.0 : 1.0))
+        let report: @Sendable (Double?, Double?) -> Void = { graphics, masks in
+            let now = done.withLock { d in
+                if let graphics { d.graphics = max(d.graphics, graphics) }
+                if let masks { d.masks = max(d.masks, masks) }
+                return d
+            }
+            progress?(1 - max((1 - now.graphics) * weight.graphics, (1 - now.masks) * weight.masks) / weight.graphics)
+        }
         let jobs = self.jobs
-        let drawShare = needsMasks ? 0.5 : 1.0
+        stats = try await withThrowingTaskGroup(of: ScenePrepareStats?.self) { group in
+            group.addTask { try await self.drawGraphics(still: still, jobs: jobs, helper: helper) { report($0, nil) } }
+            if needsMasks { group.addTask { try await self.prepareMasks(frames) { report(nil, $0) }; return nil } }
+            var drawn = ScenePrepareStats()
+            for try await result in group { if let result { drawn = result } }
+            return drawn
+        }
+        progress?(1)
+        stats.seconds = Date().timeIntervalSince(started)
+        return stats
+    }
+
+    /// The graphics part of `prepare`, reporting 0…1: rendered frame `still` alone, or every missing chunk of each group.
+    private func drawGraphics(still: Int?, jobs: [SceneDrawJob], helper: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> ScenePrepareStats {
+        var stats = ScenePrepareStats()
         if let still, let g = input.group(of: still) {
             do { try await drawAlone(still, job: jobs[g], helper: helper, stats: &stats) }
             catch let error as SceneError { Self.noteBroken(jobs[g].key, error); throw VoxClipError.exportFailed(error.description) }
-            progress?(drawShare)
         } else {
             let queue = SceneDrawQueue(store: store, helper: { [helper] in helper })
             let views = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 4))
@@ -216,7 +262,7 @@ public final class SceneFrames: @unchecked Sendable {
             var done = 0.0
             for job in jobs {
                 let share = Double(job.key.frameCount) / max(1, total), base = done
-                do { try await queue.draw(job, views: views) { p in progress?((base + p.fraction * share) * drawShare) } }
+                do { try await queue.draw(job, views: views) { p in progress(base + p.fraction * share) } }
                 catch let error as SceneError { Self.noteBroken(job.key, error); throw VoxClipError.exportFailed(error.description) }
                 done += share
             }
@@ -224,10 +270,7 @@ public final class SceneFrames: @unchecked Sendable {
             stats.groupsDrawn = queue.drawnJobs.withLock { $0 }
             stats.sessionOpenSeconds = queue.openSeconds.withLock { $0 }
         }
-        guard needsMasks else { progress?(1); stats.seconds = Date().timeIntervalSince(started); return stats }
-        try await prepareMasks(frames) { p in progress?(drawShare + (1 - drawShare) * p) }
-        progress?(1)
-        stats.seconds = Date().timeIntervalSince(started)
+        progress(1)
         return stats
     }
 
@@ -335,10 +378,18 @@ public final class SceneFrames: @unchecked Sendable {
 
     // MARK: Reading (the compositor)
 
-    /// The rendered frame a composition time shows, when it is inside a beat, the render has the scene's shape and the
-    /// scene can be shown (`problem`); nil otherwise, and the frame is then exactly as without a scene.
+    /// The rendered frame a composition time shows, when it is inside a beat and the render has the scene's shape, and,
+    /// in a preview, the scene can be shown (`problem`); nil otherwise, and the frame is then exactly as without a scene.
+    /// An export never leaves its graphics out this way (review 4b, 5): it has every layer, or a layer it lacks fails it.
     func frame(at time: CMTime, size: CGSize) -> Int? {
-        guard problem == nil, SceneRenderInput.shape(of: PixelSize(width: Int(size.width.rounded()), height: Int(size.height.rounded()))) == input.shape else {
+        guard !forPreview || problem == nil else { return nil }
+        return beatFrame(at: time, size: size)
+    }
+
+    /// The rendered frame a composition time shows when it is inside a beat and the render has the scene's shape, whether
+    /// or not the scene can be shown.
+    func beatFrame(at time: CMTime, size: CGSize) -> Int? {
+        guard SceneRenderInput.shape(of: PixelSize(width: Int(size.width.rounded()), height: Int(size.height.rounded()))) == input.shape else {
             return nil
         }
         let n = RenderFrames.frame(at: time.seconds, fps: input.fps, count: input.frameCount)
