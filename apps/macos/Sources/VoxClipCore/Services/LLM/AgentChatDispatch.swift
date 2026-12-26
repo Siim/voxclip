@@ -239,11 +239,15 @@ extension AgentChatSession {
     static let finishNow = "Finish now: this request already looked at this clip's finished picture twice."
 
     /// A proposal a look may draw (scene plan, package 2, review cause 2): propose_timeline and a revision hand one to the
-    /// run for each change they returned, and one for a clip whose pictures changed without a row (B-roll, a screenshot, a
-    /// stack). Its text is the change id the result gave.
+    /// run for each clip of each change they returned, and one for a clip whose pictures changed without a row (B-roll, a
+    /// screenshot, a stack). Every handle is bound to one clip: a row on one clip is its change id, and a row that names no
+    /// clip, such as a revision across clips, gives `<row>@<clip>` for each clip it touched (review 2 of the finished
+    /// picture, finding G).
     struct LookHandle: Equatable {
         let id: String
-        let clipID: String?
+        /// The row it reads in the thread: `id`, or the row a per-clip handle was made from.
+        let row: String
+        let clipID: String
         /// The turn whose row it is: the run's own, or the earlier turn a revision changed.
         let turnID: String
         /// The row's patch and version as they were handed out.
@@ -251,6 +255,17 @@ extension AgentChatSession {
         let version: Int?
         /// For a change without a row, the clip's footage placements as they were handed out.
         var footage: [ClipFootage]? = nil
+
+        init(id: String, row: String? = nil, clipID: String, turnID: String, patch: [AgentPatch], version: Int?,
+             footage: [ClipFootage]? = nil) {
+            self.id = id
+            self.row = row ?? id
+            self.clipID = clipID
+            self.turnID = turnID
+            self.patch = patch
+            self.version = version
+            self.footage = footage
+        }
     }
 
     /// The handle `id` that read_frames may show as the present state, checked against the saved rows and the project
@@ -261,8 +276,8 @@ extension AgentChatSession {
     static func lookable(_ id: String, clipID: String?, looks: [String: LookHandle], turn: AgentTurn, project: Project) throws -> LookHandle {
         let turns = project.agentThread?.turns ?? []
         // A turn resumed after a stop runs again from its checkpoint: its own saved rows stay its handles, as they are now.
-        let resumed = turns.first { $0.id == turn.id }?.changes.first { $0.id == id }.map {
-            LookHandle(id: id, clipID: $0.clipId, turnID: turn.id, patch: $0.patch, version: $0.version)
+        let resumed = turns.first { $0.id == turn.id }?.changes.first { $0.id == id }.flatMap { row in
+            row.clipId.map { LookHandle(id: id, clipID: $0, turnID: turn.id, patch: row.patch, version: row.version) }
         }
         guard let handle = looks[id] ?? resumed else {
             if turns.contains(where: { $0.id != turn.id && $0.changes.contains { $0.id == id } }) {
@@ -270,8 +285,8 @@ extension AgentChatSession {
             }
             throw HarnessError.invalid("There is no change \(id) in this turn. Use an id from propose_timeline's changes.")
         }
-        if let clipID, let own = handle.clipID, clipID != own {
-            throw HarnessError.invalid("Change \(id) is on clip \(own), not \(clipID). Leave clipId out to look at its clip.")
+        if let clipID, clipID != handle.clipID {
+            throw HarnessError.invalid("Change \(id) is on clip \(handle.clipID), not \(clipID). Leave clipId out to look at its clip.")
         }
         let changed = HarnessError.invalid("Change \(id) changed after propose_timeline returned it. Look without proposal at the clip as it is now.")
         if let footage = handle.footage {
@@ -280,7 +295,7 @@ extension AgentChatSession {
         }
         let rows = turns.flatMap { owner in owner.changes.map { (turn: owner.id, change: $0) } }
         let undone = HarnessError.invalid("Change \(id) was undone, so the picture can't show it.")
-        guard let index = rows.firstIndex(where: { $0.turn == handle.turnID && $0.change.id == id }) else {
+        guard let index = rows.firstIndex(where: { $0.turn == handle.turnID && $0.change.id == handle.row }) else {
             // The run's own row goes only when the editor's Undo brings back a project without it while the run goes on.
             if handle.turnID == turn.id { throw undone }
             throw HarnessError.invalid("Change \(id) is no longer in the chat, so the picture can't show it.")
@@ -403,8 +418,8 @@ extension AgentChatSession {
                 // still as it was handed out.
                 if case .string(let id)? = call.args.aiObject?["proposal"] {
                     let handle = try Self.lookable(id, clipID: call.args[ai: "clipId"].aiString, looks: run.looks, turn: turn, project: snapshot)
-                    if call.args.aiObject?["clipId"] == nil, let clipID = handle.clipID, case .object(var fields) = arguments {
-                        fields["clipId"] = .string(clipID)
+                    if call.args.aiObject?["clipId"] == nil, case .object(var fields) = arguments {
+                        fields["clipId"] = .string(handle.clipID)
                         arguments = .object(fields)
                     }
                 }
@@ -458,15 +473,21 @@ extension AgentChatSession {
                 try requireClipIsolation(run: run, changes: isolationChanges, in: live, candidate: change.project)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
-                var listed: [JSONValue] = change.changes.map { change in
-                    .object(["id": .string(change.id), "label": .string(change.label),
-                             "paths": .array(change.patch.map { .string($0.path) })])
-                }
-                // One look handle for each change returned, and one for each clip whose pictures changed without a row;
-                // read_frames accepts only these, checked again against the live state before it draws.
-                handedOut = change.changes.map { row in
-                    LookHandle(id: row.id, clipID: row.clipId ?? (Set(change.clipIDs).count == 1 ? change.clipIDs.first : nil),
-                               turnID: revision ?? turn.id, patch: row.patch, version: row.version)
+                // One look handle for each clip of each change returned, bound to it, and one for each clip whose pictures
+                // changed without a row; read_frames accepts only these, checked again against the live state before it draws.
+                var listed: [JSONValue] = []
+                for row in change.changes {
+                    var clips: [String] = []
+                    for clip in row.clipId.map({ [$0] }) ?? change.clipIDs where !clips.contains(clip) { clips.append(clip) }
+                    let paths = JSONValue.array(row.patch.map { .string($0.path) })
+                    if clips.isEmpty { listed.append(.object(["id": .string(row.id), "label": .string(row.label), "paths": paths])) }
+                    for clip in clips {
+                        let id = clips.count == 1 ? row.id : "\(row.id)@\(clip)"
+                        handedOut.append(LookHandle(id: id, row: row.id, clipID: clip, turnID: revision ?? turn.id, patch: row.patch,
+                                                    version: row.version))
+                        listed.append(.object(["id": .string(id), "label": .string(clips.count == 1 ? row.label : "\(row.label), on clip \(clip)"),
+                                               "paths": paths]))
+                    }
                 }
                 var seen = Set<String>()
                 for clip in change.clipIDs where seen.insert(clip).inserted && !change.changes.contains(where: { $0.clipId == clip }) {

@@ -193,6 +193,60 @@ import VoxClipTestSupport
         #expect(drawn.projects.withLock { $0.isEmpty })
     }
 
+    /// A revision of a whole turn across two clips is one row without a clip (review 2 of the finished picture, finding
+    /// G): it hands out one handle per clip it touched, each bound to its clip, so a third clip that covers the same time
+    /// is never drawn under its id.
+    @Test func aRevisionOnTwoClipsHandsOutAHandlePerClip() async throws {
+        func step(_ say: String, _ calls: [JSONValue], done: Bool = false) -> JSONValue {
+            .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
+        }
+        let other = "clip-9a0b", third = "clip-2f1c-again"
+        var project = try Self.project()
+        var copy = try #require(project.edits.clips.first { $0.id == Self.clip })
+        copy.id = third
+        copy.selected = false
+        project.edits.clips.append(copy)
+        let twoClips: (String, String) -> JSONValue = { first, second in
+            .object(["timelines": .array([Self.timeline([Self.title(first, 9, 11)]), Self.timeline([Self.title(second, 18, 20)], clip: other)])])
+        }
+        let drawn = Drawn()
+        let connector = ScriptedConnector(replies: [
+            step("Working on it.", [.object(["tool": .string("propose_timeline"), "args": twoClips("The main point", "What comes next")])]),
+            step("Done.", [], done: true),
+        ])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture", finishedFrames: drawn.draw)
+        await session.send(.init(text: "Name both clips."))
+        let original = try #require(session.project.agentThread?.turns.last)
+        try #require(original.isPending && original.changes.count == 2, "\(original.state) \(original.changes.map(\.id))")
+        var run = AgentChatSession.Run(turn: AgentTurn(id: "t9", createdAt: Date(), request: .init(text: "Shorter words."),
+                                                       connector: "fixture", model: "fixture"))
+        guard case .object(var args) = twoClips("The point", "Next") else { return }
+        args["revises"] = .string(original.id)
+        _ = try await session.perform(.init(tool: "propose_timeline", args: .object(args)), run: &run, expectedProposalInputs: session.project)
+        let result = try #require(run.results.last)
+        try #require(result[ai: "ok"].aiBool == true, "\(result)")
+        let rows = try #require(session.project.agentThread?.turns.first { $0.id == original.id }?.changes)
+        try #require(rows.count == 1 && rows[0].clipId == nil, "\(rows.map { ($0.id, $0.clipId) })")
+        let handles = result[ai: "result"][ai: "changes"].aiArray.compactMap { $0[ai: "id"].aiString }
+        #expect(handles == ["\(rows[0].id)@\(Self.clip)", "\(rows[0].id)@\(other)"])
+        for (handle, clip) in zip(handles, [Self.clip, other]) {
+            // A moment half a second into the clip, on the project clock.
+            let time = try RenderCallerInputs.timeline(project: session.project, clipID: clip).sourceTime(0.5)
+            _ = try await session.perform(.init(tool: "read_frames", args: .object([
+                "times": .array([.number(time)]), "picture": .string("finished"), "proposal": .string(handle)])),
+                run: &run, expectedProposalInputs: session.project)
+            let looked = try #require(run.results.last)
+            #expect(looked[ai: "ok"].aiBool == true, "\(looked)")
+            #expect(looked[ai: "result"][ai: "clipId"] == .string(clip))
+            let elsewhere = try await Self.lookResult(handle, clip: third, session, &run)
+            #expect(Self.refusal(elsewhere) == "Change \(handle) is on clip \(clip), not \(third). Leave clipId out to look at its clip.")
+        }
+        let bare = try await Self.lookResult(rows[0].id, clip: third, session, &run)
+        #expect(Self.refusal(bare) != nil)
+        #expect(drawn.clips.withLock { $0 } == [Self.clip, other])
+    }
+
     /// Two timelines for one clip are two changes: each is its own handle, both on that clip.
     @Test func twoTimelinesForOneClipAreTwoHandles() async throws {
         let drawn = Drawn()
