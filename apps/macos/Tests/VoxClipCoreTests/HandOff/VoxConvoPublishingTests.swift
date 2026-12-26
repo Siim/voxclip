@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite struct VoxConvoPublishingTests {
@@ -95,7 +96,7 @@ import Testing
         }
 
         func stop() {
-            if process.isRunning { process.terminate(); process.waitUntilExit() }
+            if process.isRunning { process.terminate(); process.ended() }
             try? FileManager.default.removeItem(at: directory)
         }
     }
