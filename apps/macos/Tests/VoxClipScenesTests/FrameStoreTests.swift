@@ -9,7 +9,12 @@ import VoxClipSceneClient
 /// The cache's files without a page (scene plan 4b, decision 1): lossless, one file per 30 frames and layer, written
 /// whole and never changed, evicted least recently used first and never while a project uses it.
 @Suite struct SceneFrameStoreTests {
-    static let key = String(repeating: "ab", count: 32)
+    /// A group of `frames` frames, named by `asset` (its folder is the key's own digest).
+    static func typed(_ asset: String = String(repeating: "ab", count: 32), frames: Int = 150) -> SceneFrameKey {
+        SceneFrameKey(asset: asset, data: Data("{}".utf8), width: 1080, height: 1920, fps: 30, frameCount: frames,
+                      layers: [.behind, .front], helper: SceneHelperIdentity(version: "1 (1)", digest: "d"), systemBuild: "x")
+    }
+    static let key = typed()
 
     /// Frames of every kind: a soft rectangle, one corner pixel, nothing, and noise in every byte (which does not compress).
     static func frames() -> [CVPixelBuffer] {
@@ -37,29 +42,29 @@ import VoxClipSceneClient
         #expect(!encoded[0].raw && encoded[0].x == 200 && encoded[0].y == 300 && encoded[0].width == 700 && encoded[0].height == 1200)
         #expect(encoded[1].x == 1079 && encoded[1].y == 1919 && encoded[1].width == 1 && encoded[1].height == 1)
         encoded += Array(repeating: .empty, count: SceneFrameStore.framesPerFile - encoded.count)
-        try store.write(Self.key, .front, chunk: 3, width: 1080, height: 1920, encoded: encoded)
+        try store.write(Self.key, .front, chunk: 3, encoded: encoded)
         for (i, original) in frames.enumerated() {
             let out = buffer()
             fill(out, (0..<10, 0..<10)) { _, _ in (9, 9, 9, 9) }
             #expect(store.decode(Self.key, .front, 90 + i, into: out))
             #expect(packed(out) == packed(original), "frame \(90 + i)")
         }
-        #expect(store.frame(Self.key, .front, 119) == .empty)
-        #expect(store.frame(Self.key, .front, 120) == nil, "chunk 4 is not drawn")
-        #expect(store.frame(Self.key, .behind, 90) == nil, "nor is the layer behind")
-        #expect(store.frame(Self.key, .front, -1) == nil)
+        #expect(store.frame(Self.key, .front, 119) == .frame(.empty))
+        #expect(store.frame(Self.key, .front, 120) == .notDrawn, "chunk 4 is not drawn")
+        #expect(store.frame(Self.key, .behind, 90) == .notDrawn, "nor is the layer behind")
+        #expect(store.frame(Self.key, .front, -1) == .notDrawn)
     }
 
     @Test func aChunkIsNeverChanged() throws {
         let store = SceneFrameStore(cache: ScenesFixture.temporary())
-        let frames = Self.frames()
-        try store.write(Self.key, .behind, chunk: 0, width: 1080, height: 1920, encoded: [try store.encode(frames[0])])
-        let url = store.file(Self.key, .behind, chunk: 0), before = try Data(contentsOf: url)
-        try store.write(Self.key, .behind, chunk: 0, width: 1080, height: 1920, encoded: [try store.encode(frames[1])])
+        let frames = Self.frames(), key = Self.typed(frames: 1)
+        try store.write(key, .behind, chunk: 0, encoded: [try store.encode(frames[0])])
+        let url = store.file(key.value, .behind, chunk: 0), before = try Data(contentsOf: url)
+        try store.write(key, .behind, chunk: 0, encoded: [try store.encode(frames[1])])
         #expect(try Data(contentsOf: url) == before)
         let out = buffer()
-        #expect(store.decode(Self.key, .behind, 0, into: out) && packed(out) == packed(frames[0]))
-        let left = try FileManager.default.contentsOfDirectory(atPath: store.folder(Self.key).path)
+        #expect(store.decode(key, .behind, 0, into: out) && packed(out) == packed(frames[0]))
+        let left = try FileManager.default.contentsOfDirectory(atPath: store.folder(key.value).path)
         #expect(left == ["behind-0.vxsf"], "\(left)")
     }
 
@@ -83,31 +88,78 @@ import VoxClipSceneClient
             ("magic", { $0[0] = UInt8(ascii: "X") }),
             ("tag", { $0[SceneFrameChunk.headerBytes + 24] ^= 1 }),
             ("place", { $0[SceneFrameChunk.headerBytes] ^= 1 }), // x 200 → 201: in the frame, but not where it was drawn
-            ("length", { $0.replaceSubrange(40..<44, with: [0xff, 0xff, 0xff, 0x00]) }),
-            ("columns, tagged again", { $0.replaceSubrange(28..<30, with: [0x00, 0x08]); retag(&$0) }), // 2,048 columns from 200
+            ("length", { let at = SceneFrameChunk.headerBytes + 16; $0.replaceSubrange(at..<(at + 4), with: [0xff, 0xff, 0xff, 0x00]) }),
+            ("columns, tagged again", { let at = SceneFrameChunk.headerBytes + 4; $0.replaceSubrange(at..<(at + 2), with: [0x00, 0x08]); retag(&$0) }), // 2,048 columns from 200
             ("entries", { $0.replaceSubrange(20..<24, with: [30, 0, 0, 0]) }), // 30 entries in a file with one
         ]
         for (n, (damage, change)) in cases.enumerated() {
-            let key = String(format: "%064x", n)
-            try store.write(key, .front, chunk: 0, width: 1080, height: 1920, encoded: [frame])
-            let url = store.file(key, .front, chunk: 0)
+            let key = Self.typed(String(format: "%064x", n), frames: 1)
+            try store.write(key, .front, chunk: 0, encoded: [frame])
+            let url = store.file(key.value, .front, chunk: 0)
             var data = try Data(contentsOf: url)
             change(&data)
             try FileManager.default.removeItem(at: url)
             try data.write(to: url)
-            #expect(store.frame(key, .front, 0) == nil, "\(damage)")
-            #expect(!store.hasChunk(key, .front, chunk: 0), "\(damage): the damaged file is gone")
+            #expect(store.frame(key, .front, 0) == .damaged, "\(damage)")
+            #expect(!store.hasChunk(key.value, .front, chunk: 0), "\(damage): the damaged file is gone")
         }
+    }
+
+    /// A chunk is only what was asked for (review 4b, 13): its header must say the frames, the size and the layer the
+    /// reader wants, so a changed or misplaced file is never read as another moment. The header is under a tag too.
+    @Test func aChunkIsOnlyWhatWasAskedFor() throws {
+        let frame = try SceneFrameStore(cache: ScenesFixture.temporary()).encode(Self.frames()[0])
+        let key = Self.typed(String(repeating: "cd", count: 32), frames: 90)
+        func set(_ data: inout Data, at offset: Int, _ value: UInt32) {
+            withUnsafeBytes(of: value.littleEndian) { data.replaceSubrange(offset..<(offset + 4), with: $0) }
+        }
+        let cases: [(String, SceneLayer, (inout Data) -> Void)] = [
+            ("first frame 28, not 30", .front, { set(&$0, at: 16, 28) }),
+            ("1,081 columns, not 1,080", .front, { set(&$0, at: 8, 1081) }),
+            ("1,921 rows, not 1,920", .front, { set(&$0, at: 12, 1921) }),
+            ("29 frames, not 30", .front, { set(&$0, at: 20, 29) }),
+            ("the front layer's file under the name of behind", .behind, { _ in }),
+            ("the header's last byte", .front, { $0[SceneFrameChunk.headerBytes - 1] ^= 1 }),
+        ]
+        for (name, layer, change) in cases {
+            let store = SceneFrameStore(cache: ScenesFixture.temporary())
+            try store.write(key, .front, chunk: 1, encoded: Array(repeating: frame, count: 30))
+            var data = try Data(contentsOf: store.file(key.value, .front, chunk: 1))
+            change(&data)
+            let url = store.file(key.value, layer, chunk: 1)
+            try? FileManager.default.removeItem(at: url)
+            try data.write(to: url)
+            #expect(store.frame(key, layer, 32) == .damaged, "\(name)")
+            #expect(!store.hasChunk(key.value, layer, chunk: 1), "\(name): the file is gone, to be drawn again")
+        }
+        // A chunk with fewer frames than its place holds is never written.
+        let store = SceneFrameStore(cache: ScenesFixture.temporary())
+        #expect(throws: (any Error).self) { try store.write(key, .front, chunk: 1, encoded: [frame]) }
+        #expect(!store.hasChunk(key.value, .front, chunk: 1))
+    }
+
+    /// A write that fails half way (a full disk) leaves no file behind: neither the chunk nor its temporary.
+    @Test func aFailedWriteLeavesNoPartialFile() throws {
+        struct Full: Error {}
+        let store = SceneFrameStore(cache: ScenesFixture.temporary(), codec: .lzfse) { data, url in
+            try data.prefix(data.count / 2).write(to: url)
+            throw Full()
+        }
+        let key = Self.typed(String(repeating: "ef", count: 32), frames: 1)
+        #expect(throws: Full.self) { try store.write(key, .front, chunk: 0, encoded: [.empty]) }
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: store.folder(key.value).path)) ?? []
+        #expect(left.isEmpty, "\(left)")
     }
 
     @Test func evictionTakesTheLeastRecentlyUsedAndNeverOneInUse() async throws {
         let cache = ScenesFixture.temporary()
         let store = SceneFrameStore(cache: cache)
         let frame = try store.encode(Self.frames()[0])
-        let keys = ["1", "2", "3"].map { String(repeating: $0, count: 64) }
+        let typed = ["1", "2", "3"].map { Self.typed(String(repeating: $0, count: 64), frames: 1) }
+        let keys = typed.map(\.value)
         let now = Date()
         for (age, key) in zip([300.0, 200, 100], keys) {
-            try store.write(key, .front, chunk: 0, width: 1080, height: 1920, encoded: [frame])
+            try store.write(typed[keys.firstIndex(of: key)!], .front, chunk: 0, encoded: [frame])
             try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: store.folder(key).path)
         }
         // Not the store's: the recordings' cache and other folders stay.
@@ -119,7 +171,7 @@ import VoxClipSceneClient
         #expect(store.keys() == keys, "least recently used first")
         let one = SceneFrameStore.size(store.folder(keys[0]))
         // In use through another store of the same folder (a preview's, say): the leases are the folder's.
-        let lease = SceneFrameStore(cache: cache).retain(keys[0])
+        let lease = await SceneFrameStore(cache: cache).lease(keys[0])
         // The oldest is in use: the two others go, and the store is still above its limit.
         #expect(await store.evict(limitBytes: one) == [keys[1], keys[2]])
         #expect(store.keys() == [keys[0]] && FileManager.default.fileExists(atPath: other.path))
@@ -136,9 +188,10 @@ import VoxClipSceneClient
     @Test func theCachePassesTrimTheDrawnFrames() async throws {
         let cache = ScenesFixture.temporary("cache")
         let store = SceneFrameStore(cache: cache)
-        let keys = ["8", "9"].map { String(repeating: $0, count: 64) }
-        for key in keys { try store.write(key, .front, chunk: 0, width: 1080, height: 1920, encoded: [.empty]) }
-        let lease = store.retain(keys[1])
+        let typed = ["8", "9"].map { Self.typed(String(repeating: $0, count: 64), frames: 1) }
+        let keys = typed.map(\.value)
+        for key in typed { try store.write(key, .front, chunk: 0, encoded: [.empty]) }
+        let lease = await store.lease(keys[1])
         let scheduler = CacheEvictionScheduler(store: CacheStore(cache: cache), log: QuietLog(), limitBytes: { 0 },
                                                alsoEvict: { limit in await SceneFrameStore(cache: cache).evict(limitBytes: limit) })
         await scheduler.clearCache()
@@ -146,29 +199,30 @@ import VoxClipSceneClient
         lease.release()
     }
 
-    @Test func aLeaseEndsWhenItIsDropped() {
+    @Test func aLeaseEndsWhenItIsDropped() async {
         let store = SceneFrameStore(cache: ScenesFixture.temporary())
         do {
-            let a = store.retain(Self.key), b = store.retain(Self.key)
+            let a = await store.lease(Self.key.value), b = await store.lease(Self.key.value)
             a.release()
-            #expect(store.isRetained(Self.key))
+            #expect(store.isRetained(Self.key.value))
             _ = b
         }
-        #expect(!store.isRetained(Self.key))
+        #expect(!store.isRetained(Self.key.value))
     }
 
     @Test func readingTouchesTheKeyAtMostOnceAMinute() throws {
         let store = SceneFrameStore(cache: ScenesFixture.temporary())
-        try store.write(Self.key, .front, chunk: 0, width: 1080, height: 1920, encoded: [.empty])
+        let typed = Self.typed(frames: 1), key = typed.value
+        try store.write(typed, .front, chunk: 0, encoded: [.empty])
         let old = Date(timeIntervalSinceNow: -3600)
-        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: store.folder(Self.key).path)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: store.folder(key).path)
         let t = Date()
-        store.touch(Self.key, now: t)
-        func used() throws -> Date { try FileManager.default.attributesOfItem(atPath: store.folder(Self.key).path)[.modificationDate] as! Date }
+        store.touch(key, now: t)
+        func used() throws -> Date { try FileManager.default.attributesOfItem(atPath: store.folder(key).path)[.modificationDate] as! Date }
         #expect(abs(try used().timeIntervalSince(t)) < 1)
-        store.touch(Self.key, now: t.addingTimeInterval(30))
+        store.touch(key, now: t.addingTimeInterval(30))
         #expect(abs(try used().timeIntervalSince(t)) < 1, "not again within a minute")
-        store.touch(Self.key, now: t.addingTimeInterval(61))
+        store.touch(key, now: t.addingTimeInterval(61))
         #expect(abs(try used().timeIntervalSince(t.addingTimeInterval(61))) < 1)
     }
 }
@@ -198,8 +252,9 @@ import VoxClipSceneClient
         #expect(queue.missing(job) == Array(0...13))
         #expect(queue.missing(job, around: 200) == [6, 7, 8, 9, 10, 11, 12, 13, 5, 4, 3, 2, 1, 0])
         // A chunk drawn for every layer is done; drawn for one layer only, it is still missing.
-        for layer in [SceneLayer.behind, .front] { try store.write(job.key.value, layer, chunk: 7, width: 1080, height: 1920, encoded: [.empty]) }
-        try store.write(job.key.value, .front, chunk: 8, width: 1080, height: 1920, encoded: [.empty])
+        let empty = Array(repeating: SceneFrameChunk.Encoded.empty, count: 30)
+        for layer in [SceneLayer.behind, .front] { try store.write(job.key, layer, chunk: 7, encoded: empty) }
+        try store.write(job.key, .front, chunk: 8, encoded: empty)
         #expect(queue.missing(job, around: 200) == [6, 8, 9, 10, 11, 12, 13, 5, 4, 3, 2, 1, 0])
         #expect(queue.missing(job, around: 9999) == [13, 12, 11, 10, 9, 8, 6, 5, 4, 3, 2, 1, 0])
     }
@@ -208,7 +263,7 @@ import VoxClipSceneClient
         let store = SceneFrameStore(cache: ScenesFixture.temporary())
         let queue = SceneDrawQueue(store: store, helper: { throw SceneError.helperUnavailable("not in this test") })
         let job = Self.job([0..<10], count: 10, layers: [.front])
-        try store.write(job.key.value, .front, chunk: 0, width: 1080, height: 1920, encoded: [.empty])
+        try store.write(job.key, .front, chunk: 0, encoded: Array(repeating: .empty, count: 10))
         let seen = Mutex<[SceneDrawProgress]>([])
         try await queue.draw(job) { p in seen.withLock { $0.append(p) } }
         #expect(seen.withLock { $0 } == [.ready])

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import VoxClipMedia
+import VoxClipSceneClient
 
 /// A scene's folder lives in app data under its digest, checked on every open; this Mac's permission is a list of
 /// digests there, never in the project (scene plan 4b, decisions 5 and 8).
@@ -101,5 +102,28 @@ import Testing
         #expect(!assets.isAllowed(a))
         try assets.allow(b)
         #expect(assets.isAllowed(b) && !assets.isAllowed(a))
+    }
+
+    /// What was checked is what is drawn (review 4b, 1): a session reads the folder once, takes the digest of exactly those
+    /// bytes and refuses, before any helper starts, when it is not the digest it may draw. Every drawing's session (each
+    /// group, a retry, a still, the preview) asks for its key's digest.
+    @Test func aSessionDrawsOnlyTheFolderThatWasChecked() async throws {
+        let folder = try Self.folder(["index.html": Self.page])
+        let checked = try SceneAssets.digest(of: folder)
+        try Data(Self.page + Data(" ".utf8)).write(to: folder.appendingPathComponent("index.html"))
+        let nowhere = URL(fileURLWithPath: "/nonexistent/voxclip-scene")
+        var spec = SceneSpec(folder: folder, width: 1080, height: 1920, frameCount: 30, sceneJSON: Data("{}".utf8), layers: [.front],
+                             digest: checked)
+        await #expect(throws: SceneError.invalidFolder("it changed since VoxClip checked it.")) {
+            _ = try await SceneSession.open(spec, helper: nowhere)
+        }
+        // Its own digest passes, and only then does the missing helper fail.
+        spec.digest = try SceneAssets.digest(of: folder)
+        do { _ = try await SceneSession.open(spec, helper: nowhere); Issue.record("a session without a helper") } catch {
+            #expect((error as? SceneError) != .invalidFolder("it changed since VoxClip checked it."), "\(error)")
+        }
+        let key = SceneFrameKey(asset: checked, data: Data("{}".utf8), width: 1080, height: 1920, fps: 30, frameCount: 30, layers: [.front],
+                                helper: SceneHelperIdentity(version: "1 (1)", digest: "d"), systemBuild: "x")
+        #expect(SceneDrawJob(key: key, folder: folder, frames: [0..<30]).spec.digest == checked)
     }
 }

@@ -28,12 +28,12 @@ struct SceneDrawTests {
         try await queue.draw(job, views: 2) { p in seen.withLock { $0.append(p) } }
         #expect(seen.withLock { $0 } == [.drawing(done: 0, of: 3), .drawing(done: 1, of: 3), .drawing(done: 2, of: 3), .ready])
         #expect(queue.started.withLock { $0.count } == 1)
-        let key = job.key.value
+        let key = job.key
         for layer in job.key.layers {
-            #expect([0, 1, 3].allSatisfy { store.hasChunk(key, layer, chunk: $0) })
-            #expect(![2, 4].contains { store.hasChunk(key, layer, chunk: $0) }, "chunks without a beat are not drawn")
-            for frame in [0, 9, 40, 59, 99, 110, 119] { #expect(store.frame(key, layer, frame) == .empty, "\(layer) \(frame) is outside the beats") }
-            #expect(store.frame(key, layer, 70) == nil)
+            #expect([0, 1, 3].allSatisfy { store.hasChunk(key.value, layer, chunk: $0) })
+            #expect(![2, 4].contains { store.hasChunk(key.value, layer, chunk: $0) }, "chunks without a beat are not drawn")
+            for frame in [0, 9, 40, 59, 99, 110, 119] { #expect(store.frame(key, layer, frame) == .frame(.empty), "\(layer) \(frame) is outside the beats") }
+            #expect(store.frame(key, layer, 70) == .notDrawn)
         }
         let direct = try await SceneSession.open(job.spec, helper: ScenesFixture.helper())
         var compared = 0, drawn = 0
@@ -70,7 +70,7 @@ struct SceneDrawTests {
         let started = Date()
         try await queue.draw(job, views: 2)
         let drawSeconds = Date().timeIntervalSince(started)
-        let key = job.key.value
+        let key = job.key
         let direct = try await SceneSession.open(job.spec, helper: ScenesFixture.helper())
         for frame in [330, 345, 359] {
             let wanted = layers.map { _ in buffer() }
@@ -89,7 +89,7 @@ struct SceneDrawTests {
                 #expect(store.decode(key, layer, frame, into: b))
                 encoded.append(try lz4.encode(b))
             }
-            try lz4.write(key, layer, chunk: 11, width: 1080, height: 1920, encoded: encoded)
+            try lz4.write(key, layer, chunk: 11, encoded: encoded)
         }
         var lines: [String] = []
         for (name, s) in [("lzfse", store), ("lz4", lz4)] {
@@ -110,7 +110,7 @@ struct SceneDrawTests {
                 }
             }
             let sizes = layers.map { layer in
-                String(format: "%@ %.1f", layer.rawValue, Double((try? FileManager.default.attributesOfItem(atPath: s.file(key, layer, chunk: 11).path)[.size] as? Int) ?? 0) / 1_048_576)
+                String(format: "%@ %.1f", layer.rawValue, Double((try? FileManager.default.attributesOfItem(atPath: s.file(key.value, layer, chunk: 11).path)[.size] as? Int) ?? 0) / 1_048_576)
             }
             lines.append(String(format: "%@: a layer reads in %.2f ms (median; unpacking alone %.2f; max %.2f; first read of a file %.2f); MB for 30 frames: %@",
                                 name, median(times), median(unpack), times.max() ?? 0, median(cold), sizes.joined(separator: ", ")))

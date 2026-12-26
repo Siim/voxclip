@@ -233,7 +233,9 @@ public enum SceneToolHost {
         let clock = try MusicBedClock.of(project: project, clipId: scene.clipId)
         let fps = OutputSizing.frameRate(of: project)
         let duration = clock.timing.rendered(clock.timeline.duration)
-        let frameCount = SceneTiming.frameCount(duration: duration, fps: fps)
+        // The writer's count (`RenderFrames`), as the render's scene counts its frames.
+        let frameCount = RenderFrames.count(renderedSamples: clock.timing.renderedSamples(of: clock.timeline), sampleRate: clock.timeline.sampleRate,
+                                            fps: fps)
         let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), cut: Set(project.edits.cutWordIds),
                                       timeline: clock.timeline, speed: clock.timing, duration: duration, fps: fps)
         var options = SceneCheckOptions()

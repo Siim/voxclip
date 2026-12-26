@@ -156,7 +156,4 @@ public enum SceneTiming {
         clusters(beats, fps: fps, frameCount: frameCount).map(\.frames)
     }
 
-    /// The frame count of a clip: rendered seconds at `fps`, rounded as the export rounds its frame limit.
-    public static func frameCount(duration: Double, fps: Double) -> Int { max(0, Int((duration * fps).rounded())) }
-
 }

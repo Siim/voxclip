@@ -167,6 +167,39 @@ import VoxClipSceneClient
         #expect(try await Self.until(10) { controller.sceneDrawer.helperPIDs.allSatisfy { !alive($0) } })
     }
 
+    /// A chunk the compositor finds damaged says so to the drawer (review 4b, 14): the state goes back to drawing, the
+    /// chunk is drawn again and the paused picture is composed again with its graphic.
+    @Test func aDamagedChunkIsDrawnAgain() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 40)
+        plain.controller.close()
+        let (controller, output, _) = try await Self.paused(request, at: 50)
+        defer { controller.close() }
+        #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
+        let scene = try #require(Self.scenes(controller).first ?? nil)
+        // Frame 40 is in the group's first chunk, which nothing has read yet.
+        let key = scene.keys[0].value, url = scene.store.file(key, .front, chunk: 0)
+        var bytes = try Data(contentsOf: url)
+        bytes[0] = UInt8(ascii: "X")
+        try FileManager.default.removeItem(at: url)
+        try bytes.write(to: url)
+        let drawn = controller.sceneDrawer.log.count
+        try await controller.seek(to: 40.0 / 30, exact: true)
+        #expect(try await Self.until(300) { controller.sceneDrawer.log.count > drawn && controller.sceneState == .ready },
+                "\(controller.sceneState) \(controller.sceneDrawer.log)")
+        #expect(scene.store.hasChunk(key, .front, chunk: 0), "drawn again")
+        // The paused picture comes again with the title, composed by the preview itself.
+        var titled = false
+        let end = Date().addingTimeInterval(60)
+        while !titled, Date() < end, let shown = try await Self.pausedPicture(output, controller, seconds: 10) {
+            titled = Self.differing(shown, plain.picture, rows: 850..<900) > 1_000
+        }
+        #expect(titled, "the title shows again")
+    }
+
     /// Another colour draws new graphics and the old picture never shows again; going back (Undo) shows the first version
     /// at once, from the cache: no drawing, no helper.
     @Test func undoShowsTheFirstVersionAtOnceFromTheCache() async throws {

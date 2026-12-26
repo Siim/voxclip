@@ -15,7 +15,7 @@ public struct SceneDrawJob: Sendable, Equatable {
 
     public var spec: SceneSpec {
         SceneSpec(folder: folder, width: key.width, height: key.height, fps: key.fps, frameCount: key.frameCount,
-                  sceneJSON: key.data, layers: key.layers, views: 1)
+                  sceneJSON: key.data, layers: key.layers, views: 1, digest: key.asset)
     }
 
     /// The chunks (30 frames each) that hold at least one frame inside a beat, in order.
@@ -90,7 +90,7 @@ public actor SceneDrawQueue {
         progress?(todo.isEmpty ? .ready : .drawing(done: done, of: total))
         guard !todo.isEmpty else { return }
         drawnJobs.withLock { $0 += 1 }
-        let lease = store.retain(job.key.value)
+        let lease = await store.lease(job.key.value)
         defer { lease.release() }
         var spec = job.spec
         spec.views = max(1, min(4, views))
@@ -148,7 +148,7 @@ public actor SceneDrawQueue {
             }
         }
         for layer in key.layers where !store.hasChunk(key.value, layer, chunk: chunk) {
-            try store.write(key.value, layer, chunk: chunk, width: key.width, height: key.height, encoded: encoded[layer]!)
+            try store.write(key, layer, chunk: chunk, encoded: encoded[layer]!)
         }
     }
 }

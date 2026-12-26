@@ -295,8 +295,9 @@ struct SceneCompositeTests {
         #expect(input.shape == .portrait && input.width == 1080 && input.height == 1920)
         #expect(input.folder.path == "/data/Scenes/\(project.scenes[0].asset)" && input.cache.path == "/data/Cache")
         #expect(input.frames == [9..<69, 120..<195])
-        #expect(input.frameCount == SceneTiming.frameCount(duration: try RenderCallerInputs.timeline(project: project, clipID: "clip-main").duration, fps: 30),
-                "\(input.frameCount)")
+        let clipTimeline = try RenderCallerInputs.timeline(project: project, clipID: "clip-main")
+        #expect(input.frameCount == RenderFrames.count(renderedSamples: ClipSpeedTiming(speed: 1).renderedSamples(of: clipTimeline),
+                                                       sampleRate: clipTimeline.sampleRate, fps: 30), "\(input.frameCount)")
         #expect(input.frameCount >= 195)
         #expect(input.layers == [.behind, .front] && input.captions == project.scenes[0].captions)
         // One group per beat here, each counted from its own frame 0.

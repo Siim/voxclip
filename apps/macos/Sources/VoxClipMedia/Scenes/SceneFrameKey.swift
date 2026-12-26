@@ -27,7 +27,7 @@ public struct SceneFrameKey: Sendable, Hashable, CustomStringConvertible {
 
     /// The key's name: lowercase SHA-256 of every part, each on its own line, the data as its own digest.
     public var value: String {
-        let fields = ["voxclip-scene-frames/1", asset, Self.hex(SHA256.hash(data: data)), "\(width)x\(height)",
+        let fields = ["voxclip-scene-frames/2", asset, Self.hex(SHA256.hash(data: data)), "\(width)x\(height)",
                       String(format: "%.6f", fps), "\(frameCount)", layers.map(\.rawValue).joined(separator: ","),
                       helper.version, helper.digest, systemBuild]
         return Self.hex(SHA256.hash(data: Data(fields.joined(separator: "\n").utf8)))

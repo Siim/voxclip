@@ -47,6 +47,14 @@ import VoxClipSceneClient
         paused = frame
         if scene == nil { publish(madeFor.isEmpty ? .none : .noVariant(madeFor: madeFor)) }
         guard scene !== self.scene else { restart(); return }
+        self.scene?.whenDamaged(nil)
+        // A chunk found damaged when read is gone: what is drawn is worked out again, and it is drawn again.
+        scene?.whenDamaged { [weak self, weak scene] in
+            Task { @MainActor in
+                guard let self, let scene, scene === self.scene else { return }
+                self.restart()
+            }
+        }
         self.scene = scene
         quietFrom = .now
         maskedShare = nil
@@ -72,6 +80,7 @@ import VoxClipSceneClient
 
     /// No composition any more: stops drawing and ends the warm session.
     func close() {
+        scene?.whenDamaged(nil)
         scene = nil; paused = nil
         let old = task
         old?.cancel()

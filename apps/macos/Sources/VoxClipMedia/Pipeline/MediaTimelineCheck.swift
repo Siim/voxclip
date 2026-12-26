@@ -89,7 +89,10 @@ enum TextOverFaceCheck {
         }
         guard !items.isEmpty else { return [] }
         let times = sampleTimes(visible)
-        let graph = try await CompositionBuilder().build(request, pictureOnly: true)
+        // Without the clip's graphics: the check looks for the speaker, and graphics not drawn yet never stop it (review 4b, 11).
+        var camera = request
+        camera.scene = nil
+        let graph = try await CompositionBuilder().build(camera, pictureOnly: true)
         let capturer = try ClipStillCapturer(graph)
         // Two items never share a key: an effect is its id and the captions their own case, so no id can collide with them.
         let kinds = Dictionary(items.map { ($0.key, $0.kind) }, uniquingKeysWith: { first, _ in first })

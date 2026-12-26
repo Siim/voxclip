@@ -42,8 +42,12 @@ struct SceneExportProofTests {
         let before = Self.startedCount
         let killed = Mutex<[Int32]>([])
         let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        // Once the first chunk is written (its two layers) and before the last: the masks are made beside the drawing, so
+        // the progress alone no longer says which part is done.
+        let scenes = data.folder.appendingPathComponent("Cache/scenes", isDirectory: true)
+        let written: @Sendable () -> Int = { ((FileManager.default.enumerator(atPath: scenes.path)?.allObjects as? [String]) ?? []).filter { $0.hasSuffix(".vxsf") }.count }
         try await Self.export(request, to: out) { p in
-            guard p.phase == .preparing, let f = p.fraction, f > 0, f < 0.5, let pid = Self.started(since: before).last else { return }
+            guard p.phase == .preparing, (1..<4).contains(written()), let pid = Self.started(since: before).last else { return }
             let first = killed.withLock { k -> Bool in guard k.isEmpty else { return false }; k.append(pid); return true }
             if first { kill(pid, SIGKILL) }
         }

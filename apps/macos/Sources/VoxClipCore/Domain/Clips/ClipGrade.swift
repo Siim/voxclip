@@ -347,8 +347,9 @@ public enum ClipGrain {
     /// The per-frame hash `pcg(n ^ seed)`.
     public static func frameHash(_ index: UInt32) -> UInt32 { pcg(index ^ seed) }
 
-    /// The rendered frame index `floor(t·fps + 0.5)` for `t` seconds from the clip's start, so preview, export and the cover
-    /// agree and a paused frame's grain stands still.
+    /// The rendered frame index `floor(t·fps + 0.5)` for a time that already comes from a frame number (the compositor's
+    /// frame times), so preview, export and the cover agree and a paused frame's grain stands still. Any other time goes
+    /// through `RenderFrames.frame`, the frame that contains it.
     public static func frameIndex(renderedSeconds: Double, fps: Double) -> UInt32 {
         let index = (renderedSeconds * fps + 0.5).rounded(.down)
         guard index.isFinite, index >= 0 else { return 0 }

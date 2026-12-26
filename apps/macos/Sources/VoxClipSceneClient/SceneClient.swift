@@ -57,16 +57,23 @@ public final class SceneSession: Sendable {
         return String(decoding: d, as: UTF8.self)
     }
 
+    /// A session's folder, read once: `scene.json` too when the spec gives no data, or names the folder's digest, which
+    /// covers it.
+    package static func readFolder(_ spec: SceneSpec, limits: SceneLimits) async throws -> SceneFolder {
+        let url = spec.folder, readData = spec.sceneJSON == nil || spec.digest != nil
+        return try await offExecutor { try SceneFolder.read(url, limits: limits, readData: readData) }
+    }
+
     package static func open(_ spec: SceneSpec, helper: URL, limits: SceneLimits, check: Bool, extraArguments: [String],
                              extraSlots: Int = 0, folder given: SceneFolder? = nil, matchTries: Int = 3) async throws -> SceneSession {
         let lim = limits.clamped
         try validate(spec)
         try Task.checkCancellation()
         let folder: SceneFolder
-        if let given { folder = given } else {
-            let url = spec.folder, readData = spec.sceneJSON == nil
-            folder = try await offExecutor { try SceneFolder.read(url, limits: lim, readData: readData) }
-        }
+        if let given { folder = given } else { folder = try await readFolder(spec, limits: lim) }
+        // What was checked is what is drawn (review 4b, 1): the bytes read once here, the ones the helper gets, have the
+        // digest this drawing may use, or nothing starts.
+        if let expected = spec.digest, folder.digest != expected { throw SceneError.invalidFolder("it changed since VoxClip checked it.") }
         let json = try data(spec, folder: folder)
         try Task.checkCancellation()
 
