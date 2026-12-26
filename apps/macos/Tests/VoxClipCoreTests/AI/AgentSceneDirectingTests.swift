@@ -219,4 +219,50 @@ import VoxClipTestSupport
         #expect(!clock.outOfTime(started: start, at: start.addingTimeInterval(45 * 60 + 59)))
         #expect(clock.outOfTime(started: start, at: start.addingTimeInterval(45 * 60 + 60)))
     }
+
+    /// Review 5, cause 7 (finding 8): a directing request that finds a key at send time is refused and built again after the
+    /// key's own check and OK, as an ordinary request: without the scene tools, the run's results and the larger replies.
+    @Test func aDirectingRequestThatFindsAKeyGoesAgainWithoutTheSceneTools() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let holder = Mutex<ScriptedConnector?>(nil)
+            let (session, connector) = try Self.session([
+                (Self.guide, nil),
+                (Self.read, { @Sendable in
+                    let connector = holder.withLock { $0 }
+                    await connector?.setAuthMethod("api_key")
+                    throw AgentScenes.NeedsPlan()
+                }),
+                (Rows.done, nil),
+            ])
+            holder.withLock { $0 = connector }
+            await Rows.send(session, "Direct this clip.")
+            let requests = await connector.requests
+            try #require(requests.count == 3)
+            #expect(requests[1].system.contains("scene_guide") && requests[1].instruction.contains("scene_guide"))
+            #expect(!requests[2].system.contains("scene_guide") && !requests[2].instruction.contains("scene_guide"))
+            #expect(requests[2].maxOutputTokens == 4096)
+        }
+    }
+
+    /// Review 5, cause 7 (finding 8): a directing run resumed on a key, after its OK, starts an ordinary request without the
+    /// run's results, budget and tools.
+    @Test func aDirectingRunResumedOnAKeyIsAnOrdinaryRequest() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let holder = Mutex<ScriptedConnector?>(nil)
+            let (session, connector) = try Self.session([
+                (Self.guide, { @Sendable in
+                    let connector = holder.withLock { $0 }
+                    await connector?.setAuthMethod("api_key")
+                }),
+                (Self.read, nil), (Rows.done, nil),
+            ])
+            holder.withLock { $0 = connector }
+            await Rows.send(session, "Direct this clip.")
+            let requests = await connector.requests
+            try #require(requests.count >= 2)
+            #expect(!requests[1].system.contains("scene_guide") && !requests[1].instruction.contains("scene_guide"))
+            #expect(requests.dropFirst().allSatisfy { $0.maxOutputTokens == 4096 })
+            #expect(requests.count == 3, "an ordinary run goes on to its end")
+        }
+    }
 }

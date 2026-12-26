@@ -16,6 +16,11 @@ public enum AgentScenes {
     package static var onTokenBilledConnectors: Bool { tokenBilledOverride ?? false }
     @TaskLocal package static var tokenBilledOverride: Bool?
 
+    /// The sign-in a connector found as it sent a request with the scene tools isn't a plan, and the tools aren't on for
+    /// keys (review 5, cause 7): the request doesn't go out, and the session builds it again, after the connector's check,
+    /// without them. An OK for ordinary chat on a key doesn't cover a directing run.
+    struct NeedsPlan: Error {}
+
     /// A directing run (one that asked for the guide, decision 6): its steps, its minutes (the time the app spends checking
     /// pages doesn't count, lead step 4), its reply size a step, and its looks at one clip's finished picture.
     package static let directingSteps = 40

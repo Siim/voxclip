@@ -225,6 +225,7 @@ public actor CLIConnector: LLMConnector {
             guard let billing = CLISignIn.agentChatBilling(method, connector: id), billing == .plan || request.agentChatKeyApproved else {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
+            if request.harnessConnection?.scenes == true, billing != .plan, !AgentScenes.onTokenBilledConnectors { throw AgentScenes.NeedsPlan() }
         }
         if request.claudeBudgetUSD != nil, id != .claudeCode || !detected.flags.contains("--max-budget-usd") {
             throw LLMError.cliTooOld(version: detected.version, missing: ["--max-budget-usd"])

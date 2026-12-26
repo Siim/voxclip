@@ -611,6 +611,18 @@ public enum BillingRecency {
         var lastStep: Int?
         /// The time the run may take, shared by its copies; a harness run's CLI process reads it while it waits.
         var sceneClock = AgentRunClock()
+
+        /// An ordinary run again, without what directing gave it: the results so far, the pictures waiting to go, and the
+        /// directing budget and clock (review 5, cause 7).
+        mutating func leaveDirecting() {
+            directing = false
+            results = []
+            images = []
+            waitingLooks = []
+            pageAttempts = 0
+            lastStep = nil
+            sceneClock = AgentRunClock()
+        }
     }
 
     nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
@@ -2464,6 +2476,7 @@ public enum BillingRecency {
             if !harness { try save(live.run.turn) }
             var index = 0
             var badReply = false
+            var recheck = false
             var continuedForSteering = false
             var carriedReply: AgentChatReply?
             while index < stepLimit(live.run) || live.run.feedback != nil && live.run.didMatchRetry {
@@ -2475,7 +2488,8 @@ public enum BillingRecency {
                     live.run.lastStep = index + 1
                     live.run.feedback = AgentScenes.outOfTime
                 }
-                let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
+                let checked: Status? = index > 0 || recheck ? heldBlocker(await preflight()) : nil
+                recheck = false
                 // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
                 // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
                 // approval (#112, #114 Y5, I8).
@@ -2494,6 +2508,9 @@ public enum BillingRecency {
                     try finish(live, status: blocker)
                     return
                 }
+                // A directing run goes on only while the check lists the scene tools; otherwise, resumed on a key or after a
+                // send that found one, its next request is an ordinary one (review 5, cause 7).
+                if live.run.directing, !sceneTools { live.run.leaveDirecting() }
                 // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for
                 // the next request (#114 H4). Only the steers taken here move the run: they aim the request being built, and
                 // reach the saved row only when it crosses the connector gate (r19 W1). A pending steer changes nothing.
@@ -2565,6 +2582,13 @@ public enum BillingRecency {
                     guard !live.stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
+                } catch is AgentScenes.NeedsPlan {
+                    // The connector found a key as it sent the scene tools: the request goes again, after a new check,
+                    // without them (review 5, cause 7).
+                    guard !live.stopping, !Task.isCancelled else { break }
+                    sceneTools = false
+                    recheck = true
+                    continue
                 } catch LLMError.invalidOutput(let reason) {
                     guard !live.stopping, !Task.isCancelled else { break }
                     if harness || badReply { throw LLMError.invalidOutput(reason: reason) }
