@@ -126,7 +126,7 @@ struct ScenePlaybackMeasureTests {
             _ = scene.image(.front, frame: n, output: size)
             layers.append(Date().timeIntervalSince(started) * 1000)
             let asked = Date()
-            _ = try scene.person(at: Double(n) / 30)
+            _ = try scene.person(atEdited: Double(n) / 30)
             person.append(Date().timeIntervalSince(asked) * 1000)
         }
         func p90(_ v: [Double]) -> Double { let s = v.sorted(); return s.isEmpty ? 0 : s[s.count * 9 / 10] }

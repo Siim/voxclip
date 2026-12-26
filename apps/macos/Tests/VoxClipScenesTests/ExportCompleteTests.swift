@@ -73,6 +73,20 @@ struct SceneExportCompleteTests {
         #expect(built.frame(at: at, size: Self.size) == 40, "drawn and kept: \(built.problem ?? "")")
     }
 
+    /// A folder that comes back between the composition and its drawing (second review, B), with `under`: the export
+    /// opens the person's masks anyway, so the speaker stays in front of the graphic instead of under it.
+    @Test func aFolderThatComesBackKeepsThePersonsMask() async throws {
+        let fresh = try Self.data()
+        var late = try await SceneCompositeTests.request(layers: [.under, .front], dataFolder: fresh)
+        late.sourceContentKey = String(repeating: "8", count: 64)
+        let folder = try #require(late.scene).folder, away = folder.appendingPathExtension("away")
+        try FileManager.default.moveItem(at: folder, to: away)
+        let built = try #require(try await SceneFrames.make(late))
+        try FileManager.default.moveItem(at: away, to: folder)
+        try await built.prepare()
+        guard case .mask = try built.person(atEdited: 1.5) else { Issue.record("no mask: the graphic would cover the speaker"); return }
+    }
+
     /// The chat's finished frames draw what the cache lacks, as a marked frame does (review 4b, 11): with a cold cache the
     /// frame inside a beat has its graphic, from an export's render and from a preview's.
     @Test func theChatsFinishedFrameDrawsWhatItLacks() async throws {

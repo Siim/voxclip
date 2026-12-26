@@ -37,6 +37,8 @@ import Testing
         "Sources/VoxClipMedia/Pipeline/MediaReadQueue.swift": "the helper itself",
         "Sources/VoxClipMedia/Pipeline/ExportSampleReader.swift":
             "the exporter's pumps pull in a Task(executorPreference:) on their own per-pump queue, with their own stop handling",
+        "Sources/VoxClipMedia/PersonMask/Recording.swift":
+            "the person mask decodes on its store's own decode queue, a few pictures ahead of the Vision queues",
     ]
 
     /// Reader pulls in `source` that hold the calling thread: `copyNextSampleBuffer`, or a provider's own `next()`.
