@@ -52,17 +52,20 @@ public struct ScenePersonNote: Sendable, Equatable {
     /// The page's size: the boxes are in its pixels, x, y, width and height from the top left.
     public let page: PixelSize
     public let face: [Int]?
-    /// The largest one or two areas free of the person, the face and the captions' place.
-    public let free: [[Int]]
+    /// The largest one or two areas beside the person, clear of the face and the captions' place: room for any layer.
+    public let beside: [[Int]]
+    /// The largest one or two areas graphics in front may cover: over the hair and the body, never the face from the chin to
+    /// the hairline, the captions' rows, or the bands the platform's own buttons cover (`CaptionSafeZones`).
+    public let over: [[Int]]
     /// Of what `under` and `behind` draw, the share the person hides.
     public let hidden: Double?
     /// Of the eyes and mouth, and of the forehead, the share `front` covers.
     public let overFace: Double?
     public let overForehead: Double?
 
-    public init(beat: String?, name: String?, seconds: Double, page: PixelSize, face: [Int]?, free: [[Int]], hidden: Double?,
-                overFace: Double?, overForehead: Double?) {
-        self.beat = beat; self.name = name; self.seconds = seconds; self.page = page; self.face = face; self.free = free
+    public init(beat: String?, name: String?, seconds: Double, page: PixelSize, face: [Int]?, beside: [[Int]], over: [[Int]],
+                hidden: Double?, overFace: Double?, overForehead: Double?) {
+        self.beat = beat; self.name = name; self.seconds = seconds; self.page = page; self.face = face; self.beside = beside; self.over = over
         self.hidden = hidden; self.overFace = overFace; self.overForehead = overForehead
     }
 }
@@ -185,10 +188,10 @@ extension SceneTools {
             let beat = quoted(note.name ?? note.beat ?? "")
             var lines: [String] = []
             if let hidden = note.hidden, hidden > hiddenLimit {
-                lines.append("Beat \(beat): the person hides \(Int((hidden * 100).rounded()))% of the words behind them. In a close shot put them in front, in the free area.")
+                lines.append("Beat \(beat): the person hides \(Int((hidden * 100).rounded()))% of the words behind them. In a close shot put them in front, in an over area.")
             }
             if let over = note.overFace, over >= TextOverFace.coverLimit {
-                lines.append("Beat \(beat): the graphics in front cover \(Int((over * 100).rounded()))% of the eyes and mouth. Move them into the free area.")
+                lines.append("Beat \(beat): the graphics in front cover \(Int((over * 100).rounded()))% of the eyes and mouth. Move them into a beside or over area.")
             } else if let over = note.overForehead, over >= foreheadLimit {
                 lines.append("Beat \(beat): the graphics in front cover the forehead. Above or beside the head reads better.")
             }
@@ -201,7 +204,8 @@ extension SceneTools {
         .array(notes.map { note in
             var fields: [String: JSONValue] = ["seconds": .number((note.seconds * 100).rounded() / 100),
                                                "page": .array([.number(Double(note.page.width)), .number(Double(note.page.height))]),
-                                               "free": .array(note.free.map { .array($0.map { .number(Double($0)) }) })]
+                                               "beside": .array(note.beside.map { .array($0.map { .number(Double($0)) }) }),
+                                               "over": .array(note.over.map { .array($0.map { .number(Double($0)) }) })]
             if let beat = note.beat { fields["beat"] = .string(beat) }
             if let face = note.face { fields["face"] = .array(face.map { .number(Double($0)) }) }
             if let hidden = note.hidden { fields["hiddenBehind"] = .number((hidden * 100).rounded() / 100) }

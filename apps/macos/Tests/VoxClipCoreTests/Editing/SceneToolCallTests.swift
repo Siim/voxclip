@@ -116,20 +116,21 @@ import VoxClipTestSupport
     @Test func theAnswerSaysWhereThePersonIs() async throws {
         let page = PixelSize(width: 1080, height: 1920)
         let notes = [ScenePersonNote(beat: "hours", name: "Hours saved", seconds: 2.5, page: page, face: [300, 400, 480, 560],
-                                     free: [[40, 40, 1000, 300], [40, 1500, 1000, 300]], hidden: 0.91, overFace: 0.4, overForehead: nil),
-                     ScenePersonNote(beat: "chart", name: nil, seconds: 4, page: page, face: nil, free: [], hidden: 0.2, overFace: nil, overForehead: 0.5)]
+                                     beside: [[40, 40, 1000, 300]], over: [[0, 1220, 1080, 180], [0, 240, 170, 960]], hidden: 0.91, overFace: 0.4, overForehead: nil),
+                     ScenePersonNote(beat: "chart", name: nil, seconds: 4, page: page, face: nil, beside: [], over: [], hidden: 0.2, overFace: nil, overForehead: 0.5)]
         let host = Host(person: notes), project = try Self.project()
         let answer = try await Self.call(.writeScene, Self.page, project, host)
         let check = answer.result[ai: "check"].aiString ?? ""
         #expect(check.hasPrefix(SceneTools.pageNotice + "\n9:16: Passes.\n"))
-        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the person hides 91% of the words behind them. In a close shot put them in front, in the free area."))
-        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the graphics in front cover 40% of the eyes and mouth. Move them into the free area."))
+        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the person hides 91% of the words behind them. In a close shot put them in front, in an over area."))
+        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the graphics in front cover 40% of the eyes and mouth. Move them into a beside or over area."))
         #expect(check.contains("Beat \u{201C}chart\u{201D}: the graphics in front cover the forehead. Above or beside the head reads better."))
         #expect(!check.contains("hides 20%"), "what the person hides under 60 % is no note")
         #expect(answer.result[ai: "person"].aiArray.first == .object([
             "beat": .string("hours"), "seconds": .number(2.5), "page": .array([.number(1080), .number(1920)]),
             "face": .array([300, 400, 480, 560].map { .number($0) }),
-            "free": .array([[40, 40, 1000, 300], [40, 1500, 1000, 300]].map { .array($0.map { .number($0) }) }), "hiddenBehind": .number(0.91)]))
+            "beside": .array([[40.0, 40, 1000, 300]].map { .array($0.map { .number($0) }) }),
+            "over": .array([[0.0, 1220, 1080, 180], [0, 240, 170, 960]].map { .array($0.map { .number($0) }) }), "hiddenBehind": .number(0.91)]))
         let before = try await Self.call(.readScene, .object(["clipId": .string("clip-two")]), project, host)
         #expect(before.result[ai: "scene"] == .null && before.result[ai: "person"].aiArray.count == 2)
     }

@@ -96,8 +96,31 @@ import VoxClipSceneClient
         #expect((above.overFace ?? 1) < TextOverFace.coverLimit)
         // A cell is free under a tenth covered, so the person's edge may reach into a free area by less than one cell.
         let core = Rect(x: person.x + 0.04, y: 0, width: person.width - 0.08, height: 1)
-        #expect(!above.free.isEmpty)
-        for area in above.free { #expect(!Self.overlaps(area, core) && !Self.overlaps(area, features), "\(area)") }
+        #expect(!above.beside.isEmpty)
+        for area in above.beside { #expect(!Self.overlaps(area, core) && !Self.overlaps(area, features), "\(area)") }
+    }
+
+    /// The lead's step 4 review: graphics in front may cover the hair and the body, so `over` leaves out only the face from
+    /// the chin to the hairline, the captions' rows across the frame and 9:16's platform bands (the top 12% and the bottom
+    /// 22%, as the export check takes them for titles). It offers the band under the chin first, the room a close shot has,
+    /// before a strip beside the face.
+    @Test func theOverAreasLeaveOutOnlyTheFaceTheCaptionsAndTheButtons() {
+        let size = CGSize(width: 540, height: 960)
+        // A close shot: the hairline just under the platform's top band, the chin at 0.53.
+        let face = Rect(x: 0.1, y: 0.18, width: 0.8, height: 0.35), features = Rect(x: 0.3, y: 0.3, width: 0.4, height: 0.2)
+        let captions = Rect(x: 0.42, y: 0.70, width: 0.16, height: 0.04)
+        let over = ScenePersonNotes.overAreas(face: face, features: features, captions: captions, size: size)
+        let blocked = [Rect(x: 0.1, y: 0.18, width: 0.8, height: 0.35),     // the face from the hairline to the chin
+                       Rect(x: 0, y: 0.70, width: 1, height: 0.04),         // the captions' rows
+                       Rect(x: 0, y: 0, width: 1, height: 0.12), Rect(x: 0, y: 0.78, width: 1, height: 0.22)]
+        #expect(!over.isEmpty)
+        for area in over {
+            for place in blocked { #expect(!Self.overlaps(area, place), "\(area) reaches \(place)") }
+        }
+        let first = over.first
+        #expect((first?.y ?? 0) >= 0.53 && (first?.width ?? 0) > 0.8, "the band under the chin comes first: \(over)")
+        #expect(ScenePersonNotes.overAreas(face: nil, features: nil, captions: nil, size: size).first == Rect(x: 0, y: 6.0 / 48, width: 1, height: 31.0 / 48),
+                "without a face or captions, the frame between the bands, on the 48-cell grid")
     }
 
     // MARK: The look's grey cards

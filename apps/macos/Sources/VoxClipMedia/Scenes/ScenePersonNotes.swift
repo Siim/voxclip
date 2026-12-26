@@ -12,13 +12,19 @@ enum ScenePersonNotes {
     static let edge = 480
     /// The grid the free areas are found on, in cells along the long edge.
     static let cells = 48
+    /// The forehead: a band above the eyes and mouth, this share of their height.
+    static let foreheadShare = 0.55
 
     struct Measured: Equatable {
         var face: ClipEffect.Rect?
         var hidden: Double?
         var overFace: Double?
         var overForehead: Double?
-        var free: [ClipEffect.Rect]
+        /// Beside the person: free of the mask, the face's features and the captions' place.
+        var beside: [ClipEffect.Rect]
+        /// What graphics in front may cover: free of the face from the chin to the hairline, the captions' rows and the
+        /// platform's bands, over the person or not.
+        var over: [ClipEffect.Rect] = []
     }
 
     /// One picture's plane: the alpha of a layer, or the person's mask, 0 to 1, row 0 at the top.
@@ -61,7 +67,7 @@ enum ScenePersonNotes {
                 }
             }
         }
-        var measured = Measured(face: face, hidden: nil, overFace: nil, overForehead: nil, free: [])
+        var measured = Measured(face: face, hidden: nil, overFace: nil, overForehead: nil, beside: [])
         if let back, let mask {
             var drawn: Float = 0, covered: Float = 0
             for i in back.values.indices where back.values[i] > 0.05 { drawn += back.values[i]; covered += back.values[i] * mask.values[i] }
@@ -69,11 +75,12 @@ enum ScenePersonNotes {
         }
         if let front, let features {
             measured.overFace = share(front, in: features)
-            let forehead = ClipEffect.Rect(x: features.x, y: max(0, features.y - features.height * 0.55),
-                                           width: features.width, height: min(features.y, features.height * 0.55))
+            let forehead = ClipEffect.Rect(x: features.x, y: max(0, features.y - features.height * foreheadShare),
+                                           width: features.width, height: min(features.y, features.height * foreheadShare))
             if forehead.height > 0 { measured.overForehead = share(front, in: forehead) }
         }
-        measured.free = freeAreas(mask: mask, blocked: [features, frame.captions].compactMap { $0 }, size: size)
+        measured.beside = freeAreas(mask: mask, blocked: [features, frame.captions].compactMap { $0 }, size: size)
+        measured.over = overAreas(face: face, features: features, captions: frame.captions, size: size)
         return measured
     }
 
@@ -89,7 +96,7 @@ enum ScenePersonNotes {
 
     /// The largest rectangle of cells free of the person (under a tenth of a cell covered) and of the `blocked` places,
     /// then the largest beside it when it is at least a twentieth of the frame; normalized from the top left.
-    static func freeAreas(mask: Plane?, blocked: [ClipEffect.Rect], size: CGSize) -> [ClipEffect.Rect] {
+    static func freeAreas(mask: Plane?, blocked: [ClipEffect.Rect], size: CGSize, squarest: Bool = false) -> [ClipEffect.Rect] {
         let columns = size.width >= size.height ? cells : max(1, Int((Double(cells) * size.width / size.height).rounded()))
         let rows = size.height >= size.width ? cells : max(1, Int((Double(cells) * size.height / size.width).rounded()))
         var free = [[Bool]](repeating: [Bool](repeating: true, count: columns), count: rows)
@@ -103,7 +110,7 @@ enum ScenePersonNotes {
         }
         var areas: [ClipEffect.Rect] = []
         for _ in 0..<2 {
-            guard let best = largest(free), best.width * best.height > 0 else { break }
+            guard let best = largest(free, squarest: squarest), best.width * best.height > 0 else { break }
             let rect = ClipEffect.Rect(x: Double(best.x) / Double(columns), y: Double(best.y) / Double(rows),
                                        width: Double(best.width) / Double(columns), height: Double(best.height) / Double(rows))
             if !areas.isEmpty, rect.width * rect.height < 0.05 { break }
@@ -111,6 +118,26 @@ enum ScenePersonNotes {
             for row in best.y..<(best.y + best.height) { for column in best.x..<(best.x + best.width) { free[row][column] = false } }
         }
         return areas
+    }
+
+    /// Where graphics in front may go (lead, step 4 review): over the hair and the body too, never on the face from the chin
+    /// to the hairline (the face, and the forehead band above the eyes), the captions' rows across the frame, or the bands
+    /// the platform's own buttons cover in this shape, as the export check takes them for titles (`CaptionSafeZones`).
+    /// The one or two areas that hold the largest square, so a strip beside the face doesn't come before the room under it.
+    static func overAreas(face: ClipEffect.Rect?, features: ClipEffect.Rect?, captions: ClipEffect.Rect?, size: CGSize) -> [ClipEffect.Rect] {
+        var blocked: [ClipEffect.Rect] = []
+        let parts = [face, features].compactMap { $0 }
+        if let left = parts.map(\.x).min(), let right = parts.map({ $0.x + $0.width }).max(),
+           let chin = parts.map({ $0.y + $0.height }).max(), var hairline = parts.map(\.y).min() {
+            if let features { hairline = min(hairline, max(0, features.y - features.height * foreheadShare)) }
+            blocked.append(.init(x: left, y: hairline, width: right - left, height: chin - hairline))
+        }
+        // Captions change width from word to word but keep their rows.
+        if let captions { blocked.append(.init(x: 0, y: captions.y, width: 1, height: captions.height)) }
+        for band in CaptionSafeZones.bands(width: Int(size.width), height: Int(size.height)) {
+            blocked.append(.init(x: 0, y: band.edge == .top ? 0 : 1 - band.fraction, width: 1, height: band.fraction))
+        }
+        return freeAreas(mask: nil, blocked: blocked, size: size, squarest: true)
     }
 
     static func overlaps(_ a: ClipEffect.Rect, _ b: ClipEffect.Rect) -> Bool {
@@ -126,8 +153,10 @@ enum ScenePersonNotes {
         return sum / Float((x1 - x0) * (y1 - y0))
     }
 
-    /// The largest all-true rectangle in `grid`, by the histogram method: its cell, width and height.
-    static func largest(_ grid: [[Bool]]) -> (x: Int, y: Int, width: Int, height: Int)? {
+    /// The largest all-true rectangle in `grid`, by the histogram method: its cell, width and height. `squarest` ranks by
+    /// the largest square a rectangle holds first, then by its area.
+    static func largest(_ grid: [[Bool]], squarest: Bool = false) -> (x: Int, y: Int, width: Int, height: Int)? {
+        func score(_ width: Int, _ height: Int) -> Int { squarest ? min(width, height) * 1_000_000 + width * height : width * height }
         guard let columns = grid.first?.count, columns > 0 else { return nil }
         var heights = [Int](repeating: 0, count: columns)
         var best: (x: Int, y: Int, width: Int, height: Int)?
@@ -141,7 +170,7 @@ enum ScenePersonNotes {
                     let h = heights[top]
                     let left = stack.last.map { $0 + 1 } ?? 0
                     let width = column - left
-                    if h > 0, width * h > (best.map { $0.width * $0.height } ?? 0) { best = (left, row - h + 1, width, h) }
+                    if h > 0, score(width, h) > (best.map { score($0.width, $0.height) } ?? 0) { best = (left, row - h + 1, width, h) }
                 }
                 stack.append(column)
             }

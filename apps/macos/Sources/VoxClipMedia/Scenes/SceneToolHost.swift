@@ -61,7 +61,7 @@ public enum SceneToolHost {
                  Int((rect.width * Double(page.width)).rounded()), Int((rect.height * Double(page.height)).rounded())]
             }
             notes.append(.init(beat: probe.beat, name: probe.name, seconds: still.renderedTime.seconds, page: page,
-                               face: measured.face.map(box), free: measured.free.map(box), hidden: measured.hidden,
+                               face: measured.face.map(box), beside: measured.beside.map(box), over: measured.over.map(box), hidden: measured.hidden,
                                overFace: measured.overFace, overForehead: measured.overForehead))
         }
         return withExtendedLifetime(graph) { notes }

@@ -180,7 +180,8 @@ import VoxClipTestSupport
         for rule in ["Look at where the person is before you lay anything out: read_scene gives the face and the free areas",
                      "Nothing on the eyes, nose, mouth or forehead.", "Every beat has one movement that means something",
                      "Then it rests before it leaves.", "No boxes, borders or gradients that say nothing.",
-                     "at most two type sizes in it", "Something that stays on screen across beats is a beat of its own."] {
+                     "at most two type sizes in it", "Something that stays on screen across beats is a beat of its own.",
+                     "Graphics in front may also use the `over` areas; in a close shot that is where the room is."] {
             #expect(rules.contains(rule), "\(rule)")
         }
         #expect(rules.utf8.count <= 3_000)

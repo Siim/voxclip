@@ -124,8 +124,8 @@ struct SceneToolHostTests {
         #expect(abs(note.seconds - 1.5) < 0.05)
         let face = try #require(note.face)
         let top = try #require(note.hidden)
-        #expect(!note.free.isEmpty)
-        for area in note.free {
+        #expect(!note.beside.isEmpty && !note.over.isEmpty)
+        for area in note.beside + note.over {
             #expect(area[0] >= face[0] + face[2] || face[0] >= area[0] + area[2] || area[1] >= face[1] + face[3] || face[1] >= area[1] + area[3],
                     "free area \(area) is off the face \(face)")
         }
