@@ -223,8 +223,10 @@ final class LeasedPlayerItem: AVPlayerItem {
         let time = min(request.timeline.duration, max(0, editedTime))
         self.editedTime = time
         let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.1, preferredTimescale: 600)
-        let rendered = CMTime(seconds: request.speedTiming.rendered(time), preferredTimescale: Int32(request.timeline.sampleRate))
-        let finished = await seekPlayer(to: rendered, tolerance: tolerance)
+        // A whole sample, without CMTime's mark that it was rounded: at a speed other than 1, AVPlayer played on from some
+        // marked times (0.5 s at 1.1×) with the sound alone and the picture frozen.
+        let rounded = CMTime(seconds: request.speedTiming.rendered(time), preferredTimescale: Int32(request.timeline.sampleRate))
+        let finished = await seekPlayer(to: CMTime(value: rounded.value, timescale: rounded.timescale), tolerance: tolerance)
         guard finished, current == seekRevision, player.currentItem === item, !Task.isCancelled else { return false }
         self.editedTime = time
         continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
