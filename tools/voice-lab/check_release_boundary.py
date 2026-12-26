@@ -117,11 +117,13 @@ for enabled in [false, true] {
     flags = [compiler, "-typecheck", "-swift-version", "6", "-package-name", "macos", "-sdk", sdk,
              "-target", platform.machine() + "-apple-macosx26.0", "-I", str(bin_path),
              "-I", str(bin_path / "Modules"), "-F", str(bin_path), "-F", str(bin_path / "PackageFrameworks")]
-    maps = sorted(build_path.rglob("*OnnxRuntimeBindings*.modulemap"))
-    maps += sorted(build_path.glob("**/OnnxRuntimeBindings.build/module.modulemap"))
-    if maps:
-        selected = next((item for item in maps if "GeneratedModuleMaps" in item.parts), maps[0])
-        flags += ["-Xcc", "-fmodule-map-file=" + str(selected)]
+    # The C and Objective-C modules VoxClipMedia is built on; Xcode 26 and 27 write their maps to different places.
+    for module in ["OnnxRuntimeBindings", "CSceneShim"]:
+        maps = sorted(build_path.rglob("*" + module + "*.modulemap"))
+        maps += sorted(build_path.glob("**/" + module + ".build/module.modulemap"))
+        if maps:
+            selected = next((item for item in maps if "GeneratedModuleMaps" in item.parts), maps[0])
+            flags += ["-Xcc", "-fmodule-map-file=" + str(selected)]
     header = """import Foundation
 import VoxClipCore
 @_spi(Testing) import VoxClipMedia

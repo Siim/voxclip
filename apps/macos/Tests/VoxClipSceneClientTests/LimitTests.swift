@@ -48,9 +48,11 @@ import AppKit
         #expect("\(hang.failure!)".contains("clock time"), "the backstop says it is not a processor-time limit")
     }
 
-    /// A page that allocates without end, synchronously or in timers: stopped at the 1.5 GB limit.
+    /// A page that allocates without end, synchronously or in timers: stopped at the 1.5 GB limit. With more processor
+    /// time than an app gives a seek: a hosted runner used its second before the page held that much.
     @Test(arguments: ["memory", "memory-async"]) func memoryLimit(mode: String) async throws {
-        let s = try await runaway(mode)
+        var l = SceneLimits.standard; l.seek = .seconds(10)
+        let s = try await runaway(mode, limits: l)
         let web = s.watchedProcesses
         do {
             try await s.render(frame: 1, layer: .front, into: makeBuffer())
@@ -116,14 +118,15 @@ import AppKit
     }
 
     /// A ready that never resolves uses no processor time: the wall-clock backstop (6x ready) ends it.
+    /// The limit is lowered to keep it short, but not under what opening a page costs a hosted runner (more than 0.4 s).
     @Test func readyThatNeverResolvesTimesOut() async throws {
-        var l = SceneLimits.standard; l.ready = .milliseconds(400)
+        var l = SceneLimits.standard; l.ready = .seconds(1)
         let t0 = Date()
-        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: 2.4)) {
+        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: 6)) {
             _ = try await SceneSession.open(SceneSpec(folder: Fixture.page("never"), width: 1080, height: 1920, frameCount: 1, layers: [.front]),
                                             helper: Fixture.helper, limits: l)
         }
-        #expect(Date().timeIntervalSince(t0) < 4)
+        #expect(Date().timeIntervalSince(t0) < 9)
     }
 
     /// The helper crashes in the middle of an export; the next session starts clean.
@@ -139,7 +142,8 @@ import AppKit
             Issue.record("the export should have failed")
         } catch let e as SceneError {
             guard case .helperCrashed(let why) = e else { Issue.record("wrong error \(e)"); return }
-            #expect(why.contains("SIGABRT"), "\(why)")
+            // Whichever the client sees first: the helper's end, or its pipe closing.
+            #expect(why.contains("SIGABRT") || why.contains("its request pipe closed"), "\(why)")
         }
         #expect(got >= 40 && got < 200)
         #expect(!s.core.frames.isMapped)
