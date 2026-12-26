@@ -6,6 +6,8 @@ import VoxClipCore
 @testable import VoxClipMedia
 import VoxClipSceneClient
 
+// The drawer's log, its helpers' numbers and the controller's test hooks are in test builds only (DEBUG).
+#if DEBUG
 /// A scene in the preview (scene plan 4b, step 4): the player keeps it through every kind of update, says what it lacks,
 /// draws after edits go quiet and only while paused, the playhead first, and shows a paused frame as soon as it is drawn.
 /// The recording is the composite tests' (made from an approved generated photo).
@@ -336,3 +338,4 @@ import VoxClipSceneClient
         print("preview build after an edit (load \(SceneDrawTests.load())): " + lines.joined(separator: "; "))
     }
 }
+#endif
