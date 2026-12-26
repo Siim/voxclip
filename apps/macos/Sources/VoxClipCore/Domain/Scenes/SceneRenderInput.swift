@@ -78,7 +78,7 @@ public struct SceneRenderInput: Sendable, Equatable {
     public static func madeFor(project: Project, clipID: String?, output: OutputSpec) -> [ClipShape] {
         guard let clipID, let scene = ProjectScenes.scene(of: clipID, in: project), scene.enabled else { return [] }
         if let shape = shape(of: output.size), scene.variant(for: shape) != nil { return [] }
-        return ClipShape.allCases.filter { scene.variant(for: $0) != nil }
+        return scene.shapes
     }
 
     /// Whether rendered frame `n` shows the scene.

@@ -32,4 +32,65 @@ import Testing
         let saved = try JSONProjectStore.encode(project)
         #expect(try JSONProjectStore.decode(saved).scenes.isEmpty, "saved without it, so it opens again")
     }
+
+    /// Adding, replacing, changing data, switching off and removing are each one change with its own Undo name; going
+    /// back is the project before, and a change that changes nothing is no change.
+    @Test func eachSceneEditIsOneChange() throws {
+        let golden = try Self.golden()
+        let scene = try #require(golden.scenes.first)
+        func apply(_ edit: SceneEdit, _ project: Project) throws -> (project: Project, undoName: String) { try ProjectScenes.apply(edit, to: project) }
+        // One word of the page's own text.
+        guard case .object(var portrait) = try #require(scene.variant(for: .portrait)), case .array(var beats) = try #require(portrait["beats"]),
+              case .object(var intro) = beats[0] else { Issue.record("the golden variant changed"); return }
+        intro["text"] = .string("WE DID IT")
+        beats[0] = .object(intro)
+        portrait["beats"] = .array(beats)
+        let word = try apply(.setVariant(clipId: "clip-main", shape: .portrait, data: .object(portrait)), golden)
+        #expect(word.undoName == "Change graphics")
+        var expected = golden
+        expected.scenes[0].variants["9:16"] = .object(portrait)
+        #expect(word.project == expected, "only the variant changed")
+        let off = try apply(.setEnabled(clipId: "clip-main", enabled: false), golden)
+        #expect(off.undoName == "Turn graphics off" && off.project.scenes[0].enabled == false)
+        #expect(try apply(.setEnabled(clipId: "clip-main", enabled: true), golden).project == golden, "no change")
+        let removed = try apply(.remove(clipId: "clip-main"), golden)
+        #expect(removed.undoName == "Remove graphics" && removed.project.scenes.isEmpty)
+        let added = try apply(.add(scene), removed.project)
+        #expect(added.undoName == "Add graphics" && added.project == golden)
+        var other = scene
+        other.title = "Another page"
+        other.variants.removeValue(forKey: "16:9")
+        let replaced = try apply(.replace(other), golden)
+        #expect(replaced.undoName == "Replace graphics" && replaced.project.scenes == [other])
+        #expect(try apply(.setVariant(clipId: "clip-main", shape: .landscape, data: nil), golden).project.scenes[0].shapes == [.portrait])
+        // The second clip can have one too, and the file keeps both.
+        var second = scene
+        second.id = "scene-2"; second.clipId = "clip-two"
+        second.beats = [ProjectScene.Beat(id: "intro", name: "Again", firstWordId: "w5", lastWordId: "w6")]
+        let both = try apply(.add(second), golden).project
+        #expect(try JSONProjectStore.decode(JSONProjectStore.encode(both)).scenes == [scene, second])
+    }
+
+    @Test func aSceneEditThatCantBeMadeSaysWhy() throws {
+        let golden = try Self.golden()
+        let scene = try #require(golden.scenes.first)
+        func refusal(_ edit: SceneEdit) -> String? {
+            do { _ = try ProjectScenes.apply(edit, to: golden); return nil } catch let refusal as SceneEditRefusal { return refusal.copy } catch { return "\(error)" }
+        }
+        #expect(refusal(.add(scene)) == "This clip has graphics already.")
+        #expect(refusal(.remove(clipId: "clip-two")) == "This clip has no graphics.")
+        var nowhere = scene
+        nowhere.clipId = "clip-gone"
+        #expect(refusal(.add(nowhere)) == "There is no such clip.")
+        var unknown = scene
+        unknown.clipId = "clip-two"
+        unknown.beats[0].lastWordId = "w99"
+        #expect(refusal(.add(unknown)) == "The beat \u{201C}The opening line\u{201D} names a word this project doesn't have.")
+        var twin = scene
+        twin.clipId = "clip-two"
+        #expect(refusal(.add(twin)) == "These graphics can't be kept in the project: scenes/1: duplicate scene id.")
+        let heavy = JSONValue.object(["text": .string(String(repeating: "x", count: ProjectScenes.maximumVariantWeight))])
+        #expect(refusal(.setVariant(clipId: "clip-main", shape: .square, data: heavy))?.hasPrefix("These graphics can't be kept in the project: scenes/0/variants/1:1") == true,
+                "\(String(describing: refusal(.setVariant(clipId: "clip-main", shape: .square, data: heavy))))")
+    }
 }
