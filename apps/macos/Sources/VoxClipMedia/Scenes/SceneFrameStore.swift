@@ -18,7 +18,8 @@ public enum SceneStoredFrame: Sendable, Equatable {
 /// holds everything that changes a pixel (`SceneFrameKey`). Preview, stills and export only read it.
 ///
 /// Thread safety: reads may come from any thread (the compositor's queue among them) while chunks are written; a chunk
-/// appears only by an atomic link of a finished file. Eviction never removes a key that is `retain`ed.
+/// appears only by an atomic link of a finished file. Eviction never removes a key that is `retain`ed: the leases are the
+/// folder's `CacheKeyRegistry`, shared by every store of `Cache/scenes` in the process, as the recordings' entries are.
 public final class SceneFrameStore: Sendable {
     public static let framesPerFile = 30
     public static let folderName = "scenes"
@@ -34,7 +35,6 @@ public final class SceneFrameStore: Sendable {
     public let codec: Codec
     private let state = Mutex(State())
     private struct State {
-        var retained: [String: Int] = [:]
         /// The most recently read chunk files, mapped.
         var open: [String: Data] = [:]
         var order: [String] = []
@@ -56,17 +56,16 @@ public final class SceneFrameStore: Sendable {
 
     // MARK: In use
 
-    /// Keeps `key` from eviction until the returned lease ends (an open project's preview or export needs it).
-    public func retain(_ key: String) -> SceneFrameLease {
-        state.withLock { $0.retained[key, default: 0] += 1 }
+    /// The keys in use in this folder, shared with every other store of it in the process.
+    public var keysInUse: CacheKeyRegistry { CacheKeyRegistry.shared(cache: root) }
+
+    /// Keeps `key` from eviction until the lease is released or dropped (a preview, a still or an export needs it).
+    public func retain(_ key: String) -> CacheKeyLease {
+        let lease = keysInUse.leaseNow(key)
         touch(key)
-        return SceneFrameLease { [weak self] in
-            self?.state.withLock { s in
-                if let n = s.retained[key], n > 1 { s.retained[key] = n - 1 } else { s.retained.removeValue(forKey: key) }
-            }
-        }
+        return lease
     }
-    public func isRetained(_ key: String) -> Bool { state.withLock { $0.retained[key] != nil } }
+    public func isRetained(_ key: String) -> Bool { keysInUse.isLeased(key) }
 
     /// Marks `key` as used now (its folder's modification time), at most once a minute.
     public func touch(_ key: String, now: Date = Date()) {
@@ -156,16 +155,21 @@ public final class SceneFrameStore: Sendable {
         return dated.map(\.key)
     }
 
-    /// Removes whole keys, least recently used first, until the drawn frames fit `limitBytes`; never a retained key.
+    /// Removes whole keys, least recently used first, until the drawn frames fit `limitBytes`; never a retained key, and
+    /// a lease asked for while its key is being removed waits until it is gone (`CacheKeyRegistry`). Passes take turns.
     /// Returns the keys removed. Leftover temporaries older than an hour go too.
     @discardableResult
-    public func evict(limitBytes: Int64 = SceneFrameStore.defaultLimitBytes) -> [String] {
+    public func evict(limitBytes: Int64 = SceneFrameStore.defaultLimitBytes) async -> [String] {
+        let registry = keysInUse
+        await registry.beginEviction()
+        defer { registry.endEviction() }
         let keys = keys()
         let sizes = Dictionary(uniqueKeysWithValues: keys.map { ($0, Self.size(folder($0))) })
         var total = sizes.values.reduce(0, +), removed: [String] = []
         for key in keys {
             removeStaleTemporaries(key)
-            guard total > max(0, limitBytes), !isRetained(key) else { continue }
+            guard total > max(0, limitBytes), registry.claim(key, unless: []) else { continue }
+            defer { registry.endClaim() }
             let prefix = folder(key).path + "/"
             if (try? FileManager.default.removeItem(at: folder(key))) != nil {
                 total -= sizes[key] ?? 0; removed.append(key)
@@ -194,17 +198,6 @@ public final class SceneFrameStore: Sendable {
         }
         return total
     }
-}
-
-/// Ends a `SceneFrameStore.retain` once (also when it is dropped).
-public final class SceneFrameLease: Sendable {
-    private let release: Mutex<(@Sendable () -> Void)?>
-    init(_ release: @escaping @Sendable () -> Void) { self.release = Mutex(release) }
-    public func end() {
-        let pending = release.withLock { value -> (@Sendable () -> Void)? in let taken = value; value = nil; return taken }
-        pending?()
-    }
-    deinit { end() }
 }
 
 /// The chunk file: a header, one entry per frame, then the payloads.

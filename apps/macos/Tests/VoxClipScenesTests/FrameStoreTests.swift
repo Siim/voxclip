@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import VoxClipMedia
+import VoxClipCore
 import VoxClipSceneClient
 
 /// The cache's files without a page (scene plan 4b, decision 1): lossless, one file per 30 frames and layer, written
@@ -99,7 +100,7 @@ import VoxClipSceneClient
         }
     }
 
-    @Test func evictionTakesTheLeastRecentlyUsedAndNeverOneInUse() throws {
+    @Test func evictionTakesTheLeastRecentlyUsedAndNeverOneInUse() async throws {
         let cache = ScenesFixture.temporary()
         let store = SceneFrameStore(cache: cache)
         let frame = try store.encode(Self.frames()[0])
@@ -117,24 +118,39 @@ import VoxClipSceneClient
         try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: stale.path)
         #expect(store.keys() == keys, "least recently used first")
         let one = SceneFrameStore.size(store.folder(keys[0]))
-        let lease = store.retain(keys[0])
+        // In use through another store of the same folder (a preview's, say): the leases are the folder's.
+        let lease = SceneFrameStore(cache: cache).retain(keys[0])
         // The oldest is in use: the two others go, and the store is still above its limit.
-        #expect(store.evict(limitBytes: one) == [keys[1], keys[2]])
+        #expect(await store.evict(limitBytes: one) == [keys[1], keys[2]])
         #expect(store.keys() == [keys[0]] && FileManager.default.fileExists(atPath: other.path))
         #expect(!FileManager.default.fileExists(atPath: stale.path))
-        #expect(store.evict(limitBytes: 0).isEmpty)
-        lease.end()
-        lease.end()
+        #expect(await store.evict(limitBytes: 0).isEmpty)
+        lease.release()
+        lease.release()
         #expect(!store.isRetained(keys[0]))
-        #expect(store.evict(limitBytes: 0) == [keys[0]])
+        #expect(await store.evict(limitBytes: 0) == [keys[0]])
         #expect(store.bytes() == 0)
+    }
+
+    /// The cache's passes trim the drawn frames too: Clear cache removes every key not in use.
+    @Test func theCachePassesTrimTheDrawnFrames() async throws {
+        let cache = ScenesFixture.temporary("cache")
+        let store = SceneFrameStore(cache: cache)
+        let keys = ["8", "9"].map { String(repeating: $0, count: 64) }
+        for key in keys { try store.write(key, .front, chunk: 0, width: 1080, height: 1920, encoded: [.empty]) }
+        let lease = store.retain(keys[1])
+        let scheduler = CacheEvictionScheduler(store: CacheStore(cache: cache), log: QuietLog(), limitBytes: { 0 },
+                                               alsoEvict: { limit in await SceneFrameStore(cache: cache).evict(limitBytes: limit) })
+        await scheduler.clearCache()
+        #expect(store.keys() == [keys[1]])
+        lease.release()
     }
 
     @Test func aLeaseEndsWhenItIsDropped() {
         let store = SceneFrameStore(cache: ScenesFixture.temporary())
         do {
             let a = store.retain(Self.key), b = store.retain(Self.key)
-            a.end()
+            a.release()
             #expect(store.isRetained(Self.key))
             _ = b
         }
@@ -247,4 +263,9 @@ import VoxClipSceneClient
         let changed = try SceneHelperIdentity.of(copy)
         #expect(changed.version == identity.version && changed.digest != identity.digest)
     }
+}
+
+/// A log that keeps nothing.
+struct QuietLog: Logger {
+    func write(_ entry: LogEntry) async {}
 }

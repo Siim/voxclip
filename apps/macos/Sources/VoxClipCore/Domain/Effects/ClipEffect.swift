@@ -90,17 +90,9 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
         /// The sounds the Mac makes itself.
         public enum Kind: String, Codable, Sendable, CaseIterable {
             case hit, riser, whoosh, tick, pop, chime
-            /// The lengths the kind can have, in seconds (and at most `ClipEffect.maximumSoundSeconds` in a project).
-            public var lengthRange: ClosedRange<Double> {
-                switch self {
-                case .hit: 0.3...4
-                case .riser: 0.25...30
-                case .whoosh: 0.15...3
-                case .tick: 0.01...0.15
-                case .pop: 0.05...0.5
-                case .chime: 0.5...6
-                }
-            }
+            /// The lengths the kind can have, in seconds, as the built-in sound's recipe allows them (`BuiltInSound`, music
+            /// spec), and at most `ClipEffect.maximumSoundSeconds` in a project.
+            public var lengthRange: ClosedRange<Double> { BuiltInSound(rawValue: rawValue)!.lengthRange }
         }
         /// The values that make a generated sound; the same values always make the same sound.
         public struct Settings: Codable, Sendable, Equatable, Hashable {

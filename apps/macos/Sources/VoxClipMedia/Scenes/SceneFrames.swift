@@ -21,7 +21,7 @@ public final class SceneFrames: @unchecked Sendable {
     private let recordings: [Masked]
     private let timeline: RenderTimeline
     private let speed: ClipSpeedTiming
-    private let leases: (frames: SceneFrameLease, masks: [CacheKeyLease])
+    private let leases: (frames: CacheKeyLease, masks: [CacheKeyLease])
 
     /// A recording's masks and where its pictures sit on the project's source clock.
     struct Masked {

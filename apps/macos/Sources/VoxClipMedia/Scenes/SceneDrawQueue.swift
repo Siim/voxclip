@@ -79,7 +79,7 @@ public actor SceneDrawQueue {
         progress?(todo.isEmpty ? .ready : .drawing(done: done, of: total))
         guard !todo.isEmpty else { return }
         let lease = store.retain(job.key.value)
-        defer { lease.end() }
+        defer { lease.release() }
         var spec = job.spec
         spec.views = max(1, min(4, views))
         var session: SceneSession?
