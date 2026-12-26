@@ -1,0 +1,188 @@
+import Foundation
+import Synchronization
+import Testing
+import VoxClipCore
+@testable import VoxClipMedia
+import VoxClipSceneClient
+
+#if DEBUG
+/// A real export when something goes wrong (scene plan 4b, Prove; the look notes): the helper killed in the middle, Stop
+/// while preparing, drawn frames over the cache's limit, a hostile page. Each test ends only helpers its own export
+/// started, by their numbers (`SceneDrawQueue.everyStarted`, test builds only). The recording and the `good` page are
+/// `SceneCompositeTests`'.
+@Suite(.serialized, .enabled(if: ScenesHost.canDrawPages, ScenesHost.noWindowServer), .timeLimit(.minutes(30)))
+struct SceneExportProofTests {
+    static var startedCount: Int { SceneDrawQueue.everyStarted.withLock { $0.count } }
+    /// The helpers started since there were `before`.
+    static func started(since before: Int) -> [Int32] { SceneDrawQueue.everyStarted.withLock { Array($0.dropFirst(before)) } }
+
+    /// A new data folder with `page` stored and allowed; its digest.
+    static func data(_ page: String = "good") throws -> (folder: URL, digest: String) {
+        let data = ScenesFixture.temporary("data")
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        let digest = try assets.store(ScenesFixture.page(page))
+        try assets.allow(digest)
+        return (data, digest)
+    }
+
+    static func export(_ request: RenderRequest, to out: URL, progress: @escaping @Sendable (ExportProgress) -> Void = { _ in }) async throws {
+        _ = try await AVExporter(appVersion: "0.1.0").export(ExportJob(render: request, outputURL: out), progress: progress)
+    }
+
+    /// Waits up to 5 s for every helper in `pids` to end.
+    static func ended(_ pids: [Int32]) async -> Bool {
+        for _ in 0..<100 { if !pids.contains(where: alive) { return true }; try? await Task.sleep(for: .milliseconds(50)) }
+        return false
+    }
+
+    /// The helper killed after the first chunk: the queue starts it once more and the export finishes, complete.
+    @Test func aHelperKilledInTheMiddleIsStartedOnceMore() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(data: ["run": "killed-once"], dataFolder: data.folder)
+        let before = Self.startedCount
+        let killed = Mutex<[Int32]>([])
+        let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        try await Self.export(request, to: out) { p in
+            guard p.phase == .preparing, let f = p.fraction, f > 0, f < 0.5, let pid = Self.started(since: before).last else { return }
+            let first = killed.withLock { k -> Bool in guard k.isEmpty else { return false }; k.append(pid); return true }
+            if first { kill(pid, SIGKILL) }
+        }
+        let started = Self.started(since: before)
+        #expect(killed.withLock { $0.count } == 1 && started.count == 2, "killed \(killed.withLock { $0 }), started \(started)")
+        #expect(FileManager.default.fileExists(atPath: out.path))
+        let graph = try await CompositionBuilder().build(request)
+        let scene = try #require(graph.scene)
+        for chunk in 0..<2 { #expect(scene.store.hasChunk(scene.keys[0].value, .behind, chunk: chunk) && scene.store.hasChunk(scene.keys[0].value, .front, chunk: chunk)) }
+        #expect(await Self.ended(started), "no helper is left running")
+    }
+
+    /// A helper that dies again: the export fails in plain words and leaves no file and no helper.
+    @Test func aHelperThatDiesTwiceFailsTheExportInPlainWords() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(data: ["run": "killed-twice"], dataFolder: data.folder)
+        let before = Self.startedCount
+        let killed = Mutex<Set<Int32>>([])
+        let watcher = Task {
+            while !Task.isCancelled {
+                for pid in Self.started(since: before) where killed.withLock({ $0.insert(pid).inserted }) { kill(pid, SIGKILL) }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        defer { watcher.cancel() }
+        let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        let error = await #expect(throws: VoxClipError.self) { try await Self.export(request, to: out) }
+        if case .exportFailed(let message)? = error {
+            print("the export's words: \(message)")
+            #expect(message.hasPrefix("The scene helper ended unexpectedly"), "\(message)")
+        } else { Issue.record("not the export's words: \(String(describing: error))") }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        #expect(killed.withLock { $0.count } == 2, "started \(Self.started(since: before))")
+        #expect(await Self.ended(Self.started(since: before)))
+    }
+
+    /// Stop while the scene is prepared: the export ends at once with no file and no helper; what was drawn stays.
+    @Test func stopWhilePreparingLeavesNoFileAndNoHelper() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(data: ["run": "stopped"], dataFolder: data.folder)
+        let before = Self.startedCount
+        let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        let stop = Mutex<(@Sendable () -> Void)?>(nil), stoppedAt = Mutex<Date?>(nil)
+        let task = Task { try await Self.export(request, to: out) { p in
+            guard p.phase == .preparing, let f = p.fraction, f > 0, stoppedAt.withLock({ $0 == nil }) else { return }
+            stoppedAt.withLock { $0 = Date() }
+            stop.withLock { $0 }?()
+        } }
+        stop.withLock { $0 = { task.cancel() } }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let took = Date().timeIntervalSince(try #require(stoppedAt.withLock { $0 }))
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        #expect(await Self.ended(Self.started(since: before)))
+        let graph = try await CompositionBuilder().build(request)
+        let scene = try #require(graph.scene)
+        #expect(scene.store.hasChunk(scene.keys[0].value, .behind, chunk: 0), "the chunk drawn before Stop stays")
+        print(String(format: "Stop while preparing: the export ended %.2f s later (load %@)", took, SceneDrawTests.load()))
+    }
+
+    /// Drawn frames over the cache's limit: a cleaning pass during an export removes older keys, never the export's own,
+    /// and the export finishes; once it is over, its frames can go too.
+    @Test func overTheCachesLimitTheFramesInUseStay() async throws {
+        let data = try Self.data()
+        let first = try await SceneCompositeTests.request(data: ["run": "older"], dataFolder: data.folder)
+        try await Self.export(first, to: ScenesFixture.temporary("out").appendingPathComponent("first.mp4"))
+        let older = try #require(try await CompositionBuilder().build(first).scene).keys[0].value
+        let second = try await SceneCompositeTests.request(data: ["run": "newer"], dataFolder: data.folder)
+        let newer = try #require(try await CompositionBuilder().build(second).scene).keys[0].value
+        let store = SceneFrameStore(cache: data.folder.appendingPathComponent("Cache", isDirectory: true))
+        let cleaned = Task { () -> [String] in
+            // The moment the newer export has drawn its first chunk, a pass with room for nothing.
+            while !store.hasChunk(newer, .behind, chunk: 0) { try? await Task.sleep(for: .milliseconds(20)) }
+            return await store.evict(limitBytes: 1)
+        }
+        let out = ScenesFixture.temporary("out").appendingPathComponent("second.mp4")
+        try await Self.export(second, to: out)
+        let removed = await cleaned.value
+        #expect(removed == [older], "removed \(removed)")
+        #expect(FileManager.default.fileExists(atPath: out.path))
+        #expect(await store.evict(limitBytes: 1) == [newer], "no export holds it any more")
+        #expect(store.keys().isEmpty)
+    }
+
+    /// A hostile page from the helper's fixtures in a real export: nothing reaches this Mac's listener, nothing is written
+    /// outside the page, and the export finishes or fails in plain words.
+    @Test func aHostilePageGetsNowhereInAnExport() async throws {
+        let canary = ExportCanary()
+        let data = try Self.data("seal")
+        let outside = ScenesFixture.temporary("outside")
+        try Data("PNG".utf8).write(to: outside.appendingPathComponent("secret.png"))
+        var request = try await SceneCompositeTests.request(layers: [.front], dataFolder: data.folder)
+        let base = try #require(request.scene)
+        let page = ScenesFixture.json(["tcp": Int(canary.tcpPort), "udp": Int(canary.udpPort), "phase": "write",
+                                       "outside": outside.appendingPathComponent("secret.png").path])
+        request.scene = SceneRenderInput(sceneId: "hostile", asset: data.digest, folder: SceneRenderInput.folder(asset: data.digest, dataRoot: data.folder),
+                                         cache: base.cache, layers: [.front], shape: base.shape, beats: base.beats,
+                                         groups: base.groups.map { SceneGroup(frames: $0.frames, beats: $0.beats, data: page) },
+                                         fps: base.fps, frameCount: base.frameCount, width: base.width, height: base.height, captions: .shown)
+        let before = Self.startedCount
+        let out = ScenesFixture.temporary("out").appendingPathComponent("hostile.mp4")
+        var outcome = "finished"
+        do { try await Self.export(request, to: out) } catch VoxClipError.exportFailed(let message) { outcome = "failed: \(message)" }
+        try await Task.sleep(for: .milliseconds(1500))   // late packets
+        print("a hostile page in an export: \(outcome)")
+        #expect(canary.hits.isEmpty, "canary hits: \(canary.hits)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path) == ["secret.png"])
+        #expect(try Data(contentsOf: outside.appendingPathComponent("secret.png")) == Data("PNG".utf8))
+        #expect(outcome == "finished" ? FileManager.default.fileExists(atPath: out.path) : !FileManager.default.fileExists(atPath: out.path))
+        #expect(await Self.ended(Self.started(since: before)))
+    }
+}
+
+/// A TCP and UDP listener on 127.0.0.1 for the hostile page: logs every connection and packet.
+final class ExportCanary: Sendable {
+    let tcpPort: UInt16, udpPort: UInt16
+    private let tcp: Int32, udp: Int32
+    private let log = Mutex<[String]>([])
+    var hits: [String] { log.withLock { $0 } }
+
+    init() {
+        func bind(_ type: Int32) -> (Int32, UInt16) {
+            let fd = socket(AF_INET, type, 0)
+            var a = sockaddr_in(); a.sin_family = sa_family_t(AF_INET); a.sin_port = 0; a.sin_addr.s_addr = inet_addr("127.0.0.1")
+            _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
+            return (fd, UInt16(bigEndian: a.sin_port))
+        }
+        (tcp, tcpPort) = bind(SOCK_STREAM); listen(tcp, 64)
+        (udp, udpPort) = bind(SOCK_DGRAM)
+        let t = tcp, u = udp
+        Thread.detachNewThread { [self] in
+            while true { let c = accept(t, nil, nil); if c < 0 { return }; log.withLock { $0.append("tcp connect") }; close(c) }
+        }
+        Thread.detachNewThread { [self] in
+            var buf = [UInt8](repeating: 0, count: 2048)
+            while true { let n = recv(u, &buf, buf.count, 0); if n < 0 { return }; log.withLock { $0.append("udp \(n) bytes") } }
+        }
+    }
+    deinit { close(tcp); close(udp) }
+}
+#endif

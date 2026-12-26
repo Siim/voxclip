@@ -54,6 +54,11 @@ public actor SceneDrawQueue {
     private let limits: SceneLimits
     /// Tests: the helper each new session starts, by process number, so a test can end the one it started.
     nonisolated let started = Mutex<[Int32]>([])
+    #if DEBUG
+    /// Tests: every helper any queue of this process started, by process number, for queues a test can't reach (an
+    /// export's own), so a test ends only the one it started.
+    static let everyStarted = Mutex<[Int32]>([])
+    #endif
     /// Frames drawn and jobs that drew any, over this queue's life; seconds each session took to open.
     public nonisolated let drawnFrames = Mutex(0)
     public nonisolated let drawnJobs = Mutex(0)
@@ -101,6 +106,9 @@ public actor SceneDrawQueue {
                         let opened = try await SceneSession.open(spec, helper: try helper(), limits: limits)
                         openSeconds.withLock { $0.append(Date().timeIntervalSince(opening)) }
                         started.withLock { $0.append(opened.helperPID) }
+                        #if DEBUG
+                        Self.everyStarted.withLock { $0.append(opened.helperPID) }
+                        #endif
                         session = opened
                     }
                     try await Self.drawChunk(chunk, of: job, with: session!, store: store) { [self] in drawnFrames.withLock { $0 += 1 } }
