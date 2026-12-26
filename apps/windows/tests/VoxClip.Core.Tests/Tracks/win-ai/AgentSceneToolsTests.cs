@@ -183,4 +183,81 @@ public sealed class AgentSceneToolsTests
         Assert.Equal(before.Scenes.Count, undone.Scenes.Count);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(before.Scenes[0].GetRawText()), JsonNode.Parse(undone.Scenes[0].GetRawText())));
     }
+
+    /// <summary>Review 5, cause 4 (finding 4), as on the Mac: a clip removed by hand is logged with everything the same edit
+    /// removed because it belonged to the clip, so Undo beside it brings back the clip's music, effects, controls and motion
+    /// with its graphics.</summary>
+    [Fact]
+    public void AClipRemovedByHandComesBackWithEverythingOfItsOwn()
+    {
+        var document = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "scenes", "v11-project.voxclip")))!;
+        var projectId = document["id"]!.GetValue<string>();
+        document["music"] = JsonNode.Parse($$"""
+            [{"id": "music-track", "clipId": "clip-main", "asset": {"file": "{{projectId}}/music-test.wav", "sha256": "{{new string('b', 64)}}",
+              "durationSeconds": 30}, "source": "file", "title": "Test track", "creator": null, "license": "own", "attribution": null,
+              "sourceUrl": null, "prompt": null, "gainDb": -20, "ducking": true, "fadeInSeconds": 0.5, "fadeOutSeconds": 0, "startOffsetSeconds": 0}]
+            """);
+        document["clipControls"] = JsonNode.Parse("""
+            [{"clipId": "clip-main", "speed": 1, "shape": null, "look": "original", "gainDb": -3, "fadeInSeconds": 0, "fadeOutSeconds": 0,
+              "muteSource": false, "flipHorizontal": false, "rotationDegrees": 0}]
+            """);
+        document["motionCues"] = JsonNode.Parse("""
+            [{"id": "cue-main", "clipID": "clip-main", "sourceStart": 3, "sourceEnd": 4, "keyframes": [
+              {"progress": 0, "scale": 1, "anchorX": 0.5, "anchorY": 0.5}, {"progress": 1, "scale": 1.1, "anchorX": 0.5, "anchorY": 0.5}]}]
+            """);
+        var project = ProjectSerialization.Deserialize(document.ToJsonString());
+        Assert.Single(project.Music);
+        Assert.Single(project.ClipControls);
+        Assert.Single(project.MotionCues);
+        Assert.Contains(project.ClipEffects, effect => effect.GetProperty("clipId").GetString() == "clip-main");
+        var change = AgentTurns.Change(project with { Scenes = [] }, project, "graphics", "Graphics: 2 moments", "Agent edit")!;
+        var thread = project.AgentThread!;
+        var before = project with { AgentThread = thread with { Turns = [thread.Turns[0] with { Changes = [.. thread.Turns[0].Changes, change] }] } };
+        var removed = EditingProject.Clean(before with
+        {
+            Edits = before.Edits with { Clips = before.Edits.Clips.Where(clip => clip.Id != "clip-main").ToArray(), ActiveClipId = "clip-two" },
+        }, []);
+        Assert.Empty(removed.Music);
+        Assert.Empty(removed.ClipControls);
+        Assert.Empty(removed.MotionCues);
+        var logged = AgentTurns.LogHandEdit(before, removed, "Remove clip", "clip-main", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var turn = logged.AgentThread!.Turns[0];
+        var index = turn.Events.Count - 1;
+        var undone = AgentTurns.UndoHandEdit(logged, turn.Id, index, turn.Events[index]);
+        var wanted = JsonNode.Parse(ProjectSerialization.Serialize(before))!;
+        var got = JsonNode.Parse(ProjectSerialization.Serialize(undone))!;
+        foreach (var key in new[] { "music", "clipEffects", "clipControls", "motionCues", "scenes" })
+            Assert.True(JsonNode.DeepEquals(wanted[key], got[key]), key);
+        Assert.Equal(before.Scenes.Count, undone.Scenes.Count);
+    }
+
+    /// <summary>Review 5, cause 4 (finding 11), as on the Mac: a page's files and layers and the data drawn with them go
+    /// together. Undo of the script takes the text written on it along, as dependent rows do, and Redo of that text waits
+    /// for its script.</summary>
+    [Fact]
+    public void APagesScriptAndTheDataWrittenOnItUndoAndRedoTogether()
+    {
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "scenes", "v11-project.voxclip")));
+        static Project Edit(Project project, Action<JsonNode> edit)
+        {
+            var scene = JsonNode.Parse(project.Scenes[0].GetRawText())!;
+            edit(scene);
+            return project with { Scenes = [JsonSerializer.SerializeToElement(scene)] };
+        }
+        var scripted = Edit(project, scene => scene["asset"] = new string('c', 64));
+        var texted = Edit(scripted, scene => scene["variants"]!["9:16"]!["beats"]![0]!["text"] = "WE DID IT");
+        var page = AgentTurns.Change(project with { Scenes = [] }, project, "page", "Graphics: 2 moments", "Agent edit")!;
+        var script = AgentTurns.Change(project, scripted, "script", "Graphics: 2 moments", "Agent edit")!;
+        var text = AgentTurns.Change(scripted, texted, "text", "Graphics: 2 moments", "Agent edit")!;
+        var thread = texted.AgentThread!;
+        var written = texted with { AgentThread = thread with { Turns = [thread.Turns[0] with { Changes = [.. thread.Turns[0].Changes, page, script, text] }] } };
+        var plan = AgentTurns.PlanUndo(written, "t1", "script");
+        Assert.Equal(["text"], plan.Dependants.Select(dependant => dependant.ChangeId));
+        var undone = AgentTurns.Undo(written, plan, confirmed: true, at: new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(project.Scenes[0].GetRawText()), JsonNode.Parse(undone.Scenes[0].GetRawText())));
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.Redo(undone, "t1", "text")).Error);
+        var redone = AgentTurns.Redo(AgentTurns.Redo(undone, "t1", "script"), "t1", "text");
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(texted.Scenes[0].GetRawText()), JsonNode.Parse(redone.Scenes[0].GetRawText())));
+        Assert.Equal(["script", "text"], AgentTurns.PlanUndo(written, "t1", "page").Dependants.Select(dependant => dependant.ChangeId));
+    }
 }

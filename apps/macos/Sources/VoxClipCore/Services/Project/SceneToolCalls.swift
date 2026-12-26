@@ -526,8 +526,18 @@ extension SceneTools {
         return SceneDraft(base: present.asset, files: files, pictures: pictures, fonts: [], scene: scene, check: check)
     }
 
+    /// A new page's id: one neither the project nor its history names (review 5, cause 4), so Redo of an undone page never
+    /// meets a newer page under its id.
     private static func newID(_ project: Project) -> String {
-        let taken = Set(project.scenes.map(\.id))
+        var taken = Set(project.scenes.map(\.id))
+        for turn in project.agentThread?.turns ?? [] {
+            let patches = turn.changes.flatMap { $0.patch + ($0.alternates?.flatMap(\.patch) ?? []) } + turn.events.flatMap { $0.patch ?? [] }
+            for patch in patches {
+                if let tokens = AgentPatchPath.tokens(patch.path), tokens.count > 1, tokens[0] == .key("scenes"), case .member(let id) = tokens[1] {
+                    taken.insert(id)
+                }
+            }
+        }
         return (1...).lazy.map { "scene-\($0)" }.first { !taken.contains($0) }!
     }
 

@@ -459,4 +459,85 @@ import VoxClipTestSupport
             }
         }
     }
+
+    /// Review 5, cause 4 (finding 4): a clip removed by hand is logged with everything the same edit removed because it
+    /// belonged to the clip, so the chat's Undo beside it brings back the clip's music, effects, controls and motion with
+    /// its graphics. Clip-two had all four before the chat wrote its page.
+    @Test func aClipRemovedByHandComesBackWithEverythingOfItsOwn() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            var project = try AgentSceneMusicTests.project()
+            var effect = project.clipEffects[0]
+            effect.id = "fx-two"
+            effect.clipId = "clip-two"
+            project.clipEffects.append(effect)
+            var controls = ProjectClipControls(clipId: "clip-two")
+            controls.gainDb = -3
+            project.clipControls.append(controls)
+            project.motionCues.append(MotionCue(id: "cue-two", clipID: "clip-two", sourceStart: 3, sourceEnd: 4))
+            let (session, _) = try Self.session(project, PageHost(), [Self.step("write_scene", SceneToolCallTests.page), Self.done])
+            await Self.send(session, "Put the hours on screen.")
+            let before = session.project
+            try #require(before.scenes.contains { $0.clipId == "clip-two" })
+            var removed = before
+            try removed.applyEditing(.removeClip(id: "clip-two"))
+            #expect(removed.music.isEmpty && !removed.clipEffects.contains { $0.id == "fx-two" } && removed.clipControls.isEmpty
+                    && removed.motionCues.isEmpty)
+            let logged = try AgentTurns.logHandEdit(from: before, to: removed, undoName: "Remove clip", target: "clip-two",
+                                                    at: Date(timeIntervalSince1970: 1_800_000_000))
+            let turn = try #require(logged.agentThread?.turns.last { $0.state != .queued })
+            let index = try #require(turn.events.lastIndex { $0.kind == .hand })
+            let undone = try AgentTurns.undoHandEdit(logged, turnId: turn.id, at: index, event: turn.events[index])
+            #expect(undone.music == before.music, "the music: \(undone.music.count) of \(before.music.count)")
+            #expect(undone.clipEffects == before.clipEffects)
+            #expect(undone.clipControls == before.clipControls)
+            #expect(undone.motionCues == before.motionCues)
+            #expect(undone.scenes == before.scenes && undone.edits.clips.map(\.id) == before.edits.clips.map(\.id))
+        }
+    }
+
+    /// Review 5, cause 4 (finding 11): a page's files and layers and the data drawn with them go together. Undo of the
+    /// script takes the text written on it along, as dependent rows do, and Redo of that text waits for its script.
+    @Test func aPagesScriptAndTheDataWrittenOnItUndoAndRedoTogether() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let (session, _) = try Self.session(try SceneToolCallTests.project(), PageHost(), [
+                Self.step("write_scene", SceneToolCallTests.page), Self.step("edit_scene", Self.replace),
+                Self.step("edit_scene", Self.set("clip-two", "/beats/0/text", .string("HOURS SAVED"))), Self.done,
+            ])
+            await Self.send(session, "Put the hours on screen.")
+            let turn = try Self.turn(session)
+            try #require(turn.changes.count == 3)
+            let written = session.project
+            let (page, script, text) = (turn.changes[0], turn.changes[1], turn.changes[2])
+            let plan = try AgentTurns.planUndo(written, turnId: turn.id, changeId: script.id)
+            #expect(plan.dependants.map(\.changeId) == [text.id], "the text written on the script")
+            let undone = try AgentTurns.undo(written, plan: plan, confirmed: true)
+            let scene = try #require(undone.scenes.first { $0.clipId == "clip-two" })
+            let first = try #require(session.project.agentThread?.turns.last?.changes[0].patch.first?.after[ai: "asset"].aiString)
+            #expect(scene.asset == first && scene.variants["9:16"]?[ai: "beats"].aiArray.first?[ai: "text"] == .string("HOURS"))
+            #expect(throws: AgentTurns.Refusal.self, "the text waits for its script") {
+                try AgentTurns.redo(undone, turnId: turn.id, changeId: text.id)
+            }
+            let redone = try AgentTurns.redo(try AgentTurns.redo(undone, turnId: turn.id, changeId: script.id), turnId: turn.id, changeId: text.id)
+            #expect(redone.scenes == written.scenes)
+            #expect(try AgentTurns.planUndo(written, turnId: turn.id, changeId: page.id).dependants.map(\.changeId) == [script.id, text.id])
+        }
+    }
+
+    /// Review 5, cause 4 (later point 2): a new page never takes an id still in the history, so Redo of an undone page
+    /// can't meet a newer page under its id.
+    @Test func aNewPageNeverTakesAnIdStillInTheHistory() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let (session, _) = try Self.session(try SceneToolCallTests.project(), PageHost(), [
+                Self.step("write_scene", SceneToolCallTests.page), Self.done, Self.step("write_scene", SceneToolCallTests.page), Self.done,
+            ])
+            await Self.send(session, "Put the hours on screen.")
+            let first = try Self.turn(session)
+            let id = try #require(session.project.scenes.first { $0.clipId == "clip-two" }?.id)
+            session.updateProject(try Self.undo(session.project, first.id, first.changes[0].id))
+            #expect(!session.project.scenes.contains { $0.clipId == "clip-two" })
+            await Self.send(session, "Put the hours on screen again.")
+            let again = try #require(session.project.scenes.first { $0.clipId == "clip-two" }?.id)
+            #expect(again != id, "\(again) is the undone page's id")
+        }
+    }
 }

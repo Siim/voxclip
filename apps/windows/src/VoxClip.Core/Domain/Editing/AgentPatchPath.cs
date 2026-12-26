@@ -87,10 +87,22 @@ internal static class AgentPatchPath
         if (first.Path == second.Path && CutDelta(first) is { } changed && CutDelta(second) is { } other) return changed.Overlaps(other);
         if (Tokens(first.Path) is not { } left || Tokens(second.Path) is not { } right) return false;
         var length = Math.Min(left.Length, right.Length);
-        if (left.AsSpan(0, length).SequenceEqual(right.AsSpan(0, length))) return true;
+        if (left.AsSpan(0, length).SequenceEqual(right.AsSpan(0, length)) || SamePage(left, right)) return true;
         return left.Length == right.Length && left.AsSpan(0, length - 1).SequenceEqual(right.AsSpan(0, length - 1)) &&
             ((left[^1] == Order && right[^1].Member) || (right[^1] == Order && left[^1].Member));
     }
+
+    /// <summary>A page's files and layers and the data drawn with them go together (review 5, cause 4): a change of one
+    /// scene's <c>asset</c> (its files, the script among them) or <c>layers</c>, and any other change inside the same scene,
+    /// depend on each other as two changes of one value do, as on the Mac.</summary>
+    internal static bool SamePage(AgentPatch first, AgentPatch second) =>
+        Tokens(first.Path) is { } left && Tokens(second.Path) is { } right && SamePage(left, right);
+
+    private static bool SamePage(Token[] left, Token[] right) =>
+        left.Length > 2 && right.Length > 2 && left[0] == new Token("scenes") && left[1].Member && left[1] == right[1] && right[0] == left[0] &&
+        (IsPage(left[2]) || IsPage(right[2]));
+
+    private static bool IsPage(Token token) => token == new Token("asset") || token == new Token("layers");
 
     internal static HashSet<string>? CutDelta(AgentPatch patch)
     {

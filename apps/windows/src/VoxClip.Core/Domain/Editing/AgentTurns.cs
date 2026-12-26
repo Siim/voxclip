@@ -652,9 +652,10 @@ public static class AgentTurns
         return Finish(after, thread with { Turns = turns }, pinned: pinned);
     }
 
-    /// <summary>A clip and its graphics go and come back together: removing a clip removes its scene in the same step, so a
-    /// hand edit that logs a whole clip, or a whole scene, logs the other too, and Undo beside it brings both back, as on the
-    /// Mac (lead, review of the scene engine).</summary>
+    /// <summary>A clip and everything of its own go and come back together: removing a clip removes its graphics, music,
+    /// effects, controls, motion, caption translations and whole-clip voice in the same step, so a hand edit that logs a
+    /// whole clip, or a whole scene, logs every whole entry of that clip the same edit added or removed, and Undo beside it
+    /// brings them all back, as on the Mac (lead, review of the scene engine; review 5, cause 4).</summary>
     internal static AgentPatch[] WithClipsAndScenes(AgentPatch[] kept, IReadOnlyList<AgentPatch> all, IReadOnlyList<JsonElement> scenes)
     {
         string? ClipId(AgentPatch item)
@@ -665,10 +666,26 @@ public static class AgentTurns
                 return scenes.Where(entry => entry.GetProperty("id").GetString() == scene.Name).Select(entry => entry.GetProperty("clipId").GetString()).FirstOrDefault();
             return null;
         }
+        string? OwnerClipId(AgentPatch item)
+        {
+            if (ClipId(item) is { } id) return id;
+            if (AgentPatchPath.Tokens(item.Path) is not { } tokens) return null;
+            var entry = item.BeforeMissing == true ? item.After : item.Before;
+            string? Field(string name) => entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty(name, out var value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            return tokens switch
+            {
+                [{ Name: "clipControls", Member: false }, { Member: true } controls] => controls.Name,
+                [{ Name: "music" or "clipEffects" or "captionTranslations", Member: false }, { Member: true }] => Field("clipId"),
+                [{ Name: "voiceLab", Member: false }, { Name: "wholeClipRevoices", Member: false }, { Member: true }] => Field("clipId"),
+                [{ Name: "motionCues", Member: false }, { Member: true }] => Field("clipID"),
+                _ => null,
+            };
+        }
         var clips = kept.Select(ClipId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         if (clips.Count == 0) return kept;
         var paths = kept.Select(item => item.Path).ToHashSet(StringComparer.Ordinal);
-        return [.. kept, .. all.Where(item => !paths.Contains(item.Path) && ClipId(item) is { } id && clips.Contains(id))];
+        return [.. kept, .. all.Where(item => !paths.Contains(item.Path) && OwnerClipId(item) is { } id && clips.Contains(id))];
     }
 
     public static UndoPlan PlanUndo(Project project, string turnId, string? changeId = null) => PrepareUndo(project, turnId, changeId).Plan;
@@ -722,6 +739,17 @@ public static class AgentTurns
         var change = changes[changeIndex];
         if (change.Patch.Count == 0) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
         if (change.State != AgentChangeState.Undone) throw new AgentTurnException(AgentTurnError.UnknownChange);
+        // A page's data comes back only with the files and layers it was written on (review 5, cause 4): an earlier change
+        // of the same page undone with this one, or after it, is redone first, as a dependent row's base is.
+        var earlier = turns.Take(turnIndex + 1).SelectMany((turn, offset) =>
+        {
+            var rows = EditOrder(turn).Where(item => item.Change).Select(item => turn.Changes[item.Index]);
+            return offset == turnIndex ? rows.TakeWhile(row => row.Id != changeId) : rows;
+        }).ToArray();
+        var page = earlier.LastOrDefault(row => row.State == AgentChangeState.Undone &&
+            (row.DecidedAt is not { } undone || change.DecidedAt is not { } decided || undone >= decided) &&
+            row.Patch.Any(patch => change.Patch.Any(other => AgentPatchPath.SamePage(patch, other))));
+        if (page is not null) throw new AgentTurnException(AgentTurnError.Unavailable, $"Redo \u201C{page.Label}\u201D first: this change was made on it.");
         var wire = Document(project);
         foreach (var patch in change.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
         changes[changeIndex] = change with { State = AgentChangeState.Applied };

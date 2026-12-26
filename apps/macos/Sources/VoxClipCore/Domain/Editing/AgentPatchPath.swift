@@ -75,12 +75,25 @@ enum AgentPatchPath {
             return !firstIDs.isDisjoint(with: secondIDs)
         }
         guard let left = tokens(first.path), let right = tokens(second.path) else { return false }
-        if left.starts(with: right) || right.starts(with: left) { return true }
+        if left.starts(with: right) || right.starts(with: left) || samePage(left, right) { return true }
         func orderTouchesMembership(_ order: [Token], _ member: [Token]) -> Bool {
             if order.last == .key("@order"), case .member = member.last { return order.dropLast() == member.dropLast() }
             return false
         }
         return orderTouchesMembership(left, right) || orderTouchesMembership(right, left)
+    }
+
+    /// A page's files and layers and the data drawn with them go together (review 5, cause 4): a change of one scene's
+    /// `asset` (its files, the script among them) or `layers`, and any other change inside the same scene, depend on each
+    /// other as two changes of one value do.
+    static func samePage(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
+        guard let left = tokens(first.path), let right = tokens(second.path) else { return false }
+        return samePage(left, right)
+    }
+
+    private static func samePage(_ left: [Token], _ right: [Token]) -> Bool {
+        guard left.count > 2, right.count > 2, left[0] == .key("scenes"), case .member = left[1], left[..<2] == right[..<2] else { return false }
+        return [left[2], right[2]].contains { $0 == .key("asset") || $0 == .key("layers") }
     }
 
     static func cutDelta(_ patch: AgentPatch) -> Set<JSONValue>? {
