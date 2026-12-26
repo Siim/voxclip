@@ -40,10 +40,22 @@ enum EffectAudio {
         return gain
     }
 
-    /// Replaces the picture over each freeze's output range with its first frame held, leaving the voice untouched.
+    /// A freeze as the composition applied it: over `edited` (seconds of the edited timeline, before the clip's speed) the
+    /// picture of source time `picture`, the freeze's start.
+    struct Hold: Sendable, Equatable {
+        let edited: Range<Double>
+        let picture: Double
+    }
+
+    /// Replaces the picture over each freeze's output range with its first frame held, leaving the voice untouched, and
+    /// returns the holds it applied, in that order (second review, C): a freeze no longer than a frame is left out, one
+    /// ends where the next recording starts, and a later one lies over an earlier one. The person masks read these, so
+    /// a mask is always of the picture the video holds.
+    @discardableResult
     static func freeze(_ request: RenderRequest, video: AVMutableCompositionTrack, sources: [String: CompositionRecording],
-                       primaryKey: String, videoSpans: [CompositionVideoSpan], duration: CMTime) throws {
-        guard let freezes = request.effects?.freezes, !freezes.isEmpty else { return }
+                       primaryKey: String, videoSpans: [CompositionVideoSpan], duration: CMTime) throws -> [Hold] {
+        guard let freezes = request.effects?.freezes, !freezes.isEmpty else { return [] }
+        var holds: [Hold] = []
         let timeline = request.timeline
         for effect in freezes.sorted(by: { $0.start < $1.start }) {
             let start = CMTime(seconds: timeline.mapTime(effect.start), preferredTimescale: 600_000)
@@ -65,7 +77,9 @@ enum EffectAudio {
             video.removeTimeRange(range)
             try video.insertTimeRange(source, of: recording.video, at: start)
             video.scaleTimeRange(CMTimeRange(start: start, duration: frame), toDuration: range.duration)
+            holds.append(Hold(edited: start.seconds..<end.seconds, picture: effect.start))
         }
+        return holds
     }
 
     /// The effects track for `request`, or nil when it has no bleep tone or sound inside the output.
@@ -83,6 +97,8 @@ enum EffectAudio {
         }
         var sounds: [(start: Int, samples: [Float], gain: Float, shape: ItemShape?, length: Double)] = []
         for effect in input.audio where effect.kind == .sound {
+            // A sound the Mac makes from its settings is silent until package 6c plays it (`silentSounds` says so).
+            if effect.sound?.source == .generated { continue }
             guard let url = input.soundURLs[effect.id] else { throw VoxClipError.sharedResourcesMissing }
             let start = Int((mapTime(effect.start) * rate).rounded())
             guard start < outputFrames else { continue }

@@ -421,6 +421,12 @@ public struct ClipSpeedTiming: Sendable, Equatable {
         }
     }
 
+    /// The timing an export of `clipID` renders with: its controls' speed and its speed-for-part effects on `timeline`.
+    public init(clip clipID: String?, in project: Project, timeline: RenderTimeline) {
+        self.init(speed: ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1, timeline: timeline,
+                  effects: ClipEffects.rendered(in: project, clipID: clipID))
+    }
+
     public init(speed: Double, timeline: RenderTimeline, effects: [ClipEffect]) {
         self.init(speed: speed, overrides: effects.compactMap { effect in
             guard effect.kind == .speedForPart, let rate = effect.rate else { return nil }
@@ -462,6 +468,8 @@ public struct ClipSpeedTiming: Sendable, Equatable {
         }
         return (rendered - correction) * speed
     }
+    /// The rendered length in samples of `timeline` at its rate.
+    public func renderedSamples(of timeline: RenderTimeline) -> Int64 { Int64((rendered(timeline.duration) * timeline.sampleRate).rounded()) }
     /// The rendered sample count of `samples` edited samples.
     public func renderedSamples(_ samples: Int64) -> Int64 {
         speed == 1 ? samples : Int64((Double(samples) / speed).rounded())
@@ -473,7 +481,7 @@ extension RenderRequest {
     public var speed: Double { clipControls?.speed ?? 1 }
     public var speedTiming: ClipSpeedTiming { .init(speed: speed, timeline: timeline, effects: effects?.effects ?? []) }
     /// The rendered length in samples at the timeline's rate: the edited length divided by the speed.
-    public var renderedSamples: Int64 { Int64((speedTiming.rendered(timeline.duration) * timeline.sampleRate).rounded()) }
+    public var renderedSamples: Int64 { speedTiming.renderedSamples(of: timeline) }
     /// The rendered length in seconds.
     public var renderedDuration: Double { Double(renderedSamples) / timeline.sampleRate }
 

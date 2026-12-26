@@ -102,6 +102,19 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
         get => clipEffects.Count == 0 ? null : clipEffects;
         init => clipEffects = value?.Select(effect => effect.Clone()).ToArray() ?? [];
     }
+    private IReadOnlyList<JsonElement> scenes = [];
+    /// <summary>Default-empty schema-v11 scenes (editing §10.12), kept as their JSON so Windows saves them unchanged; Windows
+    /// draws none of them yet. Omitted on the wire when empty. <see cref="VoxClip.Core.Domain.Scenes.ProjectScenes"/> holds the
+    /// rules.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<JsonElement> Scenes { get => scenes; init => scenes = value; }
+    /// <summary>Serialization projection preserving the absent field shape of projects without scenes.</summary>
+    [JsonPropertyName("scenes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<JsonElement>? PersistedScenes
+    {
+        get => scenes.Count == 0 ? null : scenes;
+        init => scenes = value?.Select(scene => scene.Clone()).ToArray() ?? [];
+    }
     private IReadOnlyList<ProjectClipControls> clipControls = [];
     /// <summary>Default-empty schema-v4 per-clip speed, frame, look, volume, fades, mute, flip and rotation (design §6.9).</summary>
     [JsonIgnore]

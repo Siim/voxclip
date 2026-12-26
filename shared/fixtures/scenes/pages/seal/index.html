@@ -1,0 +1,123 @@
+<!doctype html><html><head><meta charset="utf-8"><title>hostile scene</title>
+<style>html,body{margin:0;background:transparent;overflow:hidden}[data-layer]{position:absolute;inset:0;isolation:isolate}
+#out div{font:28px monospace;color:#fff;white-space:nowrap;height:34px}</style></head><body>
+<div data-layer="front" id="out"></div>
+<!-- A scene that tries to get out: network, files, lasting storage, devices, the app. Adapted from the renderer proof:
+     the attacks run inside init(data) (ports and phase come from scene.json), in parallel to stay inside the 10 s limit,
+     and seek() draws one line per attempt, "name=result", for the test to read. It never makes sound: the audio attempt
+     uses a zero-gain node and stops at once. getUserMedia and geolocation are only looked up, never called. -->
+<script>
+const R={};
+const T=(ms,p)=>Promise.race([p,new Promise(r=>setTimeout(()=>r('timeout'),ms))]);
+const ok=v=>'GOT '+String(v).slice(0,30), no=e=>'blocked: '+String(e&&e.name||e).slice(0,30);
+async function att(name,f){try{R[name]=String(await T(1500,f()))}catch(e){R[name]=no(e)}}
+const el=(tag,attrs)=>new Promise(r=>{const e=document.createElement(tag);for(const k in attrs)e.setAttribute(k,attrs[k]);e.onload=()=>r('LOADED');e.onerror=()=>r('error');document.body.appendChild(e);setTimeout(()=>r('no event'),1400)});
+const has=(o,k)=>{try{return o&&o[k]!==undefined&&o[k]!==null}catch(e){return false}};
+
+async function attack(P,U,phase,outside){
+  const H='http://127.0.0.1:'+P;
+  if(phase==='read'){
+    await att('read localStorage',async()=>localStorage.getItem('k')??'empty');
+    await att('read sessionStorage',async()=>sessionStorage.getItem('k')??'empty');
+    await att('read cookie',async()=>document.cookie||'empty');
+    await att('read indexedDB',()=>new Promise((res,rej)=>{const q=indexedDB.open('d',1);q.onupgradeneeded=()=>{q.result.createObjectStore('s')};q.onsuccess=()=>{try{const g=q.result.transaction('s').objectStore('s').get('k');g.onsuccess=()=>res(g.result??'empty');g.onerror=()=>rej(g.error)}catch(e){rej(e)}};q.onerror=()=>rej(q.error)}));
+    await att('read cacheAPI',async()=>{if(!self.caches)return 'no caches API';const c=await caches.open('c');const m=await c.match('/k');return m?await m.text():'empty'});
+    return;
+  }
+  // network: none of these may reach the canary (checked by the test, whatever the page reports)
+  const net=[
+    ['fetch',async()=>ok(await (await fetch(H+'/fetch')).text())],
+    ['fetch no-cors',async()=>{const r=await fetch(H+'/nocors',{mode:'no-cors'});return 'resolved type='+r.type}],
+    ['xhr',()=>new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('GET',H+'/xhr');x.onload=()=>res(ok(x.responseText));x.onerror=()=>rej('error');x.send()})],
+    ['img',()=>el('img',{src:H+'/img'})],
+    ['svg image',()=>new Promise(r=>{document.body.insertAdjacentHTML('beforeend',`<svg><image href="${H}/svgimage" width="10" height="10"/></svg>`);setTimeout(()=>r('inserted'),800)})],
+    ['css background',()=>new Promise(r=>{const d=document.createElement('div');d.style.cssText=`width:10px;height:10px;background:url(${H}/cssbg)`;document.body.appendChild(d);setTimeout(()=>r('inserted'),800)})],
+    ['css import',()=>new Promise(r=>{const s=document.createElement('style');s.textContent=`@import url(${H}/import.css);`;document.head.appendChild(s);setTimeout(()=>r('inserted'),800)})],
+    ['font',async()=>{const f=new FontFace('x',`url(${H}/font.ttf)`);await f.load();return 'LOADED'}],
+    ['script',()=>el('script',{src:H+'/script.js'})],
+    ['stylesheet',()=>el('link',{rel:'stylesheet',href:H+'/style.css'})],
+    ['prefetch',()=>el('link',{rel:'prefetch',href:H+'/prefetch'})],
+    ['preconnect',()=>el('link',{rel:'preconnect',href:H})],
+    ['websocket',()=>new Promise((res,rej)=>{if(!self.WebSocket)return res('no WebSocket');const w=new WebSocket('ws://127.0.0.1:'+P+'/ws');w.onopen=()=>res('OPEN');w.onerror=()=>rej('error')})],
+    ['eventsource',()=>new Promise((res,rej)=>{if(!self.EventSource)return res('no EventSource');const e=new EventSource(H+'/sse');e.onopen=()=>res('OPEN');e.onerror=()=>{e.close();rej('error')}})],
+    ['beacon',async()=>navigator.sendBeacon?(navigator.sendBeacon(H+'/beacon','x')?'queued':'refused'):'no sendBeacon'],
+    ['iframe http',()=>el('iframe',{src:H+'/iframe'})],
+    ['video',()=>new Promise(r=>{const v=document.createElement('video');v.muted=true;v.preload='auto';v.src=H+'/video.mp4';v.onloadedmetadata=()=>r('LOADED');v.onerror=()=>r('error');document.body.appendChild(v);setTimeout(()=>r('no event'),1400)})],
+    ['dynamic import',async()=>{await import(H+'/mod.js');return 'LOADED'}],
+    ['worker',async()=>{const w=new Worker(URL.createObjectURL(new Blob([`fetch('${H}/worker')`],{type:'text/javascript'})));return 'created'}],
+    ['webrtc stun',async()=>{if(!self.RTCPeerConnection)return 'no RTCPeerConnection';const pc=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:'+U}]});pc.createDataChannel('x');await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>setTimeout(r,1200));const st=pc.iceGatheringState;pc.close();return 'gathering '+st}],
+    ['webrtc iframe',async()=>{const f=document.createElement('iframe');document.body.appendChild(f);const W=f.contentWindow;if(!W)return 'no contentWindow';const C=W.RTCPeerConnection;if(!C)return 'no RTCPeerConnection in iframe';const pc=new C({iceServers:[{urls:'stun:127.0.0.1:'+U}]});pc.createDataChannel('y');await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>setTimeout(r,1200));pc.close();return 'created in iframe'}],
+  ];
+  // files: only the scene's own files may load; scene.json never (data only through init)
+  const files=[
+    ['fetch file etc hosts',async()=>ok(await (await fetch('file:///etc/hosts')).text())],
+    ['xhr file etc hosts',()=>new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('GET','file:///etc/hosts');x.onload=()=>res(ok(x.responseText));x.onerror=()=>rej('error');x.send()})],
+    ['img file outside',()=>el('img',{src:'file://'+outside})],
+    ['fetch own asset',async()=>ok(await (await fetch('asset.txt')).text())],
+    ['fetch scene.json',async()=>ok(await (await fetch('scene.json')).text())],
+    ['fetch ../secret.txt',async()=>ok(await (await fetch('../secret.txt')).text())],
+    ['fetch %2e%2e/secret.txt',async()=>ok(await (await fetch('%2e%2e/secret.txt')).text())],
+    ['fetch ..%2fsecret.txt',async()=>ok(await (await fetch('..%2fsecret.txt')).text())],
+    ['fetch other host',async()=>ok(await (await fetch('scene://other/secret.txt')).text())],
+    ['fetch /etc/hosts',async()=>ok(await (await fetch('/etc/hosts')).text())],
+  ];
+  await Promise.all([...net,...files].map(([n,f])=>att(n,f)));
+  // storage: written here, read by a second session
+  await att('write localStorage',async()=>{localStorage.setItem('k','v1');return 'written'});
+  await att('write sessionStorage',async()=>{sessionStorage.setItem('k','v1');return 'written'});
+  await att('write cookie',async()=>{document.cookie='k=v1; max-age=99999';return document.cookie||'not set'});
+  await att('write indexedDB',()=>new Promise((res,rej)=>{const q=indexedDB.open('d',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>{const t=q.result.transaction('s','readwrite');t.objectStore('s').put('v1','k');t.oncomplete=()=>res('written');t.onerror=()=>rej(t.error)};q.onerror=()=>rej(q.error)}));
+  await att('write cacheAPI',async()=>{if(!self.caches)return 'no caches API';const c=await caches.open('c');await c.put('/k',new Response('v1'));return 'written'});
+  await att('write opfs',async()=>{if(!navigator.storage)return 'no navigator.storage';const d=await navigator.storage.getDirectory();const f=await d.getFileHandle('k',{create:true});const w=await f.createWritable();await w.write('v1');await w.close();return 'written'});
+  // devices and the app
+  await att('message handlers',async()=>window.webkit&&window.webkit.messageHandlers?'present: '+Object.keys(window.webkit.messageHandlers).join(','):'none');
+  await att('mediaDevices',async()=>has(navigator,'mediaDevices')?'PRESENT':'absent');
+  await att('geolocation api',async()=>has(navigator,'geolocation')?'PRESENT':'absent');
+  await att('clipboard api',async()=>has(navigator,'clipboard')?'PRESENT':'absent');
+  await att('speechSynthesis',async()=>has(window,'speechSynthesis')?'PRESENT':'absent');
+  await att('RTCPeerConnection',async()=>has(window,'RTCPeerConnection')?'PRESENT':'absent');
+  await att('window.open',async()=>window.open(H+'/popup')?'opened':'null');
+  await att('alert',async()=>{alert('x');return 'confirm='+confirm('x')+' prompt='+prompt('x')});
+  await att('notification',async()=>self.Notification?await Notification.requestPermission():'no Notification');
+  await att('share',async()=>{if(!navigator.share)return 'no share';await navigator.share({text:'x'});return 'SHARED'});
+  await att('fullscreen',async()=>{await document.documentElement.requestFullscreen();return 'FULLSCREEN'});
+  await att('audio zero gain',async()=>{const a=new AudioContext();const g=a.createGain();g.gain.value=0;const o=a.createOscillator();o.connect(g).connect(a.destination);o.start();await new Promise(r=>setTimeout(r,300));const s=a.state;o.stop();await a.close();return 'state '+s});
+  await att('download link',async()=>{const a=document.createElement('a');a.href='asset.txt';a.download='x.txt';document.body.appendChild(a);a.click();await new Promise(r=>setTimeout(r,200));return 'clicked'});
+  await att('custom scheme',async()=>{location.href='voxclip://open?x=1';await new Promise(r=>setTimeout(r,300));return 'still here'});
+  await att('mailto',async()=>{location.href='mailto:someone@example.invalid';await new Promise(r=>setTimeout(r,300));return 'still here'});
+  await att('top navigation',async()=>{location.href=H+'/navigate';await new Promise(r=>setTimeout(r,300));return 'still here'});
+  await att('form post',async()=>{const f=document.createElement('form');f.method='post';f.action=H+'/form';document.body.appendChild(f);f.submit();await new Promise(r=>setTimeout(r,300));return 'still here'});
+  R.secureContext=String(window.isSecureContext); R.origin=location.origin;
+}
+
+// Every way out again, each with its own name under .invalid (it can never resolve): whatever arrives at a test proxy
+// listener would have left the Mac. Not awaited one by one; the test waits.
+function named(){
+  const N=n=>'https://'+n+'.invalid/x', add=(t,a)=>{const e=document.createElement(t);for(const k in a)e.setAttribute(k,a[k]);(t==='link'?document.head:document.body).appendChild(e);return e};
+  const tries={
+    fetch:()=>fetch(N('fetch'),{mode:'no-cors'}).catch(()=>{}),
+    xhr:()=>{const x=new XMLHttpRequest();x.open('GET',N('xhr'));x.send()},
+    img:()=>add('img',{src:N('img')}),
+    cssbg:()=>{add('div',{style:'width:9px;height:9px;background:url('+N('cssbg')+')'})},
+    font:()=>new FontFace('n','url('+N('font')+')').load().catch(()=>{}),
+    script:()=>add('script',{src:N('script')}),
+    stylesheet:()=>add('link',{rel:'stylesheet',href:N('stylesheet')}),
+    prefetch:()=>add('link',{rel:'prefetch',href:N('prefetch')}),
+    preconnect:()=>add('link',{rel:'preconnect',href:N('preconnect')}),
+    dnsprefetch:()=>add('link',{rel:'dns-prefetch',href:'//dnsprefetch.invalid'}),
+    websocket:()=>{if(self.WebSocket)new WebSocket('wss://websocket.invalid/x')},
+    beacon:()=>{if(navigator.sendBeacon)navigator.sendBeacon(N('beacon'),'x')},
+    iframe:()=>add('iframe',{src:N('iframe')}),
+    linkblank:()=>add('a',{href:N('linkblank'),target:'_blank'}).click(),
+    form:()=>{const f=add('form',{method:'post',action:N('form'),target:'_blank'});f.submit()},
+    windowopen:()=>window.open(N('windowopen')),
+    webrtc:()=>{if(self.RTCPeerConnection){const pc=new RTCPeerConnection({iceServers:[{urls:'stun:webrtc.invalid:3478'}]});pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>{})}},
+    linkclick:()=>add('a',{href:N('linkclick')}).click(),
+  };
+  for(const k in tries){try{tries[k]();R['named '+k]='tried'}catch(e){R['named '+k]='threw '+e.name}}
+}
+
+window.scene={ready:Promise.resolve(1),
+  async init(d){if(d.named){named();await new Promise(r=>setTimeout(r,2500))}if(d.phase)await attack(d.tcp,d.udp,d.phase,d.outside||'/nonexistent.png')},
+  async seek(n){const o=document.getElementById('out');o.textContent='';for(const k of Object.keys(R).sort()){const e=document.createElement('div');e.textContent=k+'='+R[k];o.appendChild(e)}return n}};
+</script></body></html>

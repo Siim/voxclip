@@ -162,6 +162,13 @@ play the same mix:
 5. **Trim or loop**: from `startOffsetSeconds`, trimmed when the track is long enough; otherwise looped from the track's
    start with equal-power crossfades of up to 1 s (a quarter of a short track).
 
+The rules that say what plays where live in Core (`MusicBedLayout`, `MusicBedClock`), and the Mac renderer and the
+pipeline call them: the bed's length (the clip's rendered samples on the timeline's clock, rounded to 48 kHz frames), its
+clock (the edit, then the clip's speed), how far the track is decoded, the trim, loop or segments, and each passage's own
+fade and hand-off weight. A music placement (§9.5) asks the same functions. Preview and export play every saved bed,
+however many loops a short track makes. A length that is no number of frames (malformed metadata: not finite, or more
+than an Int holds) stops the bed with a sentence instead of a trap.
+
 The bed is a 48 kHz stereo float CAF in the render's scratch folder, kept by a lease while a player or reader uses it.
 Without music nothing changes: no second track, the same audio mix, so every golden and bit-exact test is unchanged.
 The edited-audio path (word and speaker checks) and the video-duration probe always read the voice alone.
@@ -253,3 +260,83 @@ All audio in tests is synthetic (tones and seeded noise); no test downloads musi
   gain, ducking and fade ramps. On Mac the default timeline height (216 pt) ends just above M1; scroll or make the
   timeline taller to see it.
 - Openverse previews stream from the track's host when ▶ is pressed; only Use downloads.
+
+## 9. Music facts and moments (Mac, package 6b)
+
+What Claude needs to direct the music: what is in a track, measured, and a check that a point of the track lands on a
+point of the clip as preview and export play it. Nothing here is in a screen or a chat tool yet, and nothing writes to a
+project. The six built-in sounds are recipes with their tests only; a project cannot save them before schema v11.
+
+### 9.1 Measuring
+
+`MusicFactsReader` (Media) decodes the asset's file at 48 kHz stereo Float32, as `MusicBedRenderer` reads tracks, and
+streams it into `MusicFeatureAccumulator` (Core): six RBJ bands and the whole signal in 10 ms frames. `MusicFactsAnalyzer`
+(Core) turns the frames into `MusicFacts` (method `music-facts-4`): the decoded frames, the sound gate and the audible
+range, every 10 ms frame at or under the gate (`silentFrames`, one bit each, base64), the longest 400 silences inside
+the sound (30 ms or more of those frames) as a short list for reading, level lanes, the beat (tempo
+sections, beats, bars with their source and confidence), moments (drop, build-up, break, hard stop, first loud, ending)
+and quiet spots. `MusicFacts.summary` is the text Claude reads, at most 1 500 characters, made from the numbers each
+time. The file's SHA-256 is checked before decoding and again after; a PCM file holding less than its header promises
+gives facts with `cutOff`.
+
+### 9.2 Stop
+
+Every read runs on `MediaReadQueue` with `runStoppable`: the job owns its file and its AVAssetReader. Stop only sets a
+flag; the job sees it between two pulls and cancels its own reader there. The caller gets `CancellationError` at once
+and once, and a result the job returns later is dropped. The same holds for both digest passes. Files are opened with
+`O_NONBLOCK` and read only when the opened descriptor is a regular file, so a pipe or a folder never holds a read. At
+most two files are measured at the same time (`MusicFactsSlots`); a file keeps its slot until its last job has ended.
+
+### 9.3 Kept facts
+
+`MusicFactsReader.facts(for:in:)` keeps facts beside the asset's file under `DataLocations.root`/Music/<project>/, named
+`<file>.<sha256>.music-facts-4.json`. Kept facts are used only when they decode, are of that digest and method, and their
+numbers make sense (`MusicFacts.problem`: lengths, sections, bars and their section numbers, beats, silent frames that
+fit the track and a silence list that is exactly theirs, moments), and the file at the asset's path is still the one the project names: a hit runs the same stoppable digest
+pass, in a measuring slot, and a missing or changed file is refused. Otherwise the track is measured again. Facts kept by
+`music-facts-3` (a list cut to 400 silences, no silent frames) are never used.
+
+### 9.4 Placing a moment
+
+`MusicPlacer.place(_:track:facts:project:clipId:)` puts track time T on clip time C. Three things come from outside —
+the two times and the rules — and are checked at the door: finite, inside half-open ranges, before any conversion. The
+rest is what the app already holds: the project, the clip and the track's entry. The clip's clock is `MusicBedClock.of`:
+its timeline (`RenderCallerInputs.timeline`), its speed and its timed speeds, as a render carries them. Clips with a
+retimed Voice Lab voice are declined with a sentence. The clip must be 0.2 s to 30 minutes long, checked on the bed's
+seconds before they are counted in frames. The point must be heard: inside the track's sound, outside every
+gap, listed or not: both the time and the frame it rounds to must fall in a 10 ms frame above the sound gate
+(`MusicFacts.sounds(atFrame:)`). That is as fine as the facts know sound: where a gap starts or ends inside a frame, a
+moment there may land up to 10 ms from the first or last sound, and a gap shorter than two frames may fill none and is
+not measured.
+
+First the clip's present music is asked: when it is this track and already plays T at C, the answer is `alreadyThere`
+and nothing changes. Otherwise a new entry is made — one bed from an offset, or up to eight segments cut on whole bars
+(or quiet spots), with a dip before the point and a lift after it — and `replaces` names what applying it would replace
+of the present music (another track, its own cuts, levels, fades or start). Whoever applies it with
+`MusicProject.setting` asks first.
+
+### 9.5 What "exact" means
+
+Every answer that says the point plays is checked through the renderer's own functions (`MusicMomentCheck`): the entry
+as `MusicRenderInput.resolve` gives it to a render (segments anchored outside the clip's parts dropped), the bed's
+length and clock (`MusicBedClock`, which the pipeline stages the bed with), and the trim, loop or segments
+(`MusicBedLayout.pieces`, which `MusicBedPlan` uses). Only the passage that plays the moment counts: its own segment
+gain, envelope, fades and hand-off weights at that frame (`MusicBedLayout.segmentWeights` and `bedFade`, which the mix
+uses), within one frame, at least −6 dB against the bed's level (before ducking). A check counts a bed's pieces before
+it lays the bed out (`MusicBedLayout.pieceCount`: each segment from its own start, rounded up, exactly the number made);
+above `MusicMomentCheck.maximumPieces` (200 000, a track of a few frames looped under a long clip) the answer is "This
+track is too short to loop here". Only the placement refuses: preview and export still play such a bed.
+
+`MusicMomentRandomTests` renders 200 seeded random clips (parts in any order, cut words, speeds, timed speeds, present
+beds with segments and gains) on a track whose samples tell their own position, and finds every exact moment at the
+frame asked, at the gain claimed.
+
+### 9.6 Vectors and tests
+
+`shared/fixtures/music/music-facts/` holds what a second implementation needs: stage A (samples to frames), stage B
+(frames to facts) and the six sounds with one bed. `VectorTests.vectorsAreWrittenWhenAsked` writes them when
+`VOXCLIP_MUSIC_FACTS_VECTORS` names a folder. Core: `AnalysisTests`, `SoundTests`, `VectorTests`. Media:
+`MusicFactsReaderTests` (formats, cut-off files, Stop, pipes, two at once), `MusicPlacementTests` (the second music
+review's cases), `MusicPlacementPlanTests`, `MusicMomentRandomTests`, `MusicFactsStoreTests`, `MusicBedPinTests`, `MusicBedLoopLimitTests` and
+`MusicReferenceTrackTests` (with `VOXCLIP_MUSIC_REFERENCE` naming a music file, it measures and places it; otherwise it does
+nothing).

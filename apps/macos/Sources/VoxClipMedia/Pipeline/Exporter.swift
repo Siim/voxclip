@@ -5,6 +5,7 @@ import VideoToolbox
 import Darwin
 import ImageIO
 import os
+import Synchronization
 import UniformTypeIdentifiers
 import VoxClipCore
 
@@ -138,6 +139,11 @@ public actor AVExporter: Exporter {
         }
     }
 
+    #if DEBUG
+    /// Called with the render just before its cover is made (tests).
+    static let beforeCover = Mutex<(@Sendable (RenderRequest) async -> Void)?>(nil)
+    #endif
+
     /// A cover JPEG is at most this big.
     static let coverLimit: Int64 = 8 * 1024 * 1024
     static let coverQuality = 0.9
@@ -164,14 +170,8 @@ public actor AVExporter: Exporter {
         generator.videoComposition = graph.videoComposition
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let frameDuration = graph.videoComposition.frameDuration
-        let time: CMTime
-        if frameDuration.isValid, frameDuration.seconds > 0 {
-            let index = (max(0, seconds) / frameDuration.seconds + 1e-6).rounded(.down)
-            time = CMTimeMultiply(frameDuration, multiplier: Int32(min(index, Double(Int32.max))))
-        } else {
-            time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        }
+        let time = Self.coverIndex(graph, seconds: seconds).map { CMTimeMultiply(graph.videoComposition.frameDuration, multiplier: Int32(clamping: $0)) }
+            ?? CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         let frame: CGImage = try await withCheckedThrowingContinuation { continuation in
             generator.generateCGImageAsynchronously(for: time) { image, _, error in
                 if let image { continuation.resume(returning: image) }
@@ -180,6 +180,15 @@ public actor AVExporter: Exporter {
         }
         withExtendedLifetime(generator) {}
         return frame
+    }
+
+    /// The rendered frame a cover at `seconds` shows: the one that contains the time, held to the last one the file has
+    /// (review 4b, 6 and 12); nil without a frame grid.
+    static func coverIndex(_ graph: RenderGraph, seconds: Double) -> Int? {
+        let frameDuration = graph.videoComposition.frameDuration
+        guard frameDuration.isValid, frameDuration.seconds > 0 else { return nil }
+        let render = (graph.videoComposition.instructions.first as? RenderInstruction)?.request
+        return RenderFrames.frame(at: seconds, fps: render?.output.fps ?? 1 / frameDuration.seconds, count: render?.frameCount ?? Int(Int32.max))
     }
 
     static func coverTitle(_ title: String?, on frame: CGImage) -> CGImage {
@@ -354,7 +363,10 @@ public actor AVExporter: Exporter {
         // A grade that needs the clip grade's kernels fails here with its one message, not as a failed frame (looks spec §10).
         if let controls = job.render.clipControls, ClipPicture.needsKernels(ClipGradeRecipe(controls: controls)) { _ = try ClipGradeKernels.require() }
         let graph = try await builder.build(job.render)
-        defer { withExtendedLifetime((graph.voiceLabLease, graph.contextDemoLease, graph.musicLease, graph.effectsLease, graph.clipVoiceLease)) {} }
+        defer { withExtendedLifetime((graph.voiceLabLease, graph.contextDemoLease, graph.musicLease, graph.effectsLease, graph.clipVoiceLease, graph.scene)) {} }
+        // Complete or it fails (scene plan 4b, decision 3): every frame and person mask the scene needs is made first, with
+        // its own progress; cancelling the export stops it.
+        if let scene = graph.scene { try await scene.prepare { progress(ExportProgress(phase: .preparing, fraction: $0)) } }
         guard Self.canUseSourceOnlyVideo(job.render) || graph.videoComposition.customVideoCompositorClass != nil else {
             throw VoxClipError.exportFailed("This export requires the shared frame compositor")
         }
@@ -418,7 +430,15 @@ public actor AVExporter: Exporter {
         // The cover (ADR-R48): the frame this export renders at its time, through the same compositor (crop, captions,
         // title), embedded as the MP4's cover art and written beside it.
         var coverJPEG: Data?
-        if let cover = job.cover { coverJPEG = try await coverImage(graph, cover: cover) }
+        if let cover = job.cover {
+            #if DEBUG
+            if let hook = Self.beforeCover.withLock({ $0 }) { await hook(job.render) }
+            #endif
+            // The cover frame's graphics and mask are made here, in the task Stop reaches, before its picture is generated:
+            // the compositor never waits for them (second review, F).
+            if let scene = graph.scene, let index = Self.coverIndex(graph, seconds: cover.seconds) { _ = try await scene.prepare(still: index) }
+            coverJPEG = try await coverImage(graph, cover: cover)
+        }
         try Task.checkCancellation()
         let writer = try AVAssetWriter(outputURL: partial, fileType: .mp4)
         let credits = job.render.effects?.credits ?? []
@@ -463,7 +483,7 @@ public actor AVExporter: Exporter {
             let (frames, audioSampleCount, loudness) = try await withThrowingTaskGroup(of: (Int, Int64, SocialLoudnessReport?).self) { group in
                 group.addTask {
                     (0, try await self.pumpVideo(videoSource, duration: job.render.renderedDuration,
-                        frameLimit: Int64((job.render.renderedDuration * output.fps).rounded()),
+                        frameLimit: Int64(job.render.frameCount),
                         pumps: pumps, started: started, progress: progress), nil)
                 }
                 group.addTask {

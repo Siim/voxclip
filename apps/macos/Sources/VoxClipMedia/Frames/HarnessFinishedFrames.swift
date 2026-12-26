@@ -16,7 +16,7 @@ public enum HarnessFinishedFrames {
     static let openRenders = Mutex(0)
 
     /// `request`'s frames at `times`, in order, for `project` saved at `projectURL`: each the first output frame at or
-    /// after its moment inside its stretch (`HarnessFinishedTime.frame(fps:)`). Every recording and footage file the render opens is first checked by the source read's own rule
+    /// after its moment inside its stretch and the frames the render writes (`HarnessFinishedTime.frame(fps:count:)`). Every recording and footage file the render opens is first checked by the source read's own rule
     /// (`HarnessMedia.binding`, on an I/O queue) and opened only at the address that rule gives, with outside references
     /// forbidden; a file that fails is refused, and so is an illustration that isn't a plain file. Each file is looked at
     /// again after drawing, before anything is encoded. A frame showing the creator's own picture or footage a source read
@@ -24,16 +24,16 @@ public enum HarnessFinishedFrames {
     public static func draw(_ request: RenderRequest, project: Project, projectURL: URL?, times: [HarnessFinishedTime],
                             drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
-        _ = try frames(times, fps: request.output.fps)
+        _ = try frames(times, fps: request.output.fps, count: request.frameCount)
         let bound = try await MediaIO.run { try HarnessMedia.binding(request, project: project, projectURL: projectURL) }
         return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), times: times, drawn: drawn)
     }
 
     /// The output frame each moment shows, on the render's own frame grid; a stretch without a frame of its own is refused
     /// before anything is built or drawn.
-    static func frames(_ times: [HarnessFinishedTime], fps: Double) throws -> [Double] {
+    static func frames(_ times: [HarnessFinishedTime], fps: Double, count: Int) throws -> [Double] {
         try times.enumerated().map { index, time in
-            guard let frame = time.frame(fps: fps) else { throw HarnessFinishedPicture.Failure.noFrame(index) }
+            guard let frame = time.frame(fps: fps, count: count) else { throw HarnessFinishedPicture.Failure.noFrame(index) }
             return frame
         }
     }
@@ -45,7 +45,7 @@ public enum HarnessFinishedFrames {
     static func render(_ request: RenderRequest, readableFootage: Set<String>, times: [HarnessFinishedTime],
                        drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
-        let renderedSeconds = try frames(times, fps: request.output.fps)
+        let renderedSeconds = try frames(times, fps: request.output.fps, count: request.frameCount)
         let graph = try await CompositionBuilder().build(request, pictureOnly: true)
         openRenders.withLock { $0 += 1 }
         defer { openRenders.withLock { $0 -= 1 } }

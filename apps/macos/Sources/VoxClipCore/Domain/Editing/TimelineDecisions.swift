@@ -74,6 +74,7 @@ public enum TimelineDecisions {
         case .part(let id): "part:\(id)"
         case .contextDemo(let id): "contextDemo:\(id)"
         case .voice(let id): "voice:\(id)"
+        case .scene(let id): "scene:\(id)"
         }
     }
 }

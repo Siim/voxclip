@@ -1,0 +1,5 @@
+{"_about":"Invented test data: no real words, numbers, people or brands. Places are fractions of the frame; each beat's start and end come from its words.",
+ "beats":[
+  {"id":"words","text":"ELEVEN\nMONTHS","x":0.5,"y":0.21,"size":0.27,"color":"#ffffff","glow":"#ff7a3d"},
+  {"id":"chart","title":"Weekly visitors (invented)","rect":[0.08,0.07,0.84,0.25],"values":[3,4,5,7,9,14,22,35],"unit":"k",
+   "colors":{"text":"#ffffff","accent":"#ffb547","glow":"#ff7a3d","card":"#101218"}}]}

@@ -82,8 +82,15 @@
       "opens": false
     },
     {
-      "name": "v11 is from a newer VoxClip",
+      "name": "v11 reads a row's clip",
       "schemaVersion": 11,
+      "clipId": true,
+      "previousLabel": true,
+      "opens": true
+    },
+    {
+      "name": "v12 is from a newer VoxClip",
+      "schemaVersion": 12,
       "clipId": true,
       "previousLabel": true,
       "opens": false,

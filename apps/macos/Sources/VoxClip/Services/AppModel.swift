@@ -394,6 +394,9 @@ extension ProviderChoice {
     /// before launch.
     @ObservationIgnored lazy var cacheEviction = CacheEvictionScheduler(store: CacheStore(locations: locations), log: log, limitBytes: { [weak self] in
         await self?.cacheLimitBytes ?? CacheEvictionScheduler.defaultLimitBytes
+    }, alsoEvict: { [locations] limit in
+        // Drawn scene frames (doc/spec/scenes.md section 18): at most their own limit, all but those in use on Clear.
+        await SceneFrameStore(locations: locations).evict(limitBytes: min(limit, SceneFrameStore.defaultLimitBytes))
     })
     /// Settings → General → "Cache size limit" in bytes.
     var cacheLimitBytes: Int64 { CacheEvictionScheduler.limitBytes(gigabytes: number("cache.limitGB", fallback: 5)) }

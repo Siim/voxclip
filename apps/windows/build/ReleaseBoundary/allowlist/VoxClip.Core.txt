@@ -617,6 +617,9 @@ attribute VoxClip.Core.Domain.Shared.Project :: property PersistedMotionCues @ S
 attribute VoxClip.Core.Domain.Shared.Project :: property PersistedMotionCues @ System.Text.Json.Serialization.JsonPropertyNameAttribute("motionCues")
 attribute VoxClip.Core.Domain.Shared.Project :: property PersistedMusic @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.Project :: property PersistedMusic @ System.Text.Json.Serialization.JsonPropertyNameAttribute("music")
+attribute VoxClip.Core.Domain.Shared.Project :: property PersistedScenes @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Shared.Project :: property PersistedScenes @ System.Text.Json.Serialization.JsonPropertyNameAttribute("scenes")
+attribute VoxClip.Core.Domain.Shared.Project :: property Scenes @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Shared.Project :: property StyleKit @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.Project :: property Title @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.Project @ System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute(1)
@@ -960,8 +963,10 @@ literal "-zoom-"
 literal "/absolutePath"
 literal "/aiClipIndex"
 literal "/aiResultId"
+literal "/asset"
 literal "/audio"
 literal "/audioOffsetSeconds"
+literal "/beats"
 literal "/by"
 literal "/cancel"
 literal "/candidates"
@@ -979,11 +984,13 @@ literal "/createdAt"
 literal "/displacedVersions"
 literal "/durationSeconds"
 literal "/edgeGain"
+literal "/enabled"
 literal "/end"
 literal "/endSeconds"
 literal "/endWordId"
 literal "/engine"
 literal "/excessLu"
+literal "/firstWordId"
 literal "/footage"
 literal "/gainDb"
 literal "/id"
@@ -993,6 +1000,8 @@ literal "/kind"
 literal "/label"
 literal "/language"
 literal "/languageProbability"
+literal "/lastWordId"
+literal "/layers"
 literal "/leadInSeconds"
 literal "/lipsyncModel"
 literal "/listenThrough"
@@ -1002,6 +1011,7 @@ literal "/microPause"
 literal "/model"
 literal "/motionCues"
 literal "/music"
+literal "/name"
 literal "/notInTake"
 literal "/offsetSeconds"
 literal "/origin"
@@ -1054,6 +1064,7 @@ literal "/transcript"
 literal "/transition"
 literal "/transitionSeconds"
 literal "/usd"
+literal "/variants"
 literal "/verbatim"
 literal "/video"
 literal "/videoRetime"
@@ -11188,6 +11199,7 @@ member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Creator(
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_DurationSeconds()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_File()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Id()
+member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Kind()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_License()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Source()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_SourceUrl()
@@ -11199,6 +11211,7 @@ member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_Creator(
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_DurationSeconds(double)
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_File(string)
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_Id(string)
+member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_Kind(string)
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_License(string)
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_Source(string)
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public set_SourceUrl(string)
@@ -11219,13 +11232,14 @@ member VoxClip.Core.Domain.Effects.ClipEffectTrackSample :: method public set_T(
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private BundledSounds
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Censor
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Common
+member VoxClip.Core.Domain.Effects.ClipEffects :: field private GeneratedSettings
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Identifier
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Positions
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private SoundFile
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RectIsValid(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RegionIsValid(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal UsesTimelineEditFields(System.Text.Json.JsonElement)
-member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ValidateWire(System.Text.Json.JsonElement,bool)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ValidateWire(System.Text.Json.JsonElement,bool,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private .cctor()
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Matches(string,string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Number(System.Text.Json.JsonElement)
@@ -11233,8 +11247,9 @@ member VoxClip.Core.Domain.Effects.ClipEffects :: method private Object(System.T
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Rect(System.Text.Json.JsonElement,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Require(bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Validate(System.Text.Json.JsonElement,string,bool)
-member VoxClip.Core.Domain.Effects.ClipEffects :: method private ValidateWireEntry(System.Text.Json.JsonElement,bool)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method private ValidateWireEntry(System.Text.Json.JsonElement,bool,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public Adding(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method public GeneratedLengthRange(string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public IsCensor(string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public IsValidEntry(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public KindKeys(string)
@@ -11263,6 +11278,7 @@ member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_F
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_Freezes()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_Images()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_Picture()
+member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_SilentSounds()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_SoundPaths()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_WithoutSounds()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public op_Equality(VoxClip.Core.Domain.Effects.ClipEffectsRenderInput,VoxClip.Core.Domain.Effects.ClipEffectsRenderInput)
@@ -13159,6 +13175,40 @@ member VoxClip.Core.Domain.Music.ProjectMusic :: method public set_Source(VoxCli
 member VoxClip.Core.Domain.Music.ProjectMusic :: method public set_SourceUrl(string)
 member VoxClip.Core.Domain.Music.ProjectMusic :: method public set_StartOffsetSeconds(double)
 member VoxClip.Core.Domain.Music.ProjectMusic :: method public set_Title(string)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field private Identifier
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field private Layers
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field private Shapes
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MacOnlyMessage
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumBeats
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumDepth
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumOffset
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumTitle
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumVariantWeight
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: field public MaximumWholeNumber
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method internal ValidateWire(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private .cctor()
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Keys(System.Text.Json.JsonElement,string,string[])
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Problem(string,string)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Require(bool,string,string)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Text(System.Text.Json.JsonElement,string,string,int)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Wire(VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public DataProblem(System.Text.Json.JsonElement,int)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNotice(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNoticeForTargets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<string>)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Pruned(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public SceneOf(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Validate(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Weight(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Asset
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Beats
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Captions
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public ClipId
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Enabled
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Id
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Layers
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Title
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public Variants
+member VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey :: field public value__
 member VoxClip.Core.Domain.Share.ExportCover :: field public Limit
 member VoxClip.Core.Domain.Share.ExportCover :: field public Quality
 member VoxClip.Core.Domain.Share.ExportCover :: method public Frame(VoxClip.Core.Domain.Shared.ComposeSnapshot,double,long)
@@ -13898,6 +13948,7 @@ member VoxClip.Core.Domain.Shared.Project :: field private clipControls
 member VoxClip.Core.Domain.Shared.Project :: field private clipEffects
 member VoxClip.Core.Domain.Shared.Project :: field private motionCues
 member VoxClip.Core.Domain.Shared.Project :: field private music
+member VoxClip.Core.Domain.Shared.Project :: field private scenes
 member VoxClip.Core.Domain.Shared.Project :: method private .ctor(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Shared.Project :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.Project :: method private WithProjectExtension(string,System.Nullable`1<System.Text.Json.JsonElement>)
@@ -13934,7 +13985,9 @@ member VoxClip.Core.Domain.Shared.Project :: method public get_PersistedClipCont
 member VoxClip.Core.Domain.Shared.Project :: method public get_PersistedClipEffects()
 member VoxClip.Core.Domain.Shared.Project :: method public get_PersistedMotionCues()
 member VoxClip.Core.Domain.Shared.Project :: method public get_PersistedMusic()
+member VoxClip.Core.Domain.Shared.Project :: method public get_PersistedScenes()
 member VoxClip.Core.Domain.Shared.Project :: method public get_SavedBy()
+member VoxClip.Core.Domain.Shared.Project :: method public get_Scenes()
 member VoxClip.Core.Domain.Shared.Project :: method public get_SchemaVersion()
 member VoxClip.Core.Domain.Shared.Project :: method public get_Share()
 member VoxClip.Core.Domain.Shared.Project :: method public get_StyleKit()
@@ -13969,7 +14022,9 @@ member VoxClip.Core.Domain.Shared.Project :: method public set_PersistedClipCont
 member VoxClip.Core.Domain.Shared.Project :: method public set_PersistedClipEffects(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Shared.Project :: method public set_PersistedMotionCues(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.ContextDemo.MotionCue>)
 member VoxClip.Core.Domain.Shared.Project :: method public set_PersistedMusic(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>)
+member VoxClip.Core.Domain.Shared.Project :: method public set_PersistedScenes(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Shared.Project :: method public set_SavedBy(VoxClip.Core.Domain.Shared.SavedBy)
+member VoxClip.Core.Domain.Shared.Project :: method public set_Scenes(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Shared.Project :: method public set_SchemaVersion(int)
 member VoxClip.Core.Domain.Shared.Project :: method public set_Share(VoxClip.Core.Domain.Shared.ProjectShare)
 member VoxClip.Core.Domain.Shared.Project :: method public set_StyleKit(VoxClip.Core.Domain.Clips.StyleKit)
@@ -14158,12 +14213,14 @@ member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal ColorGr
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal CurrentVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal FrameVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal RecordingNotesVersion
+member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal ScenesVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal SpokenSourcesVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal Deserialize(string,int)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal ForWriting(VoxClip.Core.Domain.Shared.Project,int)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal RequiredVersion(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal SerializeForSave(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal UsesAgentFields(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal UsesSceneFields(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method internal WrittenVersion(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method private Framed(VoxClip.Core.Domain.Shared.Project,int)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: method private Normalize(VoxClip.Core.Domain.Transcript.Transcript)
@@ -27837,6 +27894,8 @@ type VoxClip.Core.Domain.Music.MusicSource
 type VoxClip.Core.Domain.Music.MusicSuggestionResult
 type VoxClip.Core.Domain.Music.MusicWords
 type VoxClip.Core.Domain.Music.ProjectMusic
+type VoxClip.Core.Domain.Scenes.ProjectScenes
+type VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey
 type VoxClip.Core.Domain.Share.ExportCover
 type VoxClip.Core.Domain.Share.Mp4Box
 type VoxClip.Core.Domain.Share.Mp4ChunkOffsets

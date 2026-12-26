@@ -33,17 +33,21 @@ public final class CacheEvictionScheduler: Sendable {
         var completedRuns = 0
     }
     private let store: CacheStore
+    /// What else each pass trims, with the pass's limit: the drawn scene frames (doc/spec/scenes.md section 18).
+    private let alsoEvict: (@Sendable (Int64) async -> Void)?
     private let log: any Logger
     private let currentLimit: @Sendable () async -> Int64
     private let sleep: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let state = Mutex(State())
 
-    /// `limitBytes` is read when each pass starts. `sleep` and `now` are injectable for tests.
+    /// `limitBytes` is read when each pass starts. `alsoEvict` runs after each pass with its limit (0 for both Clear
+    /// actions). `sleep` and `now` are injectable for tests.
     public init(store: CacheStore, log: any Logger, limitBytes: @escaping @Sendable () async -> Int64,
+                alsoEvict: (@Sendable (Int64) async -> Void)? = nil,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 now: @escaping @Sendable () -> Date = { Date() }) {
-        self.store = store; self.log = log; currentLimit = limitBytes; self.sleep = sleep; self.now = now
+        self.store = store; self.log = log; currentLimit = limitBytes; self.alsoEvict = alsoEvict; self.sleep = sleep; self.now = now
     }
 
     /// Schedules the launch pass `launchDelay` from now. Later calls return the same task.
@@ -112,5 +116,6 @@ public final class CacheEvictionScheduler: Sendable {
         } catch {
             await log.write(LogEntry(level: .warn, category: "cache", message: "eviction=failed pass=\(name)"))
         }
+        await alsoEvict?(limit)
     }
 }

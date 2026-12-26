@@ -688,6 +688,7 @@ member VoxClip.App.Controls.ExportDialog :: field private primaryPath
 member VoxClip.App.Controls.ExportDialog :: field private progress
 member VoxClip.App.Controls.ExportDialog :: field private quality
 member VoxClip.App.Controls.ExportDialog :: field private running
+member VoxClip.App.Controls.ExportDialog :: field private sceneNote
 member VoxClip.App.Controls.ExportDialog :: field private share
 member VoxClip.App.Controls.ExportDialog :: field private shareFlow
 member VoxClip.App.Controls.ExportDialog :: field private snapshot

@@ -17,7 +17,9 @@ public static class ProjectSerialization
     /// <summary>The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
     /// previous label, a picture-mark aim, the marked region on footage and motion cues, and a queued chat turn (#112).</summary>
     internal const int AgentFieldsVersion = 10;
-    internal const int CurrentVersion = AgentFieldsVersion;
+    /// <summary>The v11 step (ADR-R64): a clip's scene, and an effect's sound made on the Mac (<c>source: generated</c>).</summary>
+    internal const int ScenesVersion = 11;
+    internal const int CurrentVersion = ScenesVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
     public static Project Deserialize(string json) => Deserialize(json, CurrentVersion);
 
@@ -117,11 +119,12 @@ public static class ProjectSerialization
         return json;
     }
 
-    /// <summary>The version the fields present need: 10 with a v10 field, 9 with recording notes, 8 with cut edges, an agent
-    /// thread or a clip's colour grade, 7 with spoken recordings, 4 with a recording fingerprint, otherwise none (1); story parts
-    /// and timeline edit fields promote on their own.</summary>
+    /// <summary>The version the fields present need: 11 with a scene or a generated sound, 10 with a v10 field, 9 with recording
+    /// notes, 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken recordings, 4 with a recording fingerprint,
+    /// otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
-        UsesAgentFields(project) ? AgentFieldsVersion
+        UsesSceneFields(project) ? ScenesVersion
+        : UsesAgentFields(project) ? AgentFieldsVersion
         : project.Notes is { Count: > 0 } ? RecordingNotesVersion
         : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
@@ -138,13 +141,21 @@ public static class ProjectSerialization
             turn.Offers.Any(offer => offer.MusicShape is not null) || turn.Links?.Any(link => link.HasContextDemoFields) == true) == true ||
         project.Media.Footage?.Any(entry => entry.Region is not null) == true || project.MotionCues.Any(cue => cue.Region is not null);
 
-    /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 once its fields are gone, to 9 with
-    /// recording notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are gone; and lowered from 7 or 8
-    /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.</summary>
+    /// <summary>Whether the project holds a v11 field: a scene, or a sound effect the Mac makes from its settings.</summary>
+    internal static bool UsesSceneFields(Project project) =>
+        project.Scenes.Count > 0 || project.ClipEffects.Any(effect => effect.TryGetProperty("sound", out var sound) &&
+            sound.ValueKind == JsonValueKind.Object && sound.TryGetProperty("source", out var source) &&
+            source.ValueKind == JsonValueKind.String && source.GetString() == "generated");
+
+    /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 11 or 10 once their fields are gone, to
+    /// 10 with a v10 field, 9 with recording notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are
+    /// gone; and lowered from 7 or 8 to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project
+    /// already meets.</summary>
     internal static int WrittenVersion(Project project)
     {
         var required = RequiredVersion(project);
         if (project.SchemaVersion >= 1 && project.SchemaVersion < required) return required;
+        if (project.SchemaVersion == ScenesVersion && required < ScenesVersion) return Math.Max(required, FrameVersion);
         if (project.SchemaVersion == AgentFieldsVersion && required < AgentFieldsVersion) return Math.Max(required, FrameVersion);
         if (project.SchemaVersion == RecordingNotesVersion && required < RecordingNotesVersion) return FrameVersion;
         if (project.SchemaVersion >= SpokenSourcesVersion && project.SchemaVersion > required) return Math.Max(required, TimelineEditFields.Version);
@@ -198,6 +209,7 @@ public static class ProjectSerialization
         ContextDemoProject.Validate(project);
         VoxClip.Core.Domain.Music.MusicProject.Validate(project);
         VoxClip.Core.Domain.Effects.ClipEffects.Validate(project);
+        VoxClip.Core.Domain.Scenes.ProjectScenes.Validate(project);
         VoxClip.Core.Domain.Clips.ClipControlsProject.Validate(project);
         VoxClip.Core.Domain.Captions.CaptionTranslations.Validate(project);
         StoryClips.Validate(project);

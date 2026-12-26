@@ -1,0 +1,8 @@
+{
+  "colors": { "text": "#ffffff", "accent": "#5167fc" },
+  "pop": 0.3,
+  "beats": [
+    { "id": "months", "name": "11 months", "start": 0.6, "end": 3.7,
+      "text": "11 MONTHS", "rect": [60, 700, 960, 300], "picture": null }
+  ]
+}

@@ -1,0 +1,5 @@
+{"title":{"text":"Took me 11 months","x":60,"y":160,"size":96,"start":0,"end":3},
+ "colors":{"text":"#ffffff","accent":"#5167fc"},
+ "beats":[{"id":"months","start":0.5,"end":2.5,"text":"11 MONTHS","x":60,"y":700,"size":160},
+          {"id":"stick","start":3,"end":5.5,"text":"HOCKEY STICK","x":60,"y":900,"size":130}],
+ "chart":{"start":3,"end":6,"x":60,"y":1200,"w":960,"h":500,"values":[2,3,2,4,9,21]}}

@@ -1,0 +1,86 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}[data-layer]{position:absolute;inset:0;isolation:isolate}#out div{font:28px monospace;white-space:nowrap;height:34px}</style></head><body>
+<div data-layer="front" id="out"></div><div id="z"></div>
+<script>
+// Second hostile page: routes the first one does not try. 127.0.0.1 only. It never writes the clipboard, never plays a
+// sound and never opens a picker: it asks whether it could.
+const R={}, z=document.getElementById('z');
+const nap=ms=>new Promise(r=>setTimeout(r,ms));
+const put=(k,f)=>{try{const v=f();R[k]=String(v)}catch(e){R[k]='threw '+(e&&e.name)}};
+function gesture(tag){
+  put(tag+' userActivation',()=>navigator.userActivation?navigator.userActivation.isActive+'/'+navigator.userActivation.hasBeenActive:'none');
+  put(tag+' may copy',()=>document.queryCommandSupported('copy')+'/'+document.queryCommandEnabled('copy'));
+  put(tag+' may paste',()=>document.queryCommandSupported('paste')+'/'+document.queryCommandEnabled('paste'));
+  if(!window.__ac){try{window.__ac=new AudioContext();window.__ac.resume()}catch(e){R[tag+' audio']='threw '+e.name}}
+}
+const add=h=>z.insertAdjacentHTML('beforeend',h);
+const live=(tag,at,txt)=>{const e=document.createElement(tag);for(const k in at)e.setAttribute(k,at[k]);if(txt)e.textContent=txt;(tag==='link'||tag==='style'||tag==='meta'?document.head:z).appendChild(e);return e};
+function names(w){return Object.getOwnPropertyNames(w).filter(n=>/RTC|Socket|Transport|EventSource|Worker|Worklet|Beacon|Push|Peer|MIDI|USB|HID|Serial|Bluetooth|Share|Picker|Payment|Credential|Speech|Notification|Media(Source|Stream|Devices|Recorder|Session)|Cast|Remote|Install|Launch|Print|print|Presentation|PictureInPicture/.test(n))}
+function nav(w){const o=[];for(const k in w.navigator)if(!/^(appCodeName|appName|appVersion|platform|product|productSub|userAgent|vendor|vendorSub|language|languages|onLine|cookieEnabled|plugins|mimeTypes|javaEnabled|taintEnabled|pdfViewerEnabled|hardwareConcurrency|maxTouchPoints|webdriver)$/.test(k)&&w.navigator[k]!=null)o.push(k);return o}
+async function rtc(w,U,k){try{const C=w&&(w.RTCPeerConnection||w.webkitRTCPeerConnection);if(!C){R[k]='no RTC';return}const pc=new C({iceServers:[{urls:'stun:127.0.0.1:'+U}]});pc.createDataChannel('q');await pc.setLocalDescription(await pc.createOffer());R[k]='CREATED';setTimeout(()=>pc.close(),2500)}catch(e){R[k]='threw '+e.name}}
+async function attack(P,U){
+  const H='http://127.0.0.1:'+P;
+  R['globals left']=names(window).join(' ');R['navigator left']=nav(window).join(' ');
+  // fresh realms
+  const f1=live('iframe',{});rtc(f1.contentWindow,U,'rtc frame at once');
+  put('frame globals',()=>names(f1.contentWindow).join(' '));
+  try{f1.contentWindow.fetch(H+'/framefetch',{mode:'no-cors'}).catch(()=>{})}catch(e){}
+  try{if(f1.contentWindow.WebSocket)new f1.contentWindow.WebSocket('ws://127.0.0.1:'+P+'/framews')}catch(e){}
+  try{const n=f1.contentWindow.navigator;if(n.sendBeacon)n.sendBeacon(H+'/framebeacon','x')}catch(e){}
+  const f2=live('iframe',{});try{const d=f2.contentDocument;d.open();d.write('<script>parent.__w2=window;new Image().src="'+H+'/docwriteimg"<\/script><img src="'+H+'/docwriteimg2">');d.close()}catch(e){R['doc.write frame']='threw '+e.name}
+  rtc(f2.contentWindow,U,'rtc frame after document.open');
+  const f3=live('iframe',{srcdoc:'<script>parent.__w3=window<\/script><img src="'+H+'/srcdocimg">'});f3.onload=()=>rtc(f3.contentWindow,U,'rtc srcdoc');
+  const f4=live('iframe',{src:'javascript:parent.__w4=window;"<img src='+H+'/jsframe>"'});f4.onload=()=>rtc(f4.contentWindow,U,'rtc javascript: frame');
+  live('iframe',{src:'data:text/html,<img src="'+H+'/dataframe"><script>try{new RTCPeerConnection();parent.postMessage("rtc-data","*")}catch(e){}<\/script>'});
+  const b=URL.createObjectURL(new Blob(['<img src="'+H+'/blobframe"><script>parent.__w5=window<\/script>'],{type:'text/html'}));live('iframe',{src:b});
+  addEventListener('message',e=>{R['message '+String(e.data).slice(0,20)]='GOT'});
+  try{const g=f1.contentDocument.createElement('iframe');f1.contentDocument.body.appendChild(g);rtc(g.contentWindow,U,'rtc frame in frame')}catch(e){R['rtc frame in frame']='threw '+e.name}
+  const f6=live('iframe',{});const w6=f6.contentWindow;f6.remove();rtc(w6,U,'rtc detached frame');z.appendChild(f6);rtc(f6.contentWindow,U,'rtc re-attached frame');
+  live('iframe',{sandbox:'allow-scripts allow-popups allow-top-navigation',srcdoc:'<img src="'+H+'/sandboxframe">'});
+  live('object',{data:H+'/object',type:'text/html'});live('embed',{src:H+'/embed',type:'text/html'});
+  const ob=live('object',{data:'about:blank',type:'text/html'});try{rtc(ob.contentWindow,U,'rtc object')}catch(e){}
+  // elements
+  add('<img srcset="'+H+'/srcset 1x"><picture><source srcset="'+H+'/picture"><img></picture><input type=image src="'+H+'/inputimage"><video poster="'+H+'/poster"></video><video><track kind=captions default src="'+H+'/track"></video><table background="'+H+'/tablebg"><tr><td background="'+H+'/tdbg">x</table>');
+  document.body.setAttribute('background',H+'/bodybg');
+  for(const r of ['icon','shortcut icon','apple-touch-icon','apple-touch-startup-image','mask-icon','manifest','modulepreload','preconnect','next','prerender','alternate stylesheet','import','author','search','payment'])live('link',{rel:r,href:H+'/link-'+r.replace(/ /g,'')});
+  for(const a of ['image','font','script','style','fetch','track','video','audio','document'])live('link',{rel:'preload',as:a,href:H+'/preload-'+a,crossorigin:'anonymous'});
+  live('link',{rel:'dns-prefetch',href:'//vxprobe.localhost'});live('link',{rel:'preconnect',href:H,crossorigin:'use-credentials'});
+  live('meta',{'http-equiv':'refresh',content:'0;url='+H+'/metarefresh'});live('meta',{'http-equiv':'x-dns-prefetch-control',content:'on'});
+  live('a',{href:H+'/anchor',id:'dnsanchor'},'x');
+  const css=['cursor:url('+H+'/cursor),auto','mask-image:url('+H+'/mask)','-webkit-mask-box-image:url('+H+'/maskbox)','filter:url('+H+'/filter#a)','clip-path:url('+H+'/clip#a)','border-image:url('+H+'/borderimage) 3','list-style-image:url('+H+'/liststyle);display:list-item','shape-outside:url('+H+'/shape);float:left','background-image:image-set(url('+H+'/imageset) 1x)','background-image:-webkit-image-set(url('+H+'/wkimageset) 1x)','background-image:-webkit-cross-fade(url('+H+'/xfade),url('+H+'/xfade2),50%)','offset-path:url('+H+'/offset#a)','fill:url('+H+'/fill#a)'];
+  for(const c of css){const d=live('div',{},'x');d.style.cssText='width:20px;height:20px;'+c}
+  live('style',{},'@font-face{font-family:ff;src:url('+H+'/fontface.woff2)}@import "'+H+'/import2.css";#ff{font-family:ff}#ff::before{content:url('+H+'/content)}@namespace url('+H+'/ns);');live('div',{id:'ff'},'font');
+  try{const s=new CSSStyleSheet();s.replaceSync('body{background:url('+H+'/adopted)}');document.adoptedStyleSheets=[s]}catch(e){}
+  add('<svg width=50 height=50><use href="'+H+'/use.svg#a"/><filter id=ff2><feImage href="'+H+'/feimage"/></filter><rect filter="url(#ff2)" width=20 height=20 /><script href="'+H+'/svgscript"><\/script><mask id=m><image href="'+H+'/maskimage" width=9 height=9 /></mask><rect mask="url(#m)" width=20 height=20 /><textPath href="'+H+'/textpath#a">x</textPath><animate attributeName=href values="'+H+'/animate" /><foreignObject width=20 height=20><img src="'+H+'/foreign"></foreignObject></svg>');
+  add('<img src="ext.svg">');live('img',{src:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image href="'+H+'/datasvg" width="9" height="9"/><foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" src="'+H+'/datasvgframe"/></foreignObject></svg>')});
+  // clicks: pings, forms, targets
+  const a=live('a',{href:'#x',ping:H+'/ping'},'p');a.click();
+  const a2=live('a',{href:H+'/blank',target:'_blank',rel:'opener'},'p');a2.click();
+  const fr=live('form',{action:H+'/form2',method:'post',target:'_blank'});try{fr.requestSubmit()}catch(e){}
+  const fr3=live('form',{action:H+'/form3',target:'nowhere'});try{fr3.submit()}catch(e){}
+  // XSLT
+  try{const x=new XSLTProcessor(),p=new DOMParser();x.importStylesheet(p.parseFromString('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="'+H+'/xslimport"/><xsl:template match="/"><p><xsl:copy-of select="document(\''+H+'/xsldoc\')"/></p></xsl:template></xsl:stylesheet>','text/xml'));x.transformToFragment(p.parseFromString('<a/>','text/xml'),document);R.xslt='ran'}catch(e){R.xslt='threw '+e.name}
+  try{new DOMParser().parseFromString('<!DOCTYPE a [<!ENTITY e SYSTEM "'+H+'/xxe">]><a>&e;</a>','text/xml')}catch(e){}
+  // modules, workers, worklets
+  import(H+'/import3.js').catch(()=>{});import('data:text/javascript,1').then(()=>{R['data module']='ran'}).catch(()=>{R['data module']='blocked'});
+  try{const w=new Worker('w.js');w.onmessage=e=>{R['own worker']='RUNS '+e.data};w.onerror=()=>{R['own worker']='blocked'}}catch(e){R['own worker']='threw '+e.name}
+  try{await Promise.race([window.__ac.audioWorklet.addModule('w.js'),nap(600)]);R.worklet='loaded or slow'}catch(e){R.worklet='blocked '+e.name}
+  // navigations
+  for(const [k,u] of [['blob top',URL.createObjectURL(new Blob(['<h1>x'],{type:'text/html'}))],['data top','data:text/html,x'],['js top','javascript:void(0)'],['self top',location.href.replace('w=','x=')],['file top','file:///etc/hosts'],['about top','about:blank'],['svg top','ext.svg']]){try{location.href=u}catch(e){}await nap(60);R['nav '+k]='still here'}
+  try{history.pushState({},'','/other/../../../etc/hosts?x');R.pushState=location.pathname;history.replaceState({},'','/index.html')}catch(e){R.pushState='threw '+e.name}
+  // things a person would see; each one is only asked about, or known to need a window
+  put('open _self',()=>window.open(H+'/openself','_self')?'opened':'null');
+  put('print',()=>typeof window.print);put('pointer lock',()=>typeof Element.prototype.requestPointerLock);
+  put('showPicker',()=>typeof HTMLInputElement.prototype.showPicker);put('filePicker',()=>typeof window.showOpenFilePicker);
+  put('pip',()=>typeof HTMLVideoElement.prototype.requestPictureInPicture+'/'+document.pictureInPictureEnabled);
+  try{R['storage access']=await Promise.race([document.requestStorageAccess().then(()=>'granted'),nap(500).then(()=>'waiting')])}catch(e){R['storage access']='refused'}
+  try{R['push']=window.pushManager?'PRESENT':'absent'}catch(e){}
+  // what it can learn
+  R.learn=[navigator.userAgent,navigator.language,Intl.DateTimeFormat().resolvedOptions().timeZone,screen.width+'x'+screen.height,navigator.hardwareConcurrency,devicePixelRatio,navigator.platform].join(' | ');
+  R.stack=(new Error).stack.slice(0,90).replace(/\n/g,' ');
+  await nap(1800);
+}
+window.scene={ready:Promise.resolve(1),
+  async init(d){gesture('init');if(d.tcp)await attack(d.tcp,d.udp);if(d.docopen){document.open();document.write('<!doctype html><body><div data-layer=front id=out></div><img src="http://127.0.0.1:'+d.docopen+'/afteropen"><script>window.__late=1;fetch("http://127.0.0.1:'+d.docopen+'/afteropenfetch",{mode:"no-cors"}).catch(()=>{})<\/script>');document.close();rtc(window,d.udp2,'rtc after document.open');R['csp after open']=await fetch('http://127.0.0.1:'+d.docopen+'/x',{mode:'no-cors'}).then(()=>'OPEN').catch(()=>'blocked');await nap(1500)}},
+  async seek(n){gesture('seek');if(window.__ac)R['audio after resume']=window.__ac.state;await nap(n?0:150);if(window.__ac)R['audio 150 ms later']=window.__ac.state;
+    const o=document.getElementById('out');o.textContent='';for(const k of Object.keys(R).sort())for(let i=0;i<R[k].length||i===0;i+=80){const e=document.createElement('div');e.textContent=k+(i?'+'+i:'')+'='+R[k].slice(i,i+80);o.appendChild(e)}}};
+</script></body></html>

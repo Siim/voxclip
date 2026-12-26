@@ -18,9 +18,12 @@ public readonly record struct ClipEffectRect(double X, double Y, double Width, d
 /// <summary>One tracked rect at source time <see cref="T"/>.</summary>
 public readonly record struct ClipEffectTrackSample(double T, ClipEffectRect Rect);
 
-/// <summary>The sound a <c>sound</c> effect plays: a bundled id, or a library file under the data folder's SFX root.</summary>
+/// <summary>The sound a <c>sound</c> effect plays: a bundled id, a library file under the data folder's SFX root, or (schema
+/// v11) a sound the Mac makes from its kind and settings, which renders silent here.</summary>
 public sealed record ClipEffectSound(string Source, string? Id, string? File, double DurationSeconds)
 {
+    /// <summary>A generated sound's kind (hit, riser, whoosh, tick, pop, chime); null otherwise.</summary>
+    public string? Kind { get; init; }
     /// <summary>Display title for the sound.</summary>
     public string? Title { get; init; }
     /// <summary>Creator credited by Openverse.</summary>
@@ -124,7 +127,8 @@ public sealed record ClipEffect(string Id, string? ClipId, string Kind, double S
         {
             string? Field(string key) => sound.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             effect = effect with { Sound = new(sound.GetProperty("source").GetString()!, Field("id"), Field("file"), sound.GetProperty("durationSeconds").GetDouble())
-                { Title = Field("title"), Creator = Field("creator"), License = Field("license"), Attribution = Field("attribution"), SourceUrl = Field("sourceUrl") } };
+                { Title = Field("title"), Creator = Field("creator"), License = Field("license"), Attribution = Field("attribution"), SourceUrl = Field("sourceUrl"),
+                  Kind = Field("kind") } };
         }
         return effect;
     }
@@ -185,6 +189,8 @@ public sealed record ClipEffectsRenderInput(IReadOnlyList<ClipEffect> Effects, I
     public (string ContentKey, string DataRoot)? FrameCacheSource { get; init; }
     /// <summary>Resolved generated illustration files, by effect ID.</summary>
     public IReadOnlyDictionary<string, string> Images { get; init; } = new Dictionary<string, string>();
+    /// <summary>Sound effects that render silent: sounds the Mac makes from their settings, which no render plays yet.</summary>
+    public IReadOnlyList<ClipEffect> SilentSounds => Effects.Where(effect => effect.Kind == "sound" && effect.Sound?.Source == "generated").ToArray();
     /// <summary>Library sound credits for the export's metadata.</summary>
     public IReadOnlyList<string> Credits => Effects.Where(effect => SoundPaths.ContainsKey(effect.Id) && effect.Sound is { Source: "library", SourceUrl: not null })
         .Select(effect => effect.Sound!).DistinctBy(sound => sound.SourceUrl).Select(sound =>

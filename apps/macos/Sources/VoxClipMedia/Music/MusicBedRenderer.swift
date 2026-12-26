@@ -49,21 +49,19 @@ final class MusicCAFWriter {
 /// start offset or looped with equal-power crossfades. The result is a 48 kHz stereo float CAF that the shared
 /// composition adds as a second audio track, so preview and export play the same mix.
 enum MusicBedRenderer {
-    static let rate = 48_000.0
+    static let rate = MusicBedLayout.rate
 
     static func stage(_ input: MusicRenderInput, composition: AVComposition, voiceTrack: AVCompositionTrack?,
                       durationSeconds: Double, scratchRoot: URL, mapTime: (Double) -> Double = { $0 },
                       isolation: isolated (any Actor)? = #isolation) async throws -> MusicBedLease {
         try Task.checkCancellation()
-        let outputFrames = Int((durationSeconds * rate).rounded())
+        guard let outputFrames = MusicBedLayout.outputFrames(seconds: durationSeconds) else {
+            throw VoxClipError.exportFailed("The clip's length cannot be used for music")
+        }
         guard outputFrames > 0 else { throw VoxClipError.exportFailed("The clip is too short for music") }
         let speech = try await speechLevels(composition: composition, track: voiceTrack, durationSeconds: durationSeconds)
         let entry = input.entry
-        let referenceEnd = entry.startOffsetSeconds + durationSeconds
-        let segmentEnd = entry.segments?.map { segment in
-            segment.loop ? entry.asset.durationSeconds : segment.songFromSeconds + segment.lengthSeconds
-        }.max() ?? 0
-        let track = try await decodeStereo(input.assetURL, upToSeconds: max(referenceEnd, segmentEnd))
+        let track = try await decodeStereo(input.assetURL, upToSeconds: MusicBedLayout.decodeSeconds(entry, durationSeconds: durationSeconds))
         guard let plan = MusicBedPlan(track: track, speech: speech, entry: entry, outputFrames: outputFrames, rate: rate,
                                       mapTime: mapTime) else {
             throw VoxClipError.decodeFailed("The music track is too short to use")
@@ -175,19 +173,16 @@ struct MusicBedPlan: Sendable {
     init?(track: [Float], speech: [Double], entry: ProjectMusic, outputFrames: Int, rate: Double,
           mapTime: (Double) -> Double = { $0 }) {
         let trackFrames = track.count / 2
-        let offsetFrames = Int((entry.startOffsetSeconds * rate).rounded())
-        let first = min(offsetFrames, max(0, trackFrames - 1))
-        if let segments = entry.segments {
-            guard trackFrames >= 4 else { return nil }
-            let assetFrames = Int((entry.asset.durationSeconds * rate).rounded())
-            self.segments = MusicMix.segmentPieces(segments, trackFrames: min(assetFrames, trackFrames), outputFrames: outputFrames,
-                                                    rate: rate, mapTime: mapTime)
+        let first = MusicBedLayout.firstFrame(entry, trackFrames: trackFrames, rate: rate)
+        switch MusicBedLayout.pieces(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate, mapTime: mapTime) {
+        case .segments(let placements)?:
+            segments = placements
             pieces = []
-        } else {
+        case .loop(let loop)?:
             segments = nil
-            pieces = MusicMix.loopPieces(trackFrames: trackFrames, offsetFrames: first,
-                                         outputFrames: outputFrames, crossfadeFrames: Int(MusicMix.loopCrossfadeSeconds * rate))
-            guard !pieces.isEmpty else { return nil }
+            pieces = loop
+        case nil:
+            return nil
         }
         // Per-frame power averaged over both channels, so a wide stereo track is not read 3 dB quieter than it plays.
         let referenceFrames = segments == nil ? trackFrames : min(trackFrames, first + outputFrames + Int(0.05 * rate))
@@ -211,9 +206,8 @@ struct MusicBedPlan: Sendable {
 
     /// The bed's gain at output `frame`: the static bed gain, the fades and the ducking.
     func gain(atFrame frame: Int) -> Double {
-        let seconds = Double(frame) / rate
-        let fade = MusicMix.fadeFactor(at: seconds, duration: Double(outputFrames) / rate, fadeIn: fadeInSeconds, fadeOut: fadeOutSeconds)
-        return pow(10, bedGainDb / 20) * fade * MusicMix.duckFactor(ducking, at: seconds)
+        let fade = MusicBedLayout.bedFade(atFrame: frame, outputFrames: outputFrames, rate: rate, fadeIn: fadeInSeconds, fadeOut: fadeOutSeconds)
+        return pow(10, bedGainDb / 20) * fade * MusicMix.duckFactor(ducking, at: Double(frame) / rate)
     }
 
     /// Interleaved stereo bed frames `start..<start + count`: the pieces' weighted samples of `track` times each frame's gain.
@@ -242,8 +236,7 @@ struct MusicBedPlan: Sendable {
         var samples = [Float](repeating: 0, count: count * 2)
         for placement in segments {
             let span = placement.span, segment = placement.segment
-            let shape = ItemShape(fadeInSeconds: segment.fadeInSeconds, fadeOutSeconds: segment.fadeOutSeconds,
-                                  gainPoints: segment.gainPoints)
+            let shape = MusicBedLayout.shape(segment)
             let base = pow(10, (bedGainDb + segment.gainDb) / 20)
             for piece in placement.pieces {
                 let pieceStart = span.outputStart + piece.outputStart
@@ -253,9 +246,8 @@ struct MusicBedPlan: Sendable {
                 for frame in from..<to {
                     let local = frame - span.outputStart
                     let index = frame - pieceStart
-                    let envelope = MusicMix.itemGain(at: Double(local) / rate, shape: shape, length: segment.lengthSeconds)
-                    let weight = MusicMix.pieceWeight(span, at: local) * MusicMix.pieceWeight(piece, at: index)
-                    let factor = Float(base * envelope * weight * MusicMix.duckFactor(ducking, at: Double(frame) / rate))
+                    let shaped = MusicBedLayout.segmentWeights(placement, piece: piece, local: local, index: index, shape: shape, rate: rate)
+                    let factor = Float(base * shaped.envelope * shaped.weight * MusicMix.duckFactor(ducking, at: Double(frame) / rate))
                     let source = 2 * (piece.sourceStart + index), target = 2 * (frame - start)
                     samples[target] += track[source] * factor
                     samples[target + 1] += track[source + 1] * factor

@@ -115,7 +115,7 @@ extension CLIWorkflow {
                 if let band = item.band { detail += " in the \(band.rawValue) band" }
                 if let count = item.count { detail += " (\(count) cards)" }
                 if let seam = item.recordingSeam { detail += " \(seam.from) → \(seam.to)" }
-                if let reason = item.reason, item.kind == .recordingLevel { detail += " \(reason)" }
+                if let reason = item.reason, item.kind == .recordingLevel || item.kind == .graphics { detail += " \(reason)" }
                 lines.append(detail)
             }
         }

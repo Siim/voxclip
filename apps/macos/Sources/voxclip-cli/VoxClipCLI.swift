@@ -94,7 +94,7 @@ final class CLIInterruptTiming: Sendable {
         version: AppVersion.current,
         subcommands: [Export.self, Probe.self, Transcribe.self, Models.self, Plan.self, RenderCaption.self, FindClips.self, Autopilot.self, Check.self, AnalyzeFrames.self, LLMTest.self, Encoders.self, Version.self,
                       HarnessMCP.self, HarnessTranscript.self, HarnessClips.self, HarnessTakes.self, HarnessDecisions.self, HarnessFrames.self,
-                      HarnessPropose.self, HarnessApply.self, HarnessNew.self] + speakerDiagnostics,
+                      HarnessPropose.self, HarnessApply.self, HarnessNew.self, SceneCommand.self] + speakerDiagnostics,
         defaultSubcommand: Export.self
     )
 }

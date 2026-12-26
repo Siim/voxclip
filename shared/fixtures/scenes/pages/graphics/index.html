@@ -1,0 +1,159 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- A busy scene for the renderer tests, made up from nothing real: invented words and numbers, a head and a hand that
+     move along closed-form curves, a drawn logo of nobody. Words behind the head, a chart that draws itself, a moving
+     camera, blur and glow on many elements in three layers. Every text, time, place and colour comes from init(data);
+     seek(frame) draws synchronously from the frame number alone. -->
+<style>@font-face{font-family:Anton;src:url(Anton-Regular.ttf)}
+html,body{margin:0;background:transparent;overflow:hidden;width:100%;height:100%}
+[data-layer]{position:absolute;left:0;top:0;width:100%;height:100%;isolation:isolate;overflow:hidden}
+.cam{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:50% 40%}
+.abs{position:absolute;left:0;top:0}
+.word{position:absolute;font-family:Anton;white-space:nowrap;line-height:1;transform:translate(-50%,-50%)}
+.word span{display:inline-block}
+.small{position:absolute;font-family:-apple-system,Helvetica,sans-serif;white-space:nowrap;line-height:1.15}
+.dot{position:absolute;border-radius:50%}</style></head><body>
+<div data-layer="under" id="under"><div class="cam" id="camU"></div></div>
+<div data-layer="behind" id="behind"><div class="cam" id="camB"></div></div>
+<div data-layer="front" id="front"><div class="cam" id="camF"></div></div>
+<script>
+let D, W, H, S, fps = 30;
+const $ = id => document.getElementById(id), clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const ease = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2, back = p => 1 + 2.7 * Math.pow(p - 1, 3) + 1.7 * Math.pow(p - 1, 2);
+const el = (parent, cls, css) => { const e = document.createElement('div'); e.className = cls; if (css) e.style.cssText = css; parent.appendChild(e); return e };
+const svgNS = 'http://www.w3.org/2000/svg', svg = (parent, tag, attrs) => { const e = document.createElementNS(svgNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e };
+const rect = r => [r[0] * W, r[1] * H, r[2] * W, r[3] * H];
+// fade in over `a` seconds after start, out over `b` before end
+const life = (t, s, e, a = .45, b = .35) => t < s || t >= e ? 0 : Math.min(clamp((t - s) / a), clamp((e - t) / b));
+function seeded(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let x = Math.imul(seed ^ seed >>> 15, 1 | seed); x = x + Math.imul(x ^ x >>> 7, 61 | x) ^ x; return ((x ^ x >>> 14) >>> 0) / 4294967296 } }
+const head = t => { const h = D.head; return [W * (h.x + h.swayX * Math.sin(2 * Math.PI * t / h.periodX)), H * (h.y + h.swayY * Math.sin(2 * Math.PI * t / h.periodY + 1))] };
+const hand = t => { const h = D.hand; return [W * (h.x + h.rx * Math.sin(2 * Math.PI * t / h.periodX)), H * (h.y + h.ry * Math.sin(2 * Math.PI * t / h.periodY + .6))] };
+
+// A logo of nobody: two rounded shapes and a ring, no letters.
+function logo(parent, size, c) {
+  const s = svg(parent, 'svg', { width: size, height: size, viewBox: '0 0 100 100' });
+  svg(s, 'rect', { x: 8, y: 22, width: 52, height: 52, rx: 14, fill: c.accent, transform: 'rotate(-12 34 48)' });
+  svg(s, 'rect', { x: 38, y: 30, width: 52, height: 52, rx: 14, fill: c.accent2, opacity: .85, transform: 'rotate(9 64 56)' });
+  svg(s, 'circle', { cx: 50, cy: 52, r: 13, fill: 'none', stroke: c.text, 'stroke-width': 6 });
+  return s;
+}
+
+let backdrop, glow, bars = [], ghost, words = [], card, cardBar, cardTitle, cardSub, chart, ring, ringGlow, ring2, dots = [], prog, mark;
+window.scene = {
+  ready: document.fonts.load('200px Anton'),
+  init(data, info) {
+    D = data; W = info.width; H = info.height; S = Math.min(W, H); fps = info.fps;
+    const c = D.colors;
+    // under: an opaque backdrop (larger than the frame, so camera moves never show its edge) with a soft light, slow light
+    // bars and a large faint logo on it
+    backdrop = el($('camU'), 'abs', `left:${-.12 * W}px;top:${-.12 * H}px;width:${1.24 * W}px;height:${1.24 * H}px;background:linear-gradient(160deg,${c.ink},${c.backdrop})`);
+    glow = el($('camU'), 'abs', `width:${1.3 * S}px;height:${1.3 * S}px;border-radius:50%;background:radial-gradient(circle,${c.glow} 0%,${c.accent}55 35%,transparent 68%)`);
+    for (let i = 0; i < D.bars.count; i++)
+      bars.push(el($('camU'), 'abs', `width:${S * .05}px;height:${H * 1.3}px;background:linear-gradient(${c.accent2}00,${c.accent2}66,${c.accent2}00)`));
+    ghost = el($('camU'), 'abs', `opacity:.14`); logo(ghost, S * .9, c);
+    // behind: one big word per beat, a span per letter, following the head, over a blurred copy of itself that glows
+    for (const b of D.beats) {
+      const g = el($('camB'), 'word', `font-size:${b.size * S}px;color:${c.glow};filter:blur(${S * .018}px)`);
+      g.textContent = b.text;
+      const w = el($('camB'), 'word', `font-size:${b.size * S}px;color:${c.text}`);
+      const letters = [...b.text].map(ch => { const s = document.createElement('span'); s.textContent = ch; w.appendChild(s); return s });
+      words.push({ b, g, w, letters });
+    }
+    // front: the logo, a lower-third card, a chart that draws itself, a ring on the hand and a progress line; the sparks
+    // drift behind the person, so the two see-through layers barely overlap
+    mark = el($('camF'), 'abs', `filter:drop-shadow(0 ${S * .01}px ${S * .025}px rgba(0,0,0,.6))`);
+    const [lx, ly, lw] = rect(D.logo.rect); logo(mark, Math.min(lw, S * .2), c); mark.style.left = lx + 'px'; mark.style.top = ly + 'px';
+    const [cx, cy, cw, ch] = rect(D.card.rect);
+    card = el($('camF'), 'abs', `left:${cx}px;top:${cy}px;width:${cw}px;height:${ch}px;border-radius:${S * .025}px;background:${c.ink}cc;box-shadow:0 ${S * .03}px ${S * .08}px rgba(0,0,0,.6);overflow:hidden`);
+    cardBar = el(card, 'abs', `width:${S * .012}px;height:100%;background:${c.accent}`);
+    cardTitle = el(card, 'small', `left:${S * .04}px;top:${ch * .16}px;font-size:${S * .036}px;font-weight:700;color:${c.text}`);
+    cardSub = el(card, 'small', `left:${S * .04}px;top:${ch * .58}px;font-size:${S * .027}px;color:${c.accent2}`);
+    const [gx, gy, gw, gh] = rect(D.chart.rect), v = D.chart.values, max = Math.max(...v);
+    chart = { box: el($('camF'), 'abs', `left:${gx}px;top:${gy}px;width:${gw}px;height:${gh}px`), w: gw, h: gh };
+    chart.label = el(chart.box, 'small', `left:0;top:${-S * .055}px;font-size:${S * .03}px;color:${c.text};font-weight:600`);
+    chart.label.textContent = D.chart.title;
+    chart.value = el(chart.box, 'small', `right:0;top:${-S * .09}px;font-family:Anton;font-size:${S * .08}px;color:${c.accent};text-shadow:0 ${S * .004}px ${S * .012}px rgba(0,0,0,.5)`);
+    const s = svg(chart.box, 'svg', { width: gw, height: gh, viewBox: `0 0 ${gw} ${gh}`, style: 'overflow:visible' });
+    const defs = svg(s, 'defs', {}), grad = svg(defs, 'linearGradient', { id: 'fill', x1: 0, y1: 0, x2: 0, y2: 1 });
+    svg(grad, 'stop', { offset: 0, 'stop-color': c.accent, 'stop-opacity': .55 }); svg(grad, 'stop', { offset: 1, 'stop-color': c.accent, 'stop-opacity': 0 });
+    chart.grid = [0, 1, 2, 3, 4].map(i => svg(s, 'line', { x1: 0, x2: gw, y1: gh * i / 4, y2: gh * i / 4, stroke: c.grid, 'stroke-opacity': .18, 'stroke-width': 2 }));
+    chart.pts = v.map((y, i) => [gw * i / (v.length - 1), gh - gh * .92 * y / max]);
+    const d = chart.pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    chart.area = svg(s, 'path', { d: d + ` L ${gw} ${gh} L 0 ${gh} Z`, fill: 'url(#fill)' });
+    // the line glows through a wide see-through copy of itself, blurred
+    chart.halo = svg(s, 'path', { d, fill: 'none', stroke: c.glow, 'stroke-width': S * .03, 'stroke-opacity': .3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', style: `filter:blur(${S * .008}px)` });
+    chart.line = svg(s, 'path', { d, fill: 'none', stroke: c.accent, 'stroke-width': S * .009, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    chart.len = chart.line.getTotalLength();
+    for (const path of [chart.halo, chart.line]) path.setAttribute('stroke-dasharray', chart.len);
+    chart.dots = chart.pts.map(p => svg(s, 'circle', { cx: p[0], cy: p[1], r: S * .014, fill: c.text, stroke: c.accent, 'stroke-width': S * .006 }));
+    ring = el($('camF'), 'dot', `width:${D.ring.size * S}px;height:${D.ring.size * S}px;border:${S * .006}px solid ${c.accent2}`);
+    ringGlow = el($('camF'), 'dot', `width:${D.ring.size * S}px;height:${D.ring.size * S}px;border:${S * .014}px solid ${c.accent2};opacity:.5;filter:blur(${S * .012}px)`);
+    ring2 = el($('camF'), 'dot', `width:${D.ring.size * S * .35}px;height:${D.ring.size * S * .35}px;background:${c.accent2};filter:blur(${S * .006}px)`);
+    const r = seeded(D.particles.seed), [s0, s1] = D.particles.size;
+    for (let i = 0; i < D.particles.count; i++) {
+      const p = { x: r(), y: r(), vx: (r() - .5) * .03, vy: .02 + r() * .05, size: s0 + r() * (s1 - s0), ph: r() * 6.283, tw: .5 + r() * 2 };
+      p.e = el($('camB'), 'dot', `width:${p.size}px;height:${p.size}px;background:${i % 3 ? c.accent : c.accent2};filter:blur(${i % 4 ? 0 : 1.5}px)`);
+      dots.push(p);
+    }
+    prog = el($('camF'), 'abs', `left:0;top:0;height:${S * .008}px;background:linear-gradient(90deg,${c.accent2},${c.accent})`);
+  },
+  async seek(n) {
+    const t = n / fps, c = D.camera, end = Math.max(...D.beats.map(b => b.end));
+    // camera: a slow breathing zoom, a drift and a quick whip at each listed time; deeper layers move less
+    let dx = c.pan * W * Math.sin(2 * Math.PI * t / (c.period * 1.3)), dy = c.pan * H * .5 * Math.sin(2 * Math.PI * t / c.period);
+    for (const w of c.whips) { const p = clamp((t - w + c.whipLength / 2) / c.whipLength); dx += c.whipSize * W * Math.sin(Math.PI * ease(p)) }
+    const z = 1 + c.zoom * (.5 + .5 * Math.sin(2 * Math.PI * t / c.period));
+    [['camU', .5], ['camB', .8], ['camF', 1]].forEach(([id, k]) => $(id).style.transform = `translate(${dx * k}px,${dy * k}px) scale(${1 + (z - 1) * k})`);
+    // under: the soft light follows the hand, away from the words, so the words glow over the dark backdrop
+    const [hx, hy] = head(t), [gx, gy] = hand(t), beat = D.beats.find(b => t >= b.start && t < b.end);
+    glow.style.transform = `translate(${gx - .65 * S}px,${gy - .65 * S}px) scale(${.9 + .15 * Math.sin(t * 1.7)})`;
+    backdrop.style.opacity = beat ? 1 : 0;
+    glow.style.opacity = beat ? .35 + .15 * Math.sin(t * 2.3) : 0;
+    bars.forEach((e, i) => { e.style.transform = `translate(${((i / bars.length + t * .021 * (1 + i % 3)) % 1.2 - .1) * W}px,${-.15 * H}px) rotate(14deg)`; e.style.opacity = beat ? .7 : 0 });
+    ghost.style.transform = `translate(${W * .5 - S * .45}px,${H * .62 - S * .45}px) rotate(${t * 4}deg)`;
+    ghost.style.opacity = beat ? .14 : 0;
+    // behind: letters rise in, blurred, and fade out at the beat's end
+    for (const { b, g, w, letters } of words) {
+      const on = t >= b.start && t < b.end; w.style.display = g.style.display = on ? '' : 'none'; if (!on) continue;
+      w.style.left = g.style.left = hx + 'px'; w.style.top = g.style.top = (hy + b.dy * H) + 'px';
+      const out = clamp((b.end - t) / .4);
+      g.style.opacity = .85 * out * ease(clamp((t - b.start - .3) / .8));
+      letters.forEach((s, i) => {
+        const p = ease(clamp((t - b.start - i * .06) / .55)), q = p * out;
+        s.style.opacity = q; s.style.transform = `translateY(${(1 - p) * .35}em) scale(${.85 + .15 * p})`;
+        s.style.filter = q < 1 ? `blur(${(1 - q) * S * .015}px)` : 'none';
+      });
+    }
+    // front
+    const lm = life(t, D.logo.start, D.logo.end); mark.style.opacity = lm; mark.style.transform = `scale(${back(clamp((t - D.logo.start) / .6)) || 0})`;
+    const lc = life(t, D.card.start, D.card.end, .5, .4); card.style.opacity = lc; card.style.display = lc ? '' : 'none';
+    if (lc) {
+      card.style.transform = `translateX(${(1 - ease(clamp((t - D.card.start) / .6))) * -W * .3}px)`;
+      cardBar.style.height = (100 * ease(clamp((t - D.card.start - .2) / .5))) + '%';
+      const k1 = Math.floor(clamp((t - D.card.start - .3) / 1.2) * D.card.title.length), k2 = Math.floor(clamp((t - D.card.start - 1.2) / 1.2) * D.card.sub.length);
+      cardTitle.textContent = D.card.title.slice(0, k1); cardSub.textContent = D.card.sub.slice(0, k2);
+    }
+    const g = D.chart, lg = life(t, g.start, g.end, .4, .4); chart.box.style.opacity = lg; chart.box.style.display = lg ? '' : 'none';
+    if (lg) {
+      const p = ease(clamp((t - g.start) / g.draw)), v = g.values;
+      for (const path of [chart.halo, chart.line]) path.setAttribute('stroke-dashoffset', chart.len * (1 - p));
+      chart.area.setAttribute('opacity', p);
+      chart.dots.forEach((d, i) => { const q = back(clamp((p * (v.length - 1) - i + .5) / .6)); d.setAttribute('r', Math.max(0, S * .014 * q)) });
+      const at = p * (v.length - 1), i0 = Math.floor(at), i1 = Math.min(v.length - 1, i0 + 1), val = v[i0] + (v[i1] - v[i0]) * (at - i0);
+      chart.value.textContent = val.toFixed(1) + g.unit;
+      chart.grid.forEach((l, i) => l.setAttribute('x2', chart.w * clamp(p * 1.6 - i * .1)));
+    }
+    const lr = life(t, D.ring.start, D.ring.end), [px, py] = hand(t), rs = D.ring.size * S;
+    for (const [e, k] of [[ringGlow, 1], [ring, 1], [ring2, .35]]) {
+      e.style.opacity = (e === ringGlow ? .5 : 1) * lr; e.style.display = lr ? '' : 'none';
+      e.style.transform = `translate(${px - rs * k / 2}px,${py - rs * k / 2}px) scale(${(.92 + .08 * Math.sin(t * 9.4)) * (.6 + .4 * lr)})`;
+    }
+    for (const p of dots) {
+      const x = ((p.x + p.vx * t) % 1 + 1) % 1, y = ((p.y - p.vy * t) % 1 + 1) % 1;
+      p.e.style.transform = `translate(${x * W}px,${y * H}px)`;
+      p.e.style.opacity = beat ? .35 + .65 * Math.abs(Math.sin(p.ph + t * p.tw)) : 0;
+    }
+    prog.style.width = (W * clamp(t / end)) + 'px';
+    return n;
+  }
+};
+</script></body></html>
