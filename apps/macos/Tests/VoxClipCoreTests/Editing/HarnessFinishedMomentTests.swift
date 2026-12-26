@@ -90,21 +90,32 @@ import VoxClipTestSupport
         #expect(frame(1.0, 1.0..<2) == 1.0)
         #expect(frame(1.011, 1.010..<1.02) == nil)
         #expect(frame(0.5, 0..<1, fps: 24) == 0.5)
-        #expect(frame(2.5, 0..<Double.infinity, fps: 25) == 2.48)
+        #expect(frame(2.5, 0..<Double.infinity, fps: 25) == 2.52)
     }
 
-    /// The frame that contains the asked time, inside its stretch, as the paused picture and the cover take it (second
-    /// review, J; it was the first frame at or after the time): at 30 fps 29.75/30 s is frame 29, where the pause shows it.
-    @Test func theFrameIsTheOneThatContainsTheTime() {
+    /// The frame at or after the asked time, inside its stretch (review 2 of the finished picture, finding I): at 30 fps a
+    /// title or a cutaway that starts at 1.010 s over an uncut speaker shows on the frame at 1.0333 s, never on 1.000 s
+    /// before it, without a list of where pictures change; when the stretch has no frame after the time, its last one.
+    /// The paused picture and the cover show the frame that contains a time instead: a moment the chat asks for is usually
+    /// where something starts, and that frame is the last one without it.
+    @Test func theFrameIsTheFirstAtOrAfterTheTime() {
         func frame(_ seconds: Double, _ piece: Range<Double>, fps: Double = 30) -> Double? {
             HarnessFinishedTime(seconds: seconds, piece: piece).frame(fps: fps)
         }
-        #expect(frame(29.75 / 30, 0..<2) == 29.0 / 30)
-        #expect(frame(1.010, 0..<2) == 30.0 / 30)
-        #expect(frame(1.04, 0..<2) == 31.0 / 30)
+        #expect(frame(1.010, 0..<2) == 31.0 / 30)
+        #expect(frame(1.04, 0..<2) == 32.0 / 30)
         #expect(frame(1.0, 0..<2) == 1.0)
         #expect(frame(1.99, 0..<2) == 59.0 / 30)
-        #expect(frame(0.98, 0..<1.010) == 29.0 / 30)
+        #expect(frame(0.98, 0..<1.010) == 30.0 / 30)
+    }
+
+    /// A look at a beat's own start shows the beat (second review, J): a beat from 1.010 s at 30 fps is drawn from frame 31,
+    /// the first at or after its start (`SceneTiming.frames`), and frame 31 is the one a look at 1.010 s shows, so the
+    /// two rules can't drift apart.
+    @Test func aLookAtABeatsStartIsInsideItsGroup() throws {
+        let group = try #require(SceneTiming.frames([SceneBeatTime(id: "b", start: 1.010, end: 1.5)], fps: 30, frameCount: 90).first)
+        let shown = try #require(HarnessFinishedTime(seconds: 1.010, piece: 0..<3).frame(fps: 30, count: 90))
+        #expect(group.lowerBound == Int((shown * 30).rounded()), "frame \(shown * 30), group \(group)")
     }
 
     /// A time a refusal names never lies in a stretch without a frame: at 30 fps with 0–1.010, 2–2.010 and 3–4 s kept,

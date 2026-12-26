@@ -29,16 +29,19 @@ public struct HarnessFinishedTime: Sendable, Equatable {
         self.piece = piece
     }
 
-    /// The output frame that contains `seconds`, on a grid of `fps` frames a second, as the paused picture and the cover
-    /// take it (`RenderFrames.frame`), held to the frames that start inside `piece` and to the `count` frames the render
-    /// writes (second review, J). So the start of a stretch never shows the frame of the stretch before it, which can be
-    /// another shot, and a stretch after the last written frame holds none; nil when the stretch holds no frame of its own.
+    /// The first output frame at or after `seconds` that starts inside `piece`, on a grid of `fps` frames a second, or the
+    /// stretch's last frame when none starts after it (review 2 of the finished picture, finding I), held to the `count`
+    /// frames the render writes (second review, J). The paused picture and the cover show the frame that contains a time;
+    /// a moment asked for here is usually where something starts, and a beat or a title starts on the first frame at or
+    /// after its start (`SceneTiming.clusters`), so that frame is its first picture. The start of a stretch never shows
+    /// the frame of the stretch before it, which can be another shot, and a stretch after the last written frame holds
+    /// none; nil when the stretch holds no frame of its own.
     public func frame(fps: Double, count: Int = .max) -> Double? {
         guard fps.isFinite, fps > 0, seconds.isFinite, count > 0 else { return nil }
         let first = max(0, (piece.lowerBound * fps - 1e-9).rounded(.up))
         let last = min(Double(count - 1), (piece.upperBound * fps - 1e-9).rounded(.up) - 1)
         guard first <= last else { return nil }
-        return min(max(Double(RenderFrames.frame(at: seconds, fps: fps, count: count)), first), last) / fps
+        return min(max((seconds * fps - 1e-9).rounded(.up), first), last) / fps
     }
 }
 
