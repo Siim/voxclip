@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import Synchronization
 import VoxClipCore
 
 /// Keeps the rendered effects track on disk while a preview or export reads it, and removes it afterwards.
@@ -17,6 +18,10 @@ public final class EffectAudioLease: Sendable {
 /// and export mix the same audio.
 enum EffectAudio {
     static let rate = 48_000.0
+    #if DEBUG
+    /// Called as each generated sound is made, with its settings (tests).
+    static let making = Mutex<(@Sendable (SoundSettings) -> Void)?>(nil)
+    #endif
 
     /// The output ranges (seconds) a bleep or mute silences in `request`, in order.
     static func silencedRanges(_ request: RenderRequest) -> [ClosedRange<Double>] {
