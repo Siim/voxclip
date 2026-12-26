@@ -121,17 +121,25 @@ import VoxClipTestSupport
         _ = try await session.perform(Self.look("t1-c9", clip: "clip-2f1c"), run: &run, expectedProposalInputs: session.project)
         #expect(Self.refusal(run.results.last) == "There is no change t1-c9 in this turn. Use an id from propose_timeline's changes.")
 
-        var undone = run
-        undone.turn.changes[0].state = .undone
-        _ = try await session.perform(Self.look(change.id), run: &undone, expectedProposalInputs: session.project)
-        #expect(Self.refusal(undone.results.last) == "Change \(change.id) was undone, so the picture can't show it.")
+        // The saved row counts, never the run's own copy (review 2 of the finished picture, finding F).
+        func saved(_ edit: (inout AgentTurn) -> Void) throws {
+            var edited = session.project
+            let index = try #require(edited.agentThread?.turns.firstIndex { $0.id == "t1" })
+            edit(&edited.agentThread!.turns[index])
+            session.updateProject(edited)
+        }
+        try saved { $0.changes[0].state = .undone }
+        _ = try await session.perform(Self.look(change.id), run: &run, expectedProposalInputs: session.project)
+        #expect(Self.refusal(run.results.last) == "Change \(change.id) was undone, so the picture can't show it.")
 
-        var replaced = run
-        var later = change
-        later.id = "t1-c2"
-        replaced.turn.changes.append(later)
-        _ = try await session.perform(Self.look(change.id), run: &replaced, expectedProposalInputs: session.project)
-        #expect(Self.refusal(replaced.results.last) == "Change \(change.id) was replaced by t1-c2 in this turn. Look at t1-c2 instead.")
+        try saved { turn in
+            turn.changes[0].state = .applied
+            var later = turn.changes[0]
+            later.id = "t1-c2"
+            turn.changes.append(later)
+        }
+        _ = try await session.perform(Self.look(change.id), run: &run, expectedProposalInputs: session.project)
+        #expect(Self.refusal(run.results.last) == "Change \(change.id) was replaced by t1-c2 in this turn. Look at t1-c2 instead.")
 
         // Each call saved turn t1 in the thread; a later turn can't show that turn's change as the present state.
         #expect(session.project.agentThread?.turns.contains { $0.id == "t1" } == true)

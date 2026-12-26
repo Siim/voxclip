@@ -115,10 +115,13 @@ import VoxClipTestSupport
         for change in turn.changes {
             looks[change.id] = .init(id: change.id, clipID: Self.clip, turnID: turn.id, patch: change.patch, version: change.version)
         }
+        // The project holds what the changes wrote: the fixture's own cut of w9 and the turn's cuts.
         var project = try Self.project()
+        project.edits.cutWordIds = ["w9", "w1", "w5"]
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [turn])
         #expect(try AgentChatSession.lookable("t1-c1", clipID: nil, looks: looks, turn: turn, project: project).id == "t1-c1")
         turn.changes.append(AgentChange(id: "t1-c3", label: "Keep one", undoName: "Agent edit", patch: [cut(["w1", "w5"], ["w5"])]))
+        project.edits.cutWordIds = ["w9", "w5"]
         project.agentThread?.turns = [turn]
         looks["t1-c3"] = .init(id: "t1-c3", clipID: Self.clip, turnID: turn.id, patch: turn.changes[2].patch, version: nil)
         #expect(Self.reason { try AgentChatSession.lookable("t1-c1", clipID: nil, looks: looks, turn: turn, project: project) }
@@ -154,6 +157,42 @@ import VoxClipTestSupport
         #expect(drawn.projects.withLock { $0.isEmpty })
     }
 
+    /// However often the look at an undone change is asked for, it is refused (review 2 of the finished picture, finding
+    /// F): the state comes from the saved row and the project, and a refused look writes nothing into the row.
+    @Test func aChangeTheEditorUndidIsRefusedEveryTime() async throws {
+        let drawn = Drawn()
+        var (session, run) = try Self.session(try Self.project(), drawn)
+        _ = try await session.perform(.init(tool: "read_clips", args: .object([:])), run: &run, expectedProposalInputs: session.project)
+        let before = session.project
+        let id = try #require(try await Self.propose(Self.timeline([Self.title("The main point", 9, 12)]), session, &run).first)
+        session.updateProject(before)
+        for _ in 0..<3 {
+            let looked = try await Self.lookResult(id, session, &run)
+            #expect(Self.refusal(looked) == "Change \(id) was undone, so the picture can't show it.")
+            #expect(session.project.agentThread?.turns.first { $0.id == run.turn.id }?.changes == [])
+            #expect(session.project.clipEffects == before.clipEffects)
+        }
+        #expect(drawn.projects.withLock { $0.isEmpty })
+    }
+
+    /// A hand edit of a field the change wrote, a trim or a deletion of its title, counts as changed: the look is refused.
+    @Test(arguments: ["trim", "delete"]) func aTitleChangedByHandIsRefused(_ edit: String) async throws {
+        let drawn = Drawn()
+        var (session, run) = try Self.session(try Self.project(), drawn)
+        let id = try #require(try await Self.propose(Self.timeline([Self.title("The main point", 9, 12)]), session, &run).first)
+        var edited = session.project
+        let index = try #require(edited.clipEffects.firstIndex { $0.text == "The main point" })
+        if edit == "trim" {
+            edited.clipEffects[index].end -= (edited.clipEffects[index].end - edited.clipEffects[index].start) / 2
+        } else {
+            edited.clipEffects.remove(at: index)
+        }
+        session.updateProject(edited)
+        let looked = try await Self.lookResult(id, session, &run)
+        #expect(Self.refusal(looked) == "Change \(id) changed after propose_timeline returned it. Look without proposal at the clip as it is now.")
+        #expect(drawn.projects.withLock { $0.isEmpty })
+    }
+
     /// Two timelines for one clip are two changes: each is its own handle, both on that clip.
     @Test func twoTimelinesForOneClipAreTwoHandles() async throws {
         let drawn = Drawn()
@@ -169,14 +208,17 @@ import VoxClipTestSupport
         #expect(drawn.clips.withLock { $0 } == [Self.clip, Self.clip])
     }
 
-    /// A change handed out before a later step changed it (another version chosen, revised) is refused as changed.
+    /// A change handed out before a later step changed it (another version chosen, revised) is refused as changed. The
+    /// saved row is the one that counts, never the run's own copy.
     @Test func aChangeThatChangedSinceItWasHandedOutIsRefused() async throws {
         let drawn = Drawn()
         var (session, run) = try Self.session(try Self.project(), drawn)
         let id = try #require(try await Self.propose(Self.timeline([Self.title("The main point", 9, 12)]), session, &run).first)
-        var changed = run
-        changed.turn.changes[0].version = 2
-        let looked = try await Self.lookResult(id, session, &changed)
+        var changed = session.project
+        let turn = try #require(changed.agentThread?.turns.firstIndex { $0.id == run.turn.id })
+        changed.agentThread?.turns[turn].changes[0].version = 2
+        session.updateProject(changed)
+        let looked = try await Self.lookResult(id, session, &run)
         #expect(Self.refusal(looked) == "Change \(id) changed after propose_timeline returned it. Look without proposal at the clip as it is now.")
         #expect(drawn.projects.withLock { $0.isEmpty })
     }

@@ -253,14 +253,15 @@ extension AgentChatSession {
         var footage: [ClipFootage]? = nil
     }
 
-    /// The handle `id` that read_frames may show as the present state, checked against the live rows before anything is
-    /// drawn: still in the thread, not undone, not changed since it was handed out, and not replaced by a later change whose
-    /// patch overlaps it by `AgentPatchPath.overlaps`. Kept or waiting is fine; anything else is refused with the reason.
+    /// The handle `id` that read_frames may show as the present state, checked against the saved rows and the project
+    /// before anything is drawn, never against the run's own copy: still in the thread, not undone, not changed since it was
+    /// handed out, not replaced by a later change whose patch overlaps it by `AgentPatchPath.overlaps`, and every field its
+    /// patch wrote still as it wrote it, so a hand edit counts as a change. Kept or waiting is fine; anything else is refused
+    /// with the reason.
     static func lookable(_ id: String, clipID: String?, looks: [String: LookHandle], turn: AgentTurn, project: Project) throws -> LookHandle {
-        var turns = project.agentThread?.turns ?? []
-        if let index = turns.firstIndex(where: { $0.id == turn.id }) { turns[index] = turn } else { turns.append(turn) }
-        // A turn resumed after a stop runs again from its checkpoint: its own rows stay its handles, as they are now.
-        let resumed = turn.changes.first { $0.id == id }.map {
+        let turns = project.agentThread?.turns ?? []
+        // A turn resumed after a stop runs again from its checkpoint: its own saved rows stay its handles, as they are now.
+        let resumed = turns.first { $0.id == turn.id }?.changes.first { $0.id == id }.map {
             LookHandle(id: id, clipID: $0.clipId, turnID: turn.id, patch: $0.patch, version: $0.version)
         }
         guard let handle = looks[id] ?? resumed else {
@@ -278,16 +279,14 @@ extension AgentChatSession {
             return handle
         }
         let rows = turns.flatMap { owner in owner.changes.map { (turn: owner.id, change: $0) } }
+        let undone = HarnessError.invalid("Change \(id) was undone, so the picture can't show it.")
         guard let index = rows.firstIndex(where: { $0.turn == handle.turnID && $0.change.id == id }) else {
+            // The run's own row goes only when the editor's Undo brings back a project without it while the run goes on.
+            if handle.turnID == turn.id { throw undone }
             throw HarnessError.invalid("Change \(id) is no longer in the chat, so the picture can't show it.")
         }
-        // The run's own rows are as the run holds them, an earlier turn's as the project does. The project's copy must still
-        // hold the row: the editor's Undo can bring back a project without it while the run goes on.
         let row = rows[index].change
-        guard project.agentThread?.turns.first(where: { $0.id == handle.turnID })?.changes.contains(where: { $0.id == id }) == true,
-              row.state != .undone, row.review != .undone else {
-            throw HarnessError.invalid("Change \(id) was undone, so the picture can't show it.")
-        }
+        guard row.state != .undone, row.review != .undone else { throw undone }
         guard row.patch == handle.patch, row.reviewVersion == (handle.version ?? 1) else { throw changed }
         if let later = rows[(index + 1)...].first(where: { later in
             later.change.state != .undone && later.change.review != .undone
@@ -298,6 +297,7 @@ extension AgentChatSession {
             }
             throw HarnessError.invalid("Change \(id) was replaced by \(later.change.id) in this turn. Look at \(later.change.id) instead.")
         }
+        guard AgentTurns.holds(row.patch, in: project) else { throw changed }
         return handle
     }
 
@@ -572,6 +572,11 @@ extension AgentChatSession {
         let seconds = start.duration(to: .now).components
         let duration = Int(seconds.seconds * 1000 + seconds.attoseconds / 1_000_000_000_000_000)
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
+        // A look changes no row: its step keeps the saved row's changes, not the run's copy, so a look refused after the
+        // editor's Undo never writes the undone change back into the row (review 2 of the finished picture, finding F).
+        if call.tool == HarnessTool.readFrames.rawValue, let saved = project.agentThread?.turns.first(where: { $0.id == turn.id }) {
+            turn.changes = saved.changes
+        }
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)

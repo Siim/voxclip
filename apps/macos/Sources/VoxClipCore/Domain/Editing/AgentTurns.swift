@@ -731,6 +731,16 @@ public enum AgentTurns {
         return try finish(Self.project(from: wire, basedOn: project), thread, pinned: pinned)
     }
 
+    /// Whether every field `patch` wrote still holds what it wrote in `project`, read as Undo reads it: Undo, a later change
+    /// or a hand edit of one of them, a deletion too, makes it false.
+    static func holds(_ patch: [AgentPatch], in project: Project) -> Bool {
+        guard var wire = try? document(project) else { return false }
+        for item in patch.reversed() {
+            do { try AgentPatchPath.apply(item, to: &wire, reverse: true) } catch { return false }
+        }
+        return true
+    }
+
     public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         let prepared = try prepareUndo(project, turnId: plan.turnId, changeId: plan.changeId)
         guard prepared.plan == plan else { throw Refusal.stalePlan }

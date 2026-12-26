@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- The chat no longer shows an undone or hand-edited title as its proposal when it looks at the finished picture again.
 - On the Mac, a chat revision of a whole waiting turn replaces that turn's title instead of leaving the old one beside the new one.
 - A second picture the chat places no longer removes the first one, and on Windows it is placed instead of refused.
 - On Windows, a malformed look at the finished picture is refused as on the Mac, and a new clip of a waiting proposal gets the Mac-only answer instead of "Choose a clip id".
