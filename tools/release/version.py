@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read and update the two release version files without platform-only tools."""
+"""Read and update the release version files without platform-only tools: the Mac app's Info.plist, the scene helper's
+Info.plist (the same version and build, because the scene frames' cache key needs it) and the Windows build props."""
 
 import argparse
 import os
@@ -78,6 +79,7 @@ def main():
         require_version(arguments.version)
 
     plist_path = ROOT / "apps/macos/Sources/VoxClip/Info.plist"
+    helper_path = ROOT / "apps/macos/Sources/voxclip-scene/Info.plist"
     props_path = ROOT / "apps/windows/Directory.Build.props"
     plist_bytes = plist_path.read_bytes()
     plist = plistlib.loads(plist_bytes)
@@ -87,10 +89,15 @@ def main():
     if len(versions) != 1:
         raise ValueError("Directory.Build.props must contain exactly one Version")
     windows_version = require_version(versions[0].text)
+    helper_bytes = helper_path.read_bytes()
+    helper = plistlib.loads(helper_bytes)
 
     if arguments.command == "check":
         if macos_version != windows_version:
             raise ValueError(f"version mismatch: macOS {macos_version}, Windows {windows_version}")
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            if helper.get(key) != plist.get(key):
+                raise ValueError(f"version mismatch: the scene helper's {key} is {helper.get(key)!r}, the app's {plist.get(key)!r}")
         check_source_versions(ROOT, macos_version)
         print(f"ok version {macos_version} (macOS and Windows)")
         return
@@ -111,13 +118,21 @@ def main():
         updated_bytes = text.encode("utf-8")
         if plistlib.loads(updated_bytes) != updated_plist:
             raise ValueError("updated plist failed round-trip validation")
+    helper_text = helper_bytes.decode("utf-8")
+    for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+        helper_text = replace_one(r"(<key>\s*" + key + r"\s*</key>\s*<string>)[^<]*(</string>)",
+                                  updated_plist[key], helper_text, "scene helper " + key)
+    updated_helper = helper_text.encode("utf-8")
+    if plistlib.loads(updated_helper) != dict(helper, CFBundleShortVersionString=updated_plist["CFBundleShortVersionString"],
+                                              CFBundleVersion=updated_plist["CFBundleVersion"]):
+        raise ValueError("updated scene helper plist failed round-trip validation")
     updated_props = replace_one(r"(<Version(?:\s[^>]*)?>)[^<]*(</Version>)", arguments.version,
                                 props_text, "Version element").encode("utf-8")
     ET.fromstring(updated_props)
 
     staged = []
     try:
-        for path, data in ((plist_path, updated_bytes), (props_path, updated_props)):
+        for path, data in ((plist_path, updated_bytes), (helper_path, updated_helper), (props_path, updated_props)):
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".version-", delete=False) as output:
                 temporary = Path(output.name)
                 staged.append((temporary, path))

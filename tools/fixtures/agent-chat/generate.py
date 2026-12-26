@@ -738,7 +738,8 @@ write(ROOT / "agent-chat/change-clip-versions.json", dict(
         dict(name="v9 refuses a row's clip", schemaVersion=9, clipId=True, previousLabel=False, opens=False),
         dict(name="v8 refuses a row's clip", schemaVersion=8, clipId=True, previousLabel=False, opens=False),
         dict(name="v8 refuses a previous label", schemaVersion=8, clipId=False, previousLabel=True, opens=False),
-        dict(name="v11 is from a newer VoxClip", schemaVersion=11, clipId=True, previousLabel=True, opens=False, tooNew=True),
+        dict(name="v11 reads a row's clip", schemaVersion=11, clipId=True, previousLabel=True, opens=True),
+        dict(name="v12 is from a newer VoxClip", schemaVersion=12, clipId=True, previousLabel=True, opens=False, tooNew=True),
     ],
 ))
 

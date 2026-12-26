@@ -1,0 +1,18 @@
+{"_about":"Invented test data: no real words, numbers, people or brands. Places are fractions of the frame so the page fits every size.",
+ "colors":{"text":"#ffffff","accent":"#ffb547","accent2":"#46d1c4","ink":"#101218","backdrop":"#26203a","glow":"#ff7a3d","grid":"#ffffff"},
+ "head":{"x":0.5,"y":0.33,"swayX":0.055,"swayY":0.018,"periodX":6.3,"periodY":4.1},
+ "hand":{"x":0.64,"y":0.66,"rx":0.13,"ry":0.07,"periodX":3.7,"periodY":2.9},
+ "camera":{"zoom":0.045,"pan":0.018,"period":9.5,"whips":[5.8,12.4,19.0,24.6],"whipLength":0.6,"whipSize":0.07},
+ "logo":{"rect":[0.06,0.04,0.15,0.085],"start":0.3,"end":28.2},
+ "beats":[
+  {"id":"quiet","name":"Quiet start","start":0,"end":5.8,"text":"QUIET","size":0.25,"dy":-0.02},
+  {"id":"wait","name":"The long wait","start":5.8,"end":12.4,"text":"WAITING","size":0.2,"dy":0.0},
+  {"id":"turn","name":"Then it turned","start":12.4,"end":19.0,"text":"TURN","size":0.27,"dy":0.01},
+  {"id":"climb","name":"The climb","start":19.0,"end":24.6,"text":"CLIMB","size":0.24,"dy":-0.01},
+  {"id":"onward","name":"Onward","start":24.6,"end":28.2,"text":"ONWARD","size":0.2,"dy":0.0}],
+ "card":{"title":"Field notes, week twelve","sub":"a made-up maker's diary","rect":[0.06,0.8,0.64,0.09],"start":0.8,"end":11.8},
+ "chart":{"title":"Weekly visitors (invented)","rect":[0.08,0.5,0.84,0.25],"start":6.4,"end":27.6,"draw":4.5,
+  "values":[3,4,4,5,7,6,9,14,22,35],"unit":"k"},
+ "ring":{"start":13.0,"end":23.8,"size":0.11},
+ "particles":{"count":40,"seed":20261225,"size":[5,15]},
+ "bars":{"count":10}}

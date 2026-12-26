@@ -1,0 +1,6 @@
+<!doctype html><html><body><div data-layer="front"></div><script>
+// Allocates while the script is evaluated, before ready: memory must be watched from the start. Test safety: it stops
+// growing at 3 GB and then waits, so a failed stop can't swap the Mac.
+const keep=[];for(let i=0;i<48;i++){const a=new Float64Array(8*1024*1024);for(let j=0;j<a.length;j+=512)a[j]=i+j;keep.push(a)}
+window.scene={ready:new Promise(()=>{}),init(){},seek(){}};
+</script></body></html>

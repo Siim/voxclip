@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- seek(n) takes data.delayMs, then writes n as 12 white squares in row y=100 (for cancel and order checks). Test page only:
+     a real scene must not use timers. -->
+<style>html,body{margin:0;background:transparent;overflow:hidden}[data-layer]{position:absolute;inset:0;isolation:isolate}
+.b{position:absolute;width:40px;height:40px;top:100px}</style></head><body><div data-layer="front" id="f"></div>
+<script>
+let delay=0;const bits=[];for(let i=0;i<12;i++){const e=document.createElement('div');e.className='b';e.style.left=(60+i*80)+'px';document.getElementById('f').appendChild(e);bits.push(e)}
+window.scene={ready:Promise.resolve(),init(d){delay=d.delayMs||0},
+  async seek(n){if(delay)await new Promise(r=>setTimeout(r,delay));bits.forEach((e,i)=>e.style.background=(n>>i)&1?'#fff':'transparent');return n}};
+</script></body></html>

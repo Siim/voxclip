@@ -41,7 +41,7 @@ internal static class EditingProject
             MotionCues = replaced ? [] : project.MotionCues,
             Music = replaced ? project.Music.Where(entry => entry.ClipId is null).ToArray() : project.Music,
             ClipEffects = replaced ? [] : project.ClipEffects, ClipControls = replaced ? [] : project.ClipControls,
-            CaptionTranslations = replaced ? [] : project.CaptionTranslations }, []));
+            CaptionTranslations = replaced ? [] : project.CaptionTranslations, Scenes = replaced ? [] : project.Scenes }, []));
     }
 
     internal static ProjectModel Clean(ProjectModel project, List<string> warnings)
@@ -94,6 +94,8 @@ internal static class EditingProject
             Music = VoxClip.Core.Domain.Music.MusicProject.Pruned(project.Music, clipIds),
             ClipEffects = VoxClip.Core.Domain.Effects.ClipEffects.Pruned(project.ClipEffects, clipIds, words.Select(word => word.Id)),
             ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds),
-            CaptionTranslations = VoxClip.Core.Domain.Captions.CaptionTranslations.Pruned(project.CaptionTranslations, clipIds, words.Select(word => word.Id)) });
+            CaptionTranslations = VoxClip.Core.Domain.Captions.CaptionTranslations.Pruned(project.CaptionTranslations, clipIds, words.Select(word => word.Id)),
+            // A clip's scene goes with the clip (editing §10.12).
+            Scenes = project.Scenes.Where(scene => clipIds.Contains(scene.GetProperty("clipId").GetString()!)).ToArray() });
     }
 }

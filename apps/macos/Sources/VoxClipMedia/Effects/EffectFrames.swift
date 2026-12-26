@@ -38,6 +38,14 @@ public final class EffectFrames: Sendable {
     /// The accent of pointers and the progress bar: VoxClip yellow.
     static let accent = CGColor(srgbRed: 1, green: 0.82, blue: 0.04, alpha: 1)
 
+    /// How much of the camera picture an illustration covers at `time` (its fade), 0 without one: a scene's `under` and
+    /// `behind` layers fade with the camera (doc/spec/scenes.md section 18).
+    func illustrationCover(at time: Double) -> Double {
+        guard let effect = input.effects.last(where: { $0.kind == .illustration && $0.start <= time && time < $0.end }),
+              input.imageURLs[effect.id] != nil else { return 0 }
+        return max(0, min(1, effect.explicitFadeOpacity(at: time)))
+    }
+
     func illustration(at time: Double, output: CGSize, over background: CIImage) -> CIImage? {
         guard let effect = input.effects.last(where: { $0.kind == .illustration && $0.start <= time && time < $0.end }),
               let url = input.imageURLs[effect.id] else { return nil }

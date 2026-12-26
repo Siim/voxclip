@@ -30,6 +30,8 @@ public actor CacheStore {
 
     private let root: URL
     public init(locations: DataLocations) { root = locations.cache }
+    /// The store of the cache folder `cache` (`DataLocations.cache`).
+    public init(cache: URL) { root = cache }
 
     /// The keys in use in this cache folder, shared with every other store of the folder (architecture §8.2).
     public nonisolated var keys: CacheKeyRegistry { CacheKeyRegistry.shared(cache: root) }

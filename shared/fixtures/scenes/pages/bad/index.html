@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- Every mistake the checker has to name: text written into the page, a timer that draws late, a clock, randomness,
+     tiny text, text off the edge, text outside the layers and an opaque layer. -->
+<style>html,body{margin:0;background:transparent;overflow:hidden}
+[data-layer]{position:absolute;left:0;top:0;width:100%;height:100%;isolation:isolate}
+#behind{background:#222}
+.t{position:absolute;font:bold 80px -apple-system;color:#fff;white-space:nowrap}</style></head><body>
+<div data-layer="behind" id="behind"></div><div data-layer="front" id="front">
+<div class="t" id="title" style="left:60px;top:200px">HELLO</div>
+<div class="t" style="left:60px;top:400px;font-size:14px">tiny print nobody can read</div>
+<div class="t" style="left:600px;top:600px">THIS LINE IS FAR TOO LONG</div>
+<div class="t" id="jitter" style="left:60px;top:900px">JITTER</div>
+<div id="late" style="position:absolute;left:60px;top:1200px;width:300px;height:300px;background:#0f0"></div>
+<div class="t" id="clock" style="left:60px;top:1600px">0</div></div>
+<div class="t" style="left:60px;top:1750px">STRAY</div>
+<script>
+window.scene={ready:Promise.resolve(),init(data){},
+  async seek(n){
+    document.getElementById('jitter').style.left=(60+Math.random()*40)+'px';
+    document.getElementById('clock').textContent=String(Date.now()%1000);
+    setTimeout(()=>{document.getElementById('late').style.background=n%2?'#f00':'#00f'},100);
+    return n}};
+</script></body></html>

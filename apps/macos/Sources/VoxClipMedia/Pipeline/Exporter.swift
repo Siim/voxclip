@@ -354,7 +354,10 @@ public actor AVExporter: Exporter {
         // A grade that needs the clip grade's kernels fails here with its one message, not as a failed frame (looks spec §10).
         if let controls = job.render.clipControls, ClipPicture.needsKernels(ClipGradeRecipe(controls: controls)) { _ = try ClipGradeKernels.require() }
         let graph = try await builder.build(job.render)
-        defer { withExtendedLifetime((graph.voiceLabLease, graph.contextDemoLease, graph.musicLease, graph.effectsLease, graph.clipVoiceLease)) {} }
+        defer { withExtendedLifetime((graph.voiceLabLease, graph.contextDemoLease, graph.musicLease, graph.effectsLease, graph.clipVoiceLease, graph.scene)) {} }
+        // Complete or it fails (scene plan 4b, decision 3): every frame and person mask the scene needs is made first, with
+        // its own progress; cancelling the export stops it.
+        if let scene = graph.scene { try await scene.prepare { progress(ExportProgress(phase: .preparing, fraction: $0)) } }
         guard Self.canUseSourceOnlyVideo(job.render) || graph.videoComposition.customVideoCompositorClass != nil else {
             throw VoxClipError.exportFailed("This export requires the shared frame compositor")
         }

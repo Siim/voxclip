@@ -328,3 +328,39 @@ create_disk_image() {
     ln -s /Applications "$stage/Applications"
     hdiutil create -volname VoxClip -srcfolder "$stage" -ov -format UDZO "$DMG"
 }
+
+# The scene helper (doc/spec/scenes.md section 12). Its test switches exist only in DEBUG builds, and each prints this
+# sentence. Swift keeps strings of 15 bytes or less inside the code, so the gate looks for the sentence, not the names.
+SCENE_HELPER_MARKER='test switches are compiled into this build'
+
+scene_helper_gate() {
+    local binary="$1" scan_status
+    [ -f "$binary" ] || die "Missing scene helper: $binary"
+    if LC_ALL=C grep -a -F -- "$SCENE_HELPER_MARKER" "$binary" >/dev/null; then
+        die "Scene helper gate: $binary has test switches (a DEBUG build); a release ships only the -c release helper."
+    else
+        scan_status=$?
+        [ "$scan_status" -eq 1 ] || die "Cannot scan the scene helper: $binary"
+    fi
+    printf 'Scene helper gate passed: %s\n' "$(basename "$binary")"
+}
+
+# Signed before the app (inside out) as $BUNDLE_ID.scene, with exactly the App Sandbox and network.client.
+sign_scene_helper() {
+    "${SIGN[@]}" --identifier "$BUNDLE_ID.scene" --entitlements "$SCENE_ENTITLEMENTS" "$APP_BUNDLE/Contents/Helpers/$SCENE_HELPER"
+}
+
+verify_scene_helper() {
+    local helper="$APP_BUNDLE/Contents/Helpers/$SCENE_HELPER" signature
+    codesign --verify --strict --verbose=2 "$helper" || die "The scene helper's signature does not verify."
+    signature=$(codesign -d --verbose=4 "$helper" 2>&1) || die "Cannot read the scene helper's signature."
+    printf '%s\n' "$signature" | grep -Fx "Identifier=$BUNDLE_ID.scene" >/dev/null \
+        || die "Scene helper signing identifier differs from $BUNDLE_ID.scene."
+    codesign -d --entitlements - --xml "$helper" > "$WORK_DIR/scene-entitlements.plist" 2>/dev/null \
+        || die "Cannot read the scene helper's entitlements."
+    plutil -convert xml1 "$WORK_DIR/scene-entitlements.plist" || die "Cannot read the scene helper's entitlements."
+    plutil -convert xml1 -o "$WORK_DIR/scene-expected-entitlements.plist" "$SCENE_ENTITLEMENTS"
+    cmp -s "$WORK_DIR/scene-entitlements.plist" "$WORK_DIR/scene-expected-entitlements.plist" \
+        || die "Signed scene helper entitlements differ from $SCENE_ENTITLEMENTS."
+    printf 'Scene helper signed: %s, App Sandbox and network.client only\n' "$BUNDLE_ID.scene"
+}

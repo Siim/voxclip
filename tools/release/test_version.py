@@ -19,7 +19,8 @@ class VersionTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="version-", dir=scratch)
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for relative in ("tools/release/version.py", "apps/macos/Sources/VoxClip/Info.plist", "apps/windows/Directory.Build.props"):
+        for relative in ("tools/release/version.py", "apps/macos/Sources/VoxClip/Info.plist", "apps/macos/Sources/voxclip-scene/Info.plist",
+                         "apps/windows/Directory.Build.props"):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
@@ -35,6 +36,31 @@ class VersionTests(unittest.TestCase):
                               capture_output=True, text=True, check=False)
 
     def test_matching_versions_pass(self):
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_the_scene_helper_carries_the_apps_version_and_build(self):
+        # The scene frames' cache key takes the helper's version (scene plan 4b), so it can never lag the app's.
+        helper = self.root / "apps/macos/Sources/voxclip-scene/Info.plist"
+        app = plistlib.loads((self.root / "apps/macos/Sources/VoxClip/Info.plist").read_bytes())
+        self.assertEqual({key: plistlib.loads(helper.read_bytes())[key] for key in ("CFBundleShortVersionString", "CFBundleVersion")},
+                         {key: app[key] for key in ("CFBundleShortVersionString", "CFBundleVersion")})
+        original = helper.read_text(encoding="utf-8")
+        for key, value in (("CFBundleShortVersionString", "0.0.1"), ("CFBundleVersion", "999")):
+            with self.subTest(key=key):
+                helper.write_text(original.replace(f"<key>{key}</key><string>{app[key]}</string>", f"<key>{key}</key><string>{value}</string>"),
+                                  encoding="utf-8")
+                self.assertNotEqual(helper.read_text(encoding="utf-8"), original)
+                result = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("scene helper", result.stderr)
+        helper.write_text(original, encoding="utf-8")
+        result = subprocess.run([sys.executable, str(self.root / "tools/release/version.py"), "set", "9.8.7-beta.2"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = plistlib.loads(helper.read_bytes())
+        self.assertEqual(updated["CFBundleShortVersionString"], "9.8.7-beta.2")
+        self.assertEqual(updated["CFBundleVersion"], str(int(app["CFBundleVersion"]) + 1))
+        self.assertIn("<!--", helper.read_text(encoding="utf-8"))
         self.assertEqual(self.check().returncode, 0)
 
     def test_planted_production_literals_fail(self):

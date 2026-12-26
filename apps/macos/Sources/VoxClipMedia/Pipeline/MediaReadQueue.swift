@@ -26,6 +26,30 @@ package enum MediaReadQueue {
         return done.value
     }
 
+    /// `run` that a Stop leaves at once (doc/spec/music.md §9.2): `work` gets a flag to check between two pulls and cancels
+    /// its own reader there, on `queue`; Stop itself only sets the flag and never touches the reader. When the calling task
+    /// is cancelled the caller gets `CancellationError` straight away, once, and what `work` returns later is dropped.
+    /// `whenDone` runs on `queue` when the work is over (at once when Stop came before it started).
+    package static func runStoppable<Result>(_ work: sending @escaping (MediaReadStop) throws -> sending Result,
+                                             whenDone: @escaping @Sendable () -> Void = {}) async throws -> sending Result {
+        let stop = MediaReadStop()
+        let job = Handoff(work)
+        let answer = StoppableAnswer<Handoff<Result>>()
+        let done = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Handoff<Result>, any Error>) in
+                guard answer.wait(continuation) else { whenDone(); return }
+                queue.async {
+                    answer.give(Swift.Result { Handoff(try job.value(stop)) })
+                    whenDone()
+                }
+            }
+        } onCancel: {
+            stop.set()
+            answer.give(.failure(CancellationError()))
+        }
+        return done.value
+    }
+
     /// The next buffer of a synchronous reader loop; call it only inside `run`. A debug build (every test run) stops at once
     /// when it runs anywhere but `queue`, so a new loop fails its test instead of hanging the 3-core runner now and then.
     package static func copyNext(_ output: AVAssetReaderOutput) -> CMSampleBuffer? {
@@ -54,5 +78,44 @@ package enum MediaReadQueue {
     private struct Handoff<Value>: @unchecked Sendable {
         let value: Value
         init(_ value: consuming Value) { self.value = value }
+    }
+}
+
+/// Stop for a `MediaReadQueue.runStoppable` job: set from any thread, read by the job between two pulls.
+package final class MediaReadStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    package var isStopped: Bool { lock.withLock { stopped } }
+    func set() { lock.withLock { stopped = true } }
+}
+
+/// The one answer a `runStoppable` caller gets: whichever of Stop and the job's result comes first; the other is dropped.
+private final class StoppableAnswer<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, any Error>?
+    private var given: Result<Value, any Error>?
+
+    /// False when the answer came first (a Stop before the job started); `continuation` has it then.
+    func wait(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
+        lock.lock()
+        if let given {
+            lock.unlock()
+            continuation.resume(with: given)
+            return false
+        }
+        self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    func give(_ result: Result<Value, any Error>) {
+        lock.lock()
+        guard given == nil else { lock.unlock(); return }
+        given = result
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(with: result)
     }
 }

@@ -1,0 +1,4 @@
+<!doctype html><html><body style="margin:0"><div data-layer="front" style="position:absolute;inset:0;isolation:isolate"><div id="n" style="font:80px sans-serif;color:#fff;margin:200px"></div></div><script>
+// Stops all loading in every seek (the host's keep-awake navigation too), then works 300 ms: the next frame must not nap.
+window.scene={ready:Promise.resolve(),init(){},seek(n){window.stop();const t=performance.now();while(performance.now()-t<300);document.getElementById('n').textContent=n}};
+</script></body></html>
