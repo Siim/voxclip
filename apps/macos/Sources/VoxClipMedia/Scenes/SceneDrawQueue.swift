@@ -55,9 +55,16 @@ public actor SceneDrawQueue {
     /// Tests: the helper each new session starts, by process number, so a test can end the one it started.
     nonisolated let started = Mutex<[Int32]>([])
     #if DEBUG
-    /// Tests: every helper any queue of this process started, by process number, for queues a test can't reach (an
-    /// export's own), so a test ends only the one it started.
-    static let everyStarted = Mutex<[Int32]>([])
+    /// Tests: every helper any queue of this process started, by process number and the store it drew into, for queues a
+    /// test can't reach (an export's own). A test counts and ends only the ones that drew into its own cache, so helpers
+    /// of suites running beside it never count.
+    static let everyStarted = Mutex<[(pid: Int32, store: URL)]>([])
+
+    /// Tests: the helpers that drew into the cache at `cache`, by process number, in the order they started.
+    static func started(drawingInto cache: URL) -> [Int32] {
+        let own = cache.appendingPathComponent(SceneFrameStore.folderName, isDirectory: true).standardizedFileURL.path
+        return everyStarted.withLock { $0.filter { $0.store.standardizedFileURL.path == own }.map(\.pid) }
+    }
     #endif
     /// Frames drawn and jobs that drew any, over this queue's life; seconds each session took to open.
     public nonisolated let drawnFrames = Mutex(0)
@@ -107,7 +114,7 @@ public actor SceneDrawQueue {
                         openSeconds.withLock { $0.append(Date().timeIntervalSince(opening)) }
                         started.withLock { $0.append(opened.helperPID) }
                         #if DEBUG
-                        Self.everyStarted.withLock { $0.append(opened.helperPID) }
+                        Self.everyStarted.withLock { $0.append((opened.helperPID, store.root)) }
                         #endif
                         session = opened
                     }
