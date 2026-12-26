@@ -33,8 +33,8 @@ public final class SceneFrames: @unchecked Sendable {
     private let leases: (frames: [CacheKeyLease], masks: [CacheKeyLease])
     /// Frames drawn alone for stills (look change 2), never written as chunks: the newest few, by rendered frame.
     private let loose = Mutex<(frames: [Int: [SceneLayer: SceneStoredFrame]], order: [Int])>(([:], []))
-    /// Told, from whichever thread read it (the compositor's among them), that a drawn chunk was damaged and is gone.
-    private let damaged = Mutex<(@Sendable () -> Void)?>(nil)
+    /// Told, from whichever thread found it (the compositor's among them), that something shown is missing (`whenMissing`).
+    private let missing = Mutex<(@Sendable (Int?) -> Void)?>(nil)
     /// Rendered frames a preview composed without a layer or a mask they show (not drawn or not made then): composed again
     /// once they are there, whoever made them (review 4b, 15).
     private let lacking = Mutex<Set<Int>>([])
@@ -427,7 +427,10 @@ public final class SceneFrames: @unchecked Sendable {
     }
 
     /// The compositor composed rendered frame `n` without a layer or a mask it shows.
-    func noteLacking(_ n: Int) { _ = lacking.withLock { $0.insert(n) } }
+    func noteLacking(_ n: Int) {
+        _ = lacking.withLock { $0.insert(n) }
+        missing.withLock { $0 }?(n)
+    }
 
     /// Whether frame `n` was composed lacking something that is there now. May read mask files: keep it off the main
     /// thread. `forgetLacking` once it is composed again.
@@ -441,16 +444,18 @@ public final class SceneFrames: @unchecked Sendable {
     /// Frame `n` was composed again with what it shows.
     func forgetLacking(_ n: Int) { _ = lacking.withLock { $0.remove(n) } }
 
-    /// `action` runs when a read finds a drawn chunk damaged (it is removed then): the preview's drawer draws it again
-    /// (review 4b, 14). From any thread; nil stops it.
-    func whenDamaged(_ action: (@Sendable () -> Void)?) { damaged.withLock { $0 = action } }
+    /// `action` runs when something shown is missing: with nil when a read finds a drawn chunk damaged (it is removed
+    /// then, review 4b, 14), with `n` when a preview composed rendered frame `n` without a layer or a mask it shows (a
+    /// mask file lost after the drawer counted it made, second review, G). The preview's drawer works out again what is
+    /// there and draws or makes it. From any thread; nil stops it.
+    func whenMissing(_ action: (@Sendable (Int?) -> Void)?) { missing.withLock { $0 = action } }
 
     /// One layer of frame `n` as a premultiplied picture over `output` (code values, no colour management), scaled from
     /// the size it was drawn at.
     func image(_ layer: SceneLayer, frame n: Int, output: CGSize) -> LayerImage {
         guard layers.contains(layer), let g = input.group(of: n), keys.indices.contains(g) else { return .none }
         let read = store.frame(keys[g], layer, n - input.groups[g].frames.lowerBound)
-        if read == .damaged, let action = damaged.withLock({ $0 }) { action() }
+        if read == .damaged, let action = missing.withLock({ $0 }) { action(nil) }
         switch read.stored ?? loose.withLock({ $0.frames[n]?[layer] }) {
         case nil: return .missing
         case .empty?: return .none

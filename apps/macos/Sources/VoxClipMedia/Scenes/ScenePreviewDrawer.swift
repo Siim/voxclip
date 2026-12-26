@@ -48,11 +48,14 @@ import VoxClipSceneClient
         paused = frame
         if scene == nil { publish(madeFor.isEmpty ? .none : .noVariant(madeFor: madeFor)) }
         guard scene !== self.scene else { restart(); return }
-        self.scene?.whenDamaged(nil)
-        // A chunk found damaged when read is gone: what is drawn is worked out again, and it is drawn again.
-        scene?.whenDamaged { [weak self, weak scene] in
+        self.scene?.whenMissing(nil)
+        // A chunk found damaged when read is gone, or the paused picture was composed without what the drawer counted as
+        // there: what is there is worked out again, and drawn or made again. A frame composed lacking while drawing goes
+        // on is the drawing's own business.
+        scene?.whenMissing { [weak self, weak scene] frame in
             Task { @MainActor in
                 guard let self, let scene, scene === self.scene else { return }
+                if let frame, self.state != .ready || frame != self.paused { return }
                 self.restart()
             }
         }
@@ -85,7 +88,7 @@ import VoxClipSceneClient
 
     /// No composition any more: stops drawing and ends the warm session.
     func close() {
-        scene?.whenDamaged(nil)
+        scene?.whenMissing(nil)
         scene = nil; paused = nil
         let old = task
         old?.cancel()
