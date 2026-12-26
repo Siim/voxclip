@@ -23,17 +23,20 @@ struct HarnessConnection: Sendable, Equatable {
     private let rpc: HarnessRPC
     /// The largest body read: 128 KB, or the scene tools' 2 MB while they are listed.
     private let maximumBytes: Int
+    /// How long a request may go without a new byte before its connection is closed (review 5, cause 8).
+    private let idle: Duration
     private var connections: [UUID: NWConnection] = [:]
     private var stopped = false
 
-    private init(listener: NWListener, port: NWEndpoint.Port, rpc: HarnessRPC, maximumBytes: Int) {
+    private init(listener: NWListener, port: NWEndpoint.Port, rpc: HarnessRPC, maximumBytes: Int, idle: Duration) {
         self.listener = listener
         self.rpc = rpc
         self.maximumBytes = maximumBytes
+        self.idle = idle
         url = URL(string: "http://127.0.0.1:\(port.rawValue)/mcp")!
     }
 
-    static func start(rpc: HarnessRPC, maximumBytes: Int = HarnessInbox.maximumBytes) async throws -> HarnessHTTP {
+    static func start(rpc: HarnessRPC, maximumBytes: Int = HarnessInbox.maximumBytes, idle: Duration = .seconds(30)) async throws -> HarnessHTTP {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -52,7 +55,7 @@ struct HarnessConnection: Sendable, Equatable {
             var iterator = ready.makeAsyncIterator()
             guard try await iterator.next() != nil, let port = listener.port else { throw LLMError.cancelled }
             try Task.checkCancellation()
-            let host = HarnessHTTP(listener: listener, port: port, rpc: rpc, maximumBytes: maximumBytes)
+            let host = HarnessHTTP(listener: listener, port: port, rpc: rpc, maximumBytes: maximumBytes, idle: idle)
             listener.newConnectionHandler = { [weak host] connection in
                 Task { @MainActor in
                     guard let host else { connection.cancel(); return }
@@ -97,7 +100,7 @@ struct HarnessConnection: Sendable, Equatable {
         let answer = await answer(to: connection, unread: &unread)
         if let unread, maximumBytes > HarnessInbox.maximumBytes, unread.length <= Self.droppedBytes {
             var dropped = unread.have
-            while dropped < unread.length, !stopped, let chunk = await Self.read(connection) { dropped += chunk.count }
+            while dropped < unread.length, !stopped, let chunk = await Self.read(connection, idle: idle) { dropped += chunk.count }
         }
         return answer
     }
@@ -107,7 +110,7 @@ struct HarnessConnection: Sendable, Equatable {
         let separator = Data([13, 10, 13, 10])
         var buffer = Data()
         while buffer.range(of: separator) == nil {
-            guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
+            guard !stopped, let chunk = await Self.read(connection, idle: idle) else { return ("400 Bad Request", Data()) }
             buffer.append(chunk)
             if buffer.count > 16_384, (buffer.range(of: separator)?.lowerBound ?? buffer.count) > 16_384 {
                 return ("431 Request Header Fields Too Large", Data())
@@ -144,7 +147,7 @@ struct HarnessConnection: Sendable, Equatable {
             unread = nil
             var dropped = buffer.count - boundary.upperBound
             while dropped < contentLength {
-                guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
+                guard !stopped, let chunk = await Self.read(connection, idle: idle) else { return ("400 Bad Request", Data()) }
                 dropped += chunk.count
             }
             return ("413 Content Too Large", (try? JSONEncoder().encode(HarnessRPC.error(.null, code: -32600, SceneTools.tooLarge))) ?? Data())
@@ -152,7 +155,7 @@ struct HarnessConnection: Sendable, Equatable {
         unread = nil
         var body = Data(buffer[boundary.upperBound...])
         while body.count < contentLength {
-            guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
+            guard !stopped, let chunk = await Self.read(connection, idle: idle) else { return ("400 Bad Request", Data()) }
             body.append(chunk)
         }
         guard !stopped, body.count == contentLength else { return ("400 Bad Request", Data()) }
@@ -164,8 +167,14 @@ struct HarnessConnection: Sendable, Equatable {
     /// The most a call too large for a scene tool may send before the answer that says so.
     static let droppedBytes = 16 * 1_024 * 1_024
 
-    private nonisolated static func read(_ connection: NWConnection) async -> Data? {
-        await withCheckedContinuation { continuation in
+    /// The next bytes, or nil when the connection ended, failed, or sent nothing new for `idle`: then it is closed, so a
+    /// client that stops halfway never holds one of the places (review 5, cause 8). Stop closes every connection.
+    private nonisolated static func read(_ connection: NWConnection, idle: Duration) async -> Data? {
+        let closing = DispatchWorkItem { connection.cancel() }
+        let seconds = Double(idle.components.seconds) + Double(idle.components.attoseconds) / 1e18
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds, execute: closing)
+        defer { closing.cancel() }
+        return await withCheckedContinuation { continuation in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
                 continuation.resume(returning: data?.isEmpty == false ? data : nil)
             }

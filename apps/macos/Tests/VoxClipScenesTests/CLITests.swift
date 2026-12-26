@@ -3,6 +3,7 @@ import CoreImage
 import Foundation
 import ImageIO
 import PersonMaskTestSupport
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 import VoxClipCore
@@ -36,7 +37,7 @@ struct SceneCLITests {
 
     /// Runs the command line built beside the helper, with its own data folder (`folder/data`) and scratch, no keys and
     /// no keychain. Stops it by its own number after `timeout` seconds.
-    static func cli(_ arguments: [String], in folder: URL, timeout: Double = 900) async throws -> Run {
+    static func cli(_ arguments: [String], in folder: URL, timeout: Double = 900, started: (@Sendable (Int32) -> Void)? = nil) async throws -> Run {
         let executable = try SceneHelper.locate().deletingLastPathComponent().appendingPathComponent("voxclip-cli")
         let fm = FileManager.default
         let process = Process()
@@ -65,6 +66,7 @@ struct SceneCLITests {
         process.terminationHandler = { _ in ending.finish() }
         try process.run()
         let pid = process.processIdentifier
+        started?(pid)
         let watchdog = Task { try await Task.sleep(for: .seconds(timeout)); kill(pid, SIGKILL) }
         for await _ in ended {}
         watchdog.cancel()
@@ -312,5 +314,44 @@ struct SceneCLITests {
         try FileManager.default.copyItem(at: try await Recording.one.get(), to: earlier)
         let checked = try await Self.cli(["check", "--project", projectURL.path, "--clip", "clip-main", earlier.path], in: folder)
         #expect(checked.stdout.contains("The scene's files are not on this Mac."), "\(checked)")
+    }
+
+    /// The command line's process number, once it started (a class: the hosted Xcode 26 refuses a captured local Mutex).
+    final class Started: Sendable { let pid = Mutex<Int32>(0) }
+
+    /// Whether process `pid` has a child now: the scene helper, which `scene add` starts after it loaded the project.
+    static func hasChild(_ pid: Int32) -> Bool {
+        var children = [pid_t](repeating: 0, count: 64)
+        return proc_listchildpids(pid, &children, Int32(MemoryLayout<pid_t>.size * children.count)) > 0
+    }
+
+    /// Review 5, cause 8 (finding 5): a project saved elsewhere while `scene add` checks its page is never overwritten.
+    /// Once the add's checker runs, the project is saved with one more cut; the add then refuses and keeps that save.
+    @Test func anAddNeverOverwritesAProjectSavedWhileItChecked() async throws {
+        let folder = ScenesFixture.temporary("cli-saved-meanwhile")
+        let projectURL = try await Self.project(in: folder)
+        let anchors = try Self.anchors(in: folder)
+        let page = ScenesFixture.page("story")
+        let started = Started()
+        let add = Task {
+            try await Self.cli(["scene", "add", "--project", projectURL.path, "--clip", "1", "--folder", page.path, "--anchors", anchors.path],
+                               in: folder, started: { pid in started.pid.withLock { $0 = pid } })
+        }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline {
+            let pid = started.pid.withLock { $0 }
+            if pid > 0, Self.hasChild(pid) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let pid = started.pid.withLock { $0 }
+        try #require(pid > 0 && Self.hasChild(pid), "the add's checker started")
+        var project = try await JSONProjectStore().load(from: projectURL)
+        project.edits.cutWordIds.append("w7")
+        try await JSONProjectStore().save(project, to: projectURL)
+        let saved = try Data(contentsOf: projectURL)
+        let run = try await add.value
+        #expect(run.status != 0, "\(run)")
+        #expect((run.stdout + run.stderr).contains("The project file changed meanwhile. Nothing was saved; run the command again."), "\(run)")
+        #expect(try Data(contentsOf: projectURL) == saved, "the project saved meanwhile is kept")
     }
 }
