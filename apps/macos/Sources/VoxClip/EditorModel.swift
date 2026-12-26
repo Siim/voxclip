@@ -151,6 +151,9 @@ enum ScrubEnd {
     /// passing line, so a later send or decision clears it (r18 S7).
     static let restoreRoomNotice = "There isn’t room to restore the chat from then. Your chat is unchanged."
     var previewError: String?
+    /// What the clip's scene shows in the preview now, for the scene's screens (package 7): "drawing graphics, 40 %",
+    /// "needs your OK", "made for 9:16" (doc/spec/scenes.md section 18).
+    var sceneState: PreviewSceneState = .none
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
     @ObservationIgnored private var previewRecordingRetryRevision: Int?
@@ -1179,6 +1182,7 @@ enum ScrubEnd {
                 case .failed(let error, let reason):
                     if let reason { await previewFailed(reason) } else { previewError = await app.safeError(error, context: .preview) }
                 case .frame: break
+                case .scene(let state): if sceneState != state { sceneState = state }
                 }
                 #if DEBUG
                 previewEventsHandledForAudit += 1

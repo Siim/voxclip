@@ -114,6 +114,17 @@ public struct TestScene: @unchecked Sendable {
         return image.cropped(to: bounds)
     }
 
+    /// The same scene drawn as its own truth: white where the person is, black elsewhere, with the same motion. A video
+    /// of it, rendered with the same moves as the real one, shows where those moves put the person.
+    public var asTruth: TestScene {
+        let black = CIImage(color: .black)
+        var truth = TestScene(size: size, background: black, backgroundPlace: backgroundPlace,
+                              people: people.map { Person(picture: $0.alpha, alpha: $0.alpha, place: $0.place, centre: $0.centre, phase: $0.phase) },
+                              empty: black)
+        truth.nobody = nobody
+        return truth
+    }
+
     // MARK: Making a scene from photos
 
     /// A person from `photo`, with its alpha, ready to place.

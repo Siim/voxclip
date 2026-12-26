@@ -97,10 +97,10 @@ struct SceneCompositeTests {
     }
 
     /// The person mask of the picture at `seconds`, at the render's size (the recording is the render's size and shape).
-    static func mask(at seconds: Double, data: URL) async throws -> [UInt8] {
+    static func mask(at seconds: Double, data: URL, key: String = contentKey) async throws -> [UInt8] {
         let shared = try await Shared.one.get()
-        let folder = try #require(PersonMasks.cacheFolder(contentKey: contentKey, cache: data.appendingPathComponent("Cache"), create: true))
-        let masks = try await PersonMasks.open(recording: shared.video, contentKey: contentKey, folder: folder)
+        let folder = try #require(PersonMasks.cacheFolder(contentKey: key, cache: data.appendingPathComponent("Cache"), create: true))
+        let masks = try await PersonMasks.open(recording: shared.video, contentKey: key, folder: folder)
         let frame = try #require(masks.mask(at: CMTime(seconds: seconds, preferredTimescale: 600)).frame)
         let buffer = frame.buffer
         CVPixelBufferLockBaseAddress(buffer, .readOnly); defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -264,8 +264,11 @@ struct SceneCompositeTests {
         let instructions = graph.videoComposition.instructions.compactMap { $0 as? RenderInstruction }
         #expect(!instructions.isEmpty && instructions.allSatisfy { $0.scene == nil })
         #expect(!FileManager.default.fileExists(atPath: data.appendingPathComponent("Cache").path))
+        // The page is on this Mac and allowed, so the scene can be shown (look change 4); still no masks for `front`.
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        try assets.allow(try assets.store(ScenesFixture.page("good")))
         let front = try await CompositionBuilder().build(Self.request(layers: [.front], dataFolder: data))
-        #expect(front.scene != nil && front.scene?.needsMasks == false)
+        #expect(front.scene != nil && front.scene?.needsMasks == false && front.scene?.problem == nil)
         #expect(!FileManager.default.fileExists(atPath: data.appendingPathComponent("Cache/\(Self.contentKey)").path), "no masks for front")
         // A render in another shape has no scene frame to show.
         #expect(front.scene?.frame(at: CMTime(value: 30, timescale: 30), size: CGSize(width: 960, height: 540)) == nil)
@@ -313,6 +316,27 @@ struct SceneCompositeTests {
         let sources = input.sourceRanges(timeline: timeline, speed: ClipSpeedTiming(speed: 1)).flatMap { [$0.lowerBound, $0.upperBound] }
         #expect(sources.map { ($0 * 30).rounded() } == [9, 69, 120, 195], "\(sources)")
         #expect(input.shows(9) && !input.shows(8) && input.shows(68) && !input.shows(69) && input.shows(194) && !input.shows(195))
+    }
+
+    /// A render whose shape has no variant has no scene, and its request says which shapes the scene was made for, so the
+    /// app can say "made for 9:16".
+    @Test func aShapeWithoutAVariantSaysWhatItIsMadeFor() throws {
+        let project = try Self.project()
+        func prepared(_ size: PixelSize, clip: String? = "clip-main", _ project: Project = project) throws -> RenderRequest {
+            let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath),
+                                        plan: try RenderCallerInputs.editPlan(project: project, clipID: clip),
+                                        output: OutputSpec(size: size, fps: 30, videoBitrate: 1))
+            return try RenderCallerInputs.prepare(request, project: project, clipID: clip, dataRoot: URL(fileURLWithPath: "/data"))
+        }
+        let square = try prepared(PixelSize(width: 1080, height: 1080))
+        #expect(square.scene == nil && square.sceneMadeFor == [.landscape, .portrait])
+        #expect(try prepared(PixelSize(width: 1440, height: 1080)).sceneMadeFor == [.landscape, .portrait], "4:3 is no shape")
+        let portrait = try prepared(PixelSize(width: 1080, height: 1920))
+        #expect(portrait.scene != nil && portrait.sceneMadeFor.isEmpty)
+        #expect(try prepared(PixelSize(width: 1080, height: 1080), clip: nil).sceneMadeFor.isEmpty, "the full take has no scene")
+        var off = project
+        off.scenes[0].enabled = false
+        #expect(try prepared(PixelSize(width: 1080, height: 1080), off).sceneMadeFor.isEmpty, "switched off")
     }
 
     @Test func shapesByRatio() {

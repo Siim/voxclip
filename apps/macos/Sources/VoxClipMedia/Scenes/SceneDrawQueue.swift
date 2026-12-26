@@ -65,7 +65,10 @@ public actor SceneDrawQueue {
     }
 
     /// The chunks of `job` not drawn yet, `around` a frame first (preview: the playhead), then onwards, then before it.
-    public nonisolated func missing(_ job: SceneDrawJob, around frame: Int? = nil) -> [Int] {
+    public nonisolated func missing(_ job: SceneDrawJob, around frame: Int? = nil) -> [Int] { Self.missing(job, store: store, around: frame) }
+
+    /// `missing(_:around:)` in `store`.
+    static func missing(_ job: SceneDrawJob, store: SceneFrameStore, around frame: Int? = nil) -> [Int] {
         let missing = job.chunks.filter { chunk in job.key.layers.contains { !store.hasChunk(job.key.value, $0, chunk: chunk) } }
         guard let frame else { return missing }
         let here = max(0, frame) / SceneFrameStore.framesPerFile
@@ -100,7 +103,7 @@ public actor SceneDrawQueue {
                         started.withLock { $0.append(opened.helperPID) }
                         session = opened
                     }
-                    try await drawChunk(chunk, of: job, with: session!)
+                    try await Self.drawChunk(chunk, of: job, with: session!, store: store) { [self] in drawnFrames.withLock { $0 += 1 } }
                     queue.removeFirst()
                     done += 1
                     progress?(queue.isEmpty ? .ready : .drawing(done: done, of: total))
@@ -119,18 +122,20 @@ public actor SceneDrawQueue {
         if let session { await session.close() }
     }
 
-    private func drawChunk(_ chunk: Int, of job: SceneDrawJob, with session: SceneSession) async throws {
+    /// Draws `chunk` of `job` through `session` (opened for the job's key) and writes it whole, off the caller's actor:
+    /// the queue's and the preview's drawing (`ScenePreviewDrawer`). Cancelling stops between frames and writes nothing.
+    @concurrent static func drawChunk(_ chunk: Int, of job: SceneDrawJob, with session: SceneSession, store: SceneFrameStore,
+                                      counted: (@Sendable () -> Void)? = nil) async throws {
         let key = job.key, first = chunk * SceneFrameStore.framesPerFile
         let count = min(SceneFrameStore.framesPerFile, key.frameCount - first)
         var encoded = Dictionary(uniqueKeysWithValues: key.layers.map { ($0, [SceneFrameChunk.Encoded](repeating: .empty, count: count)) })
-        let store = self.store
         for range in job.frames(in: chunk) {
             for try await frame in session.exportFrames(range, layers: key.layers, makeBuffer: { _, _ in
                 guard let buffer = SceneSession.makeBuffer(width: key.width, height: key.height) else { throw SceneError.invalidRequest("out of memory") }
                 return buffer
             }) {
                 for (layer, buffer) in zip(frame.layers, frame.buffers) { encoded[layer]![frame.index - first] = try store.encode(buffer) }
-                drawnFrames.withLock { $0 += 1 }
+                counted?()
                 try Task.checkCancellation()
             }
         }

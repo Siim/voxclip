@@ -20,9 +20,11 @@ public final class SceneFrames: @unchecked Sendable {
     private let blocked: String?
     /// Groups whose page broke a limit, by key, with the reason: in this process, for every composition that draws them.
     private static let broken = Mutex<[String: String]>([:])
+    /// Why this composition's preview gave up on the scene (a page that crashed twice, masks that can't be made).
+    private let gaveUp = Mutex<String?>(nil)
     let layers: [SceneLayer]
     let forPreview: Bool
-    private let helper: URL?
+    let helper: URL?
     private let recordings: [Masked]
     private let timeline: RenderTimeline
     private let speed: ClipSpeedTiming
@@ -61,8 +63,17 @@ public final class SceneFrames: @unchecked Sendable {
     /// no layers, its captions as always. Frames still on their way are no such reason.
     public var problem: String? {
         if let blocked { return blocked }
+        if let reason = gaveUp.withLock({ $0 }) { return reason }
         let broken = Self.broken.withLock { $0 }
         return keys.lazy.compactMap { broken[$0.value] }.first
+    }
+
+    /// The preview stops showing this composition's scene, for `reason` (its own; another composition tries again).
+    func giveUp(_ reason: String) { gaveUp.withLock { if $0 == nil { $0 = reason } } }
+
+    /// The drawing job of each group: every frame of the group, so each chunk is drawn whole.
+    var jobs: [SceneDrawJob] {
+        zip(input.groups, keys).map { group, key in SceneDrawJob(key: key, folder: input.folder, frames: [0..<group.frames.count]) }
     }
 
     /// Notes that the page of `key` broke a limit (or its helper could not start), for every composition of it.
@@ -112,7 +123,7 @@ public final class SceneFrames: @unchecked Sendable {
                 }
                 leases.append(registry.leaseNow(contentKey))
                 let masks: PersonMasks
-                do { masks = try await PersonMasks.open(recording: source.url, contentKey: contentKey, folder: folder) }
+                do { masks = try await Self.masks(recording: source.url, contentKey: contentKey, folder: folder) }
                 catch { throw VoxClipError.exportFailed("VoxClip could not read the recording for its person masks (\(error)).") }
                 recordings.append(Masked(key: contentKey, start: source.start, end: source.end, masks: masks))
             }
@@ -120,6 +131,29 @@ public final class SceneFrames: @unchecked Sendable {
         return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: keys, forPreview: request.forPreview,
                            helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming, masksLeases: leases,
                            blocked: blocked)
+    }
+
+    /// Recordings' person masks as opened last, newest last: a preview is built again after every edit, and opening reads
+    /// the recording's list of pictures (10.3 ms for 3 s at load 22 to 191, growing with the recording).
+    private static let opened = Mutex<[(key: String, masks: PersonMasks)]>([])
+    static let keptMasks = 4
+
+    /// The masks of a recording, opened once and kept for the next compositions (the newest `keptMasks`).
+    static func masks(recording url: URL, contentKey: String, folder: URL) async throws -> PersonMasks {
+        let key = [contentKey, url.standardizedFileURL.path, folder.standardizedFileURL.path].joined(separator: "\n")
+        if let kept = opened.withLock({ list -> PersonMasks? in
+            guard let i = list.firstIndex(where: { $0.key == key }) else { return nil }
+            let entry = list.remove(at: i)
+            list.append(entry)
+            return entry.masks
+        }) { return kept }
+        let masks = try await PersonMasks.open(recording: url, contentKey: contentKey, folder: folder)
+        opened.withLock { list in
+            list.removeAll { $0.key == key }
+            list.append((key, masks))
+            if list.count > keptMasks { list.removeFirst(list.count - keptMasks) }
+        }
+        return masks
     }
 
     // MARK: Preparing
@@ -140,11 +174,10 @@ public final class SceneFrames: @unchecked Sendable {
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         guard assets.isAllowed(input.asset) else { throw VoxClipError.exportFailed(Self.needsOK) }
         do { _ = try assets.check(input.asset) } catch let problem as SceneAssetProblem { throw VoxClipError.exportFailed(problem.description) }
-        // A job always holds every frame of its group, so each chunk is drawn whole.
-        let jobs = zip(input.groups, keys).map { group, key in SceneDrawJob(key: key, folder: input.folder, frames: [0..<group.frames.count]) }
+        let jobs = self.jobs
         let drawShare = needsMasks ? 0.5 : 1.0
         if let still, let g = input.group(of: still) {
-            do { try await drawAlone(still, job: jobs[g], local: still - input.groups[g].frames.lowerBound, helper: helper, stats: &stats) }
+            do { try await drawAlone(still, job: jobs[g], helper: helper, stats: &stats) }
             catch let error as SceneError { Self.noteBroken(jobs[g].key, error); throw VoxClipError.exportFailed(error.description) }
             progress?(drawShare)
         } else {
@@ -163,54 +196,112 @@ public final class SceneFrames: @unchecked Sendable {
             stats.sessionOpenSeconds = queue.openSeconds.withLock { $0 }
         }
         guard needsMasks else { progress?(1); stats.seconds = Date().timeIntervalSince(started); return stats }
-        let ranges = input.sourceRanges(of: frames, timeline: timeline, speed: speed)
-        for (i, recording) in recordings.enumerated() {
-            let local = ranges.compactMap { range -> CMTimeRange? in
-                let a = max(range.lowerBound, recording.start), b = min(range.upperBound, recording.end)
-                guard b > a else { return nil }
-                return CMTimeRange(start: CMTime(seconds: a - recording.start, preferredTimescale: 600_000),
-                                   end: CMTime(seconds: b - recording.start, preferredTimescale: 600_000))
-            }
-            let share = (1 - drawShare) / Double(recordings.count)
-            let base = drawShare + share * Double(i)
-            do { _ = try await recording.masks.prepare(local) { p in progress?(base + share * p.fraction) } }
-            catch let error as CancellationError { throw error }
-            catch { throw VoxClipError.exportFailed("The person masks could not be made (\(error)).") }
-        }
+        try await prepareMasks(frames) { p in progress?(drawShare + (1 - drawShare) * p) }
         progress?(1)
         stats.seconds = Date().timeIntervalSince(started)
         return stats
     }
 
-    /// Draws rendered frame `n` (frame `local` of `job`) by itself for a still, unless its chunk is drawn or it was drawn
-    /// alone already: the same bytes a chunk would hold, kept in memory only.
-    private func drawAlone(_ n: Int, job: SceneDrawJob, local: Int, helper: URL, stats: inout ScenePrepareStats) async throws {
-        let chunk = local / SceneFrameStore.framesPerFile
-        guard job.key.layers.contains(where: { !store.hasChunk(job.key.value, $0, chunk: chunk) }),
-              loose.withLock({ $0.frames[n] }) == nil else { return }
+    /// Each recording's pictures that rendered `frames` show, on its own timeline.
+    private func maskRanges(_ frames: [Range<Int>]) -> [(recording: Masked, ranges: [CMTimeRange])] {
+        let ranges = input.sourceRanges(of: frames, timeline: timeline, speed: speed)
+        return recordings.map { recording in
+            (recording, ranges.compactMap { range -> CMTimeRange? in
+                let a = max(range.lowerBound, recording.start), b = min(range.upperBound, recording.end)
+                guard b > a else { return nil }
+                return CMTimeRange(start: CMTime(seconds: a - recording.start, preferredTimescale: 600_000),
+                                   end: CMTime(seconds: b - recording.start, preferredTimescale: 600_000))
+            })
+        }
+    }
+
+    /// Makes the person masks of the pictures rendered `frames` show, reporting 0…1. Cancel the task to stop; what was
+    /// made stays.
+    func prepareMasks(_ frames: [Range<Int>], progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        let all = maskRanges(frames)
+        for (i, entry) in all.enumerated() where !entry.ranges.isEmpty {
+            let share = 1 / Double(all.count), base = share * Double(i)
+            do { _ = try await entry.recording.masks.prepare(entry.ranges) { p in progress?(base + share * p.fraction) } }
+            catch let error as CancellationError { throw error }
+            catch { throw VoxClipError.exportFailed("The person masks could not be made (\(error)).") }
+        }
+    }
+
+    /// Whether every person mask the pictures rendered `frames` show is made (true without `under` and `behind`). May
+    /// read files: keep it off the main thread for long ranges.
+    func masksMade(_ frames: [Range<Int>]) -> Bool {
+        guard needsMasks else { return true }
+        return maskRanges(frames).allSatisfy { $0.ranges.isEmpty || $0.recording.masks.summary(of: $0.ranges).isComplete }
+    }
+
+    /// Whether rendered frame `n` can be shown as drawn: outside the beats, or its chunk of every layer is in the cache,
+    /// or it was drawn alone.
+    func isDrawn(_ n: Int) -> Bool {
+        guard let g = input.group(of: n), keys.indices.contains(g) else { return true }
+        let chunk = (n - input.groups[g].frames.lowerBound) / SceneFrameStore.framesPerFile
+        return keys[g].layers.allSatisfy { store.hasChunk(keys[g].value, $0, chunk: chunk) } || loose.withLock { $0.frames[n] != nil }
+    }
+
+    /// The share of the frames inside beats whose chunks are drawn, 0…1 (frames drawn alone don't count). Reads the
+    /// cache folder: off the main thread.
+    @concurrent func drawnShare() async -> Double {
+        let total = input.groups.reduce(0) { $0 + $1.frames.count }
+        guard total > 0, keys.count == input.groups.count else { return 1 }
+        var drawn = 0
+        for (job, group) in zip(jobs, input.groups) {
+            for chunk in job.chunks where job.key.layers.allSatisfy({ store.hasChunk(job.key.value, $0, chunk: chunk) }) {
+                drawn += min(SceneFrameStore.framesPerFile, group.frames.count - chunk * SceneFrameStore.framesPerFile)
+            }
+        }
+        return Double(drawn) / Double(total)
+    }
+
+    /// The share of the pictures inside beats whose person masks are made, 0…1 (1 without `under` and `behind`). May
+    /// read mask files: off the main thread.
+    @concurrent func maskedShare() async -> Double {
+        guard needsMasks else { return 1 }
+        var requested = 0.0, missing = 0.0
+        for entry in maskRanges(input.frames) where !entry.ranges.isEmpty {
+            let summary = entry.recording.masks.summary(of: entry.ranges)
+            requested += summary.requested; missing += summary.missing
+        }
+        return requested > 0 ? max(0, 1 - missing / requested) : 1
+    }
+
+    /// Draws rendered frame `n` (in `job`'s group) by itself for a still, through a session of its own, unless it is
+    /// drawn already (`isDrawn`).
+    private func drawAlone(_ n: Int, job: SceneDrawJob, helper: URL, stats: inout ScenePrepareStats) async throws {
+        guard !isDrawn(n) else { return }
         let opening = Date()
         let session = try await SceneSession.open(job.spec, helper: helper)
         stats.sessionOpenSeconds.append(Date().timeIntervalSince(opening))
-        do {
-            let buffers = try job.key.layers.map { _ in
-                guard let buffer = SceneSession.makeBuffer(width: job.key.width, height: job.key.height) else { throw SceneError.invalidRequest("out of memory") }
-                return buffer
-            }
-            _ = try await session.render(frame: local, layers: job.key.layers, into: buffers)
-            var frames: [SceneLayer: SceneStoredFrame] = [:]
-            for (layer, buffer) in zip(job.key.layers, buffers) { frames[layer] = try SceneFrameChunk.stored(buffer) }
-            loose.withLock { kept in
-                kept.frames[n] = frames
-                kept.order.append(n)
-                while kept.order.count > Self.looseFrames { kept.frames.removeValue(forKey: kept.order.removeFirst()) }
-            }
-            stats.framesDrawn += 1
-            stats.groupsDrawn = 1
-        } catch {
+        do { try await drawAlone(n, with: session) } catch {
             await session.close()
             throw error
         }
         await session.close()
+        stats.framesDrawn += 1
+        stats.groupsDrawn = 1
+    }
+
+    /// Draws rendered frame `n` by itself through `session` (open for `n`'s group) and keeps it in memory, never in a
+    /// chunk: the same bytes a chunk would hold (a still, preview's paused frame). Off the caller's actor.
+    @concurrent func drawAlone(_ n: Int, with session: SceneSession) async throws {
+        guard let g = input.group(of: n), keys.indices.contains(g) else { return }
+        let key = keys[g]
+        let buffers = try key.layers.map { _ in
+            guard let buffer = SceneSession.makeBuffer(width: key.width, height: key.height) else { throw SceneError.invalidRequest("out of memory") }
+            return buffer
+        }
+        _ = try await session.render(frame: n - input.groups[g].frames.lowerBound, layers: key.layers, into: buffers)
+        var frames: [SceneLayer: SceneStoredFrame] = [:]
+        for (layer, buffer) in zip(key.layers, buffers) { frames[layer] = try SceneFrameChunk.stored(buffer) }
+        loose.withLock { kept in
+            kept.frames[n] = frames
+            kept.order.removeAll { $0 == n }
+            kept.order.append(n)
+            while kept.order.count > Self.looseFrames { kept.frames.removeValue(forKey: kept.order.removeFirst()) }
+        }
     }
 
     // MARK: Reading (the compositor)
