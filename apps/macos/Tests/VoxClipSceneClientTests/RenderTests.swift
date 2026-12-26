@@ -41,21 +41,22 @@ import Testing
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("stamp"), width: 1080, height: 1920, frameCount: 4096,
                                                       layers: [.front], views: 4), helper: Fixture.helper)
         let n = 400
-        let wrong = Mutex(0)
-        try await withThrowingTaskGroup(of: Void.self) { g in
+        let wrong = try await withThrowingTaskGroup(of: Int.self) { g in
             for _ in 0..<8 {
                 g.addTask {
+                    var wrong = 0
                     for _ in 0..<(n / 8) {
                         let f = Int.random(in: 0..<4096), b = makeBuffer()
                         try await s.render(frame: f, layer: .front, into: b)
                         let got = [stampValue(b, row: 120), stampValue(b, row: 230), stampValue(b, row: 330)]
-                        if got != [f, f, f] { wrong.withLock { $0 += 1 } }
+                        if got != [f, f, f] { wrong += 1 }
                     }
+                    return wrong
                 }
             }
-            try await g.waitForAll()
+            return try await g.reduce(0, +)
         }
-        #expect(wrong.withLock { $0 } == 0, "\(wrong.withLock { $0 }) of \(n) frames showed another frame")
+        #expect(wrong == 0, "\(wrong) of \(n) frames showed another frame")
         await s.close()
     }
 

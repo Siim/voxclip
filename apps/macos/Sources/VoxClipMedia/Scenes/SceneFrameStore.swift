@@ -311,8 +311,7 @@ public enum SceneFrameChunk {
             put(UInt16(frame.x)); put(UInt16(frame.y)); put(UInt16(frame.width)); put(UInt16(frame.height))
             put(offset); put(UInt32(frame.payload.count)); put(UInt32(frame.raw ? 1 : 0))
             let entry = Data(data[start...])
-            let tag = frame.payload.withUnsafeBytes { payload in entry.withUnsafeBytes { tag(entry: $0, payload: payload) } }
-            data.append(contentsOf: tag)
+            data.append(contentsOf: frame.payload.withUnsafeBytes { payload in entry.withUnsafeBytes { tag(entry: $0, payload: payload) } })
             offset += UInt64(frame.payload.count)
         }
         for frame in frames { data.append(frame.payload) }

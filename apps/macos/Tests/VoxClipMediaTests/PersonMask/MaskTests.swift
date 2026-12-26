@@ -18,8 +18,8 @@ extension HeavyMediaTests {
         }
 
         func open(_ url: URL, key: String = "recording-1", folder: URL? = nil, lanes: Int = 2, shared: Bool = true) async throws -> PersonMasks {
-            let folder = if let folder { folder } else { try await PersonMaskFixtures.shared.maskFolder() }
-            return try await PersonMasks.open(recording: url, contentKey: key, folder: folder, visionLanes: lanes, shared: shared)
+            let own = if let folder { folder } else { try await PersonMaskFixtures.shared.maskFolder() }
+            return try await PersonMasks.open(recording: url, contentKey: key, folder: own, visionLanes: lanes, shared: shared)
         }
 
         /// Mean distance in pixels between the mask's edge and the known answer's, at the mask's size.
