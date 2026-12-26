@@ -167,8 +167,10 @@ public actor AVExporter: Exporter {
         let frameDuration = graph.videoComposition.frameDuration
         let time: CMTime
         if frameDuration.isValid, frameDuration.seconds > 0 {
-            let index = (max(0, seconds) / frameDuration.seconds + 1e-6).rounded(.down)
-            time = CMTimeMultiply(frameDuration, multiplier: Int32(min(index, Double(Int32.max))))
+            // The frame that contains the time, held to the last one the file has (review 4b, 6 and 12).
+            let render = (graph.videoComposition.instructions.first as? RenderInstruction)?.request
+            let index = RenderFrames.frame(at: seconds, fps: render?.output.fps ?? 1 / frameDuration.seconds, count: render?.frameCount ?? Int(Int32.max))
+            time = CMTimeMultiply(frameDuration, multiplier: Int32(clamping: index))
         } else {
             time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         }
@@ -466,7 +468,7 @@ public actor AVExporter: Exporter {
             let (frames, audioSampleCount, loudness) = try await withThrowingTaskGroup(of: (Int, Int64, SocialLoudnessReport?).self) { group in
                 group.addTask {
                     (0, try await self.pumpVideo(videoSource, duration: job.render.renderedDuration,
-                        frameLimit: Int64((job.render.renderedDuration * output.fps).rounded()),
+                        frameLimit: Int64(job.render.frameCount),
                         pumps: pumps, started: started, progress: progress), nil)
                 }
                 group.addTask {

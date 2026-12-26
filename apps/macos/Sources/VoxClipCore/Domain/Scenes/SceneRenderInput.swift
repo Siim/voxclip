@@ -63,7 +63,8 @@ public struct SceneRenderInput: Sendable, Equatable {
         guard let clipID, let scene = ProjectScenes.scene(of: clipID, in: project), scene.enabled,
               let shape = shape(of: output.size), let variant = scene.variant(for: shape), output.fps > 0 else { return nil }
         let duration = speed.rendered(timeline.duration)
-        let frameCount = SceneTiming.frameCount(duration: duration, fps: output.fps)
+        // The frames the writer writes: from the whole rendered samples (review 4b, 6).
+        let frameCount = RenderFrames.count(renderedSamples: speed.renderedSamples(of: timeline), sampleRate: timeline.sampleRate, fps: output.fps)
         guard frameCount > 0 else { return nil }
         let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), cut: Set(project.edits.cutWordIds), timeline: timeline,
                                       speed: speed, duration: duration, fps: output.fps)

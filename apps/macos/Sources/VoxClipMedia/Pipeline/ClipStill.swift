@@ -50,13 +50,13 @@ public final class ClipStillFrame: @unchecked Sendable {
         self.instruction = instruction; self.frames = frames; self.renderedTime = renderedTime; self.size = size
     }
 
-    /// The frame of `graph` at `renderedSeconds` from its start, snapped to the frame grid.
+    /// The frame of `graph` at `renderedSeconds` from its start: the frame that contains it (`RenderFrames`).
     public static func capture(_ graph: RenderGraph, renderedSeconds: Double) async throws -> ClipStillFrame {
         try await capture(graph.composition, videoComposition: graph.videoComposition, renderedSeconds: renderedSeconds)
     }
 
     /// The frame of a render's composition (an export graph's, or the preview item's asset and video composition) at
-    /// `renderedSeconds`, snapped to the frame grid and kept inside the composition.
+    /// `renderedSeconds`, the frame that contains it, kept to the frames the writer writes.
     public static func capture(_ asset: AVAsset, videoComposition: AVVideoComposition, renderedSeconds: Double) async throws -> ClipStillFrame {
         try await ClipStillCapturer(asset, videoComposition: videoComposition).frame(at: renderedSeconds)
     }
@@ -328,6 +328,8 @@ public final class ClipStillCapturer: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
     private let frameDuration: CMTime
     private let fps: Double
+    /// The frames the writer writes for this render (`RenderRequest.frameCount`).
+    private let written: Int?
 
     public convenience init(_ graph: RenderGraph) throws {
         try self.init(graph.composition, videoComposition: graph.videoComposition)
@@ -351,13 +353,15 @@ public final class ClipStillCapturer: @unchecked Sendable {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         self.asset = asset; self.capture = capture; self.generator = generator; self.frameDuration = frameDuration; self.fps = fps
+        written = instructions.first?.request.frameCount
     }
 
-    /// The frame at `renderedSeconds` from the render's start, snapped to the frame grid and kept inside the composition.
+    /// The frame at `renderedSeconds` from the render's start: the one that contains it, kept to the frames written.
     public func frame(at renderedSeconds: Double) async throws -> ClipStillFrame {
         let duration = try await asset.load(.duration)
-        let last = max(0, Int64((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)) - 1)
-        let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
+        // The frame that contains the time, held to the last one the writer writes and the composition has (review 4b, 6 and 12).
+        let frames = max(0, Int((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)))
+        let index = RenderFrames.frame(at: renderedSeconds, fps: fps, count: min(frames, written ?? frames))
         capture.reset()
         nonisolated(unsafe) let generator = generator
         _ = try await withTaskCancellationHandler {

@@ -335,7 +335,7 @@ public final class SceneFrames: @unchecked Sendable {
         guard problem == nil, SceneRenderInput.shape(of: PixelSize(width: Int(size.width.rounded()), height: Int(size.height.rounded()))) == input.shape else {
             return nil
         }
-        let n = Int(ClipGrain.frameIndex(renderedSeconds: max(0, time.seconds), fps: input.fps))
+        let n = RenderFrames.frame(at: time.seconds, fps: input.fps, count: input.frameCount)
         return input.shows(n) ? n : nil
     }
 
