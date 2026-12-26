@@ -186,6 +186,16 @@ After argument parsing and the Windows terms check, `apply-timeline` reports `ap
 
 Both commands exit `2` for invalid command-line arguments. Close the project in VoxClip before using `apply-timeline`. The CLI checks whether the saved file changed while applying, but cannot tell whether the app has it open or has unsaved edits. Run only one `apply-timeline` at a time per project; concurrent applies to the same project are not locked against each other.
 
+### Graphics written as a page (switched off)
+
+The chat's scene tools ([scenes](spec/scenes.md) section 19) are off in every build. On the Mac, `--scenes` turns them on for one command; without it each scene command exits `2` and says so.
+
+```sh
+voxclip-cli scene-guide --scenes
+```
+
+`scene-guide` prints `{"guide": "…"}`: the director's rules and the page contract, as the chat's `scene_guide` returns them.
+
 ## Review in VoxClip on Mac or Windows
 
 - Save edits before asking the agent to propose. The server reads the saved file, not unsaved edits in the editor.

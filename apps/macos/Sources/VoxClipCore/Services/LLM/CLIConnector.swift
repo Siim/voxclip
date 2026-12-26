@@ -1,6 +1,12 @@
 import Foundation
 
 public actor CLIConnector: LLMConnector {
+    /// The VoxClip tools Claude Code may call in a harness session: the harness tools, and the scene tools while the
+    /// scene switch is on.
+    static func allowedHarnessTools(scenes: Bool) -> String {
+        (HarnessTool.allCases.map(\.rawValue) + (scenes ? SceneTool.allCases.map(\.rawValue) : [])).map { "mcp__voxclip__\($0)" }.joined(separator: ",")
+    }
+
     public struct Installation: Sendable, Equatable {
         public let executable: URL
         public let version: String
@@ -230,7 +236,7 @@ public actor CLIConnector: LLMConnector {
                 if let connection = request.harnessConnection {
                     let config = directories.io.appendingPathComponent("mcp.json")
                     try JSONEncoder().encode(connection.config).write(to: config, options: .atomic)
-                    let allowed = HarnessTool.allCases.map { "mcp__voxclip__\($0.rawValue)" }.joined(separator: ",")
+                    let allowed = Self.allowedHarnessTools(scenes: connection.scenes)
                     claude += ["--setting-sources", "", "--mcp-config", config.path, "--allowedTools", allowed]
                     if detected.flags.contains("--include-partial-messages") { claude.append("--include-partial-messages") }
                 }

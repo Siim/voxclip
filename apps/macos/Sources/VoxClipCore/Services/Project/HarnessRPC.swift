@@ -3,19 +3,25 @@ import Foundation
 package actor HarnessRPC {
     private let tools: [JSONValue]
     private let allowed: Set<HarnessTool>
+    private let scenes: Set<SceneTool>
     private let instructions: String
     private let requireToolDiscovery: Bool
     private let dispatch: @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult
+    private let sceneDispatch: (@Sendable (SceneTool, JSONValue) async throws -> HarnessResult)?
     private var initialized = false
     private(set) var hasListedTools = false
     private var lastCall: Task<HarnessResult, Error>?
     private var activeCalls: [UUID: Task<HarnessResult, Error>] = [:]
     private var closed = false
 
+    /// `scenes` are the scene and music tools the session lists (scene plan package 5), answered by `sceneDispatch`.
     package init(tools: [JSONValue], allowed: [HarnessTool], instructions: String, requireToolDiscovery: Bool = false,
+                 scenes: [SceneTool] = [], sceneDispatch: (@Sendable (SceneTool, JSONValue) async throws -> HarnessResult)? = nil,
                  dispatch: @escaping @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult) {
         self.tools = tools
         self.allowed = Set(allowed)
+        self.scenes = sceneDispatch == nil ? [] : Set(scenes)
+        self.sceneDispatch = sceneDispatch
         self.instructions = instructions
         self.requireToolDiscovery = requireToolDiscovery
         self.dispatch = dispatch
@@ -63,11 +69,11 @@ package actor HarnessRPC {
             return Self.reply(id, ["tools": .array(tools)])
         case "tools/call":
             guard !requireToolDiscovery || hasListedTools else { return Self.error(id, code: -32002, "List tools first.") }
-            guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let tool = HarnessTool(rawValue: name), allowed.contains(tool) else {
+            guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let work = handler(name) else {
                 return Self.error(id, code: -32602, "Unknown tool or invalid call.")
             }
             do {
-                let result = try await call(tool, fields["arguments"] ?? .object([:]))
+                let result = try await call(fields["arguments"] ?? .object([:]), work)
                 let metadata = try JSONEncoder().encode(JSONValue.object(result.fields))
                 let content = [Self.text(String(decoding: metadata, as: UTF8.self))] + result.images.map {
                     JSONValue.object(["type": .string("image"), "mimeType": .string("image/jpeg"), "data": .string($0.jpeg)])
@@ -87,12 +93,19 @@ package actor HarnessRPC {
         for task in activeCalls.values { task.cancel() }
     }
 
-    private func call(_ tool: HarnessTool, _ arguments: JSONValue) async throws -> HarnessResult {
+    /// What answers a listed tool's name: a harness tool, or a scene tool while the session lists them.
+    private func handler(_ name: String) -> (@Sendable (JSONValue) async throws -> HarnessResult)? {
+        if let tool = HarnessTool(rawValue: name), allowed.contains(tool) { return { [dispatch] in try await dispatch(tool, $0) } }
+        if let tool = SceneTool(rawValue: name), scenes.contains(tool), let sceneDispatch { return { try await sceneDispatch(tool, $0) } }
+        return nil
+    }
+
+    private func call(_ arguments: JSONValue, _ work: @escaping @Sendable (JSONValue) async throws -> HarnessResult) async throws -> HarnessResult {
         let previous = lastCall
-        let task = Task { [dispatch] in
+        let task = Task {
             if let previous { _ = await previous.result }
             try Task.checkCancellation()
-            return try await dispatch(tool, arguments)
+            return try await work(arguments)
         }
         let id = UUID()
         activeCalls[id] = task

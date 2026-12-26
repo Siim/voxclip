@@ -4,6 +4,8 @@ import Network
 struct HarnessConnection: Sendable, Equatable {
     let url: URL
     let secret: String
+    /// Whether Claude Code may call the scene and music tools (the session's scene switch).
+    var scenes = false
 
     var config: JSONValue {
         .object(["mcpServers": .object(["voxclip": .object([

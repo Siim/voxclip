@@ -330,7 +330,15 @@ extension AgentChatSession {
         var ok = false
         var scopedClipForStale: String? = nil
         var handedOut: [LookHandle] = []
-        do {
+        answer: do {
+            // Scene plan package 5: the scene and music tools answer only while the session's scene switch is on; off,
+            // their names are unknown tools, as before.
+            if scenes, let sceneTool = SceneTool(rawValue: call.tool) {
+                output = try await sceneAnswer(sceneTool, call.args)
+                guard !isStopped(run), !Task.isCancelled else { return nil }
+                ok = true
+                break answer
+            }
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
@@ -626,6 +634,16 @@ extension AgentChatSession {
             return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
+    }
+
+    /// A scene or music tool's answer (scene plan package 5). The arguments are checked first, by the rules Windows shares.
+    private func sceneAnswer(_ tool: SceneTool, _ arguments: JSONValue) async throws -> JSONValue {
+        guard sceneTools else { throw HarnessError.invalid(AgentScenes.tokenBilledRefusal) }
+        try SceneToolArguments.check(tool, arguments)
+        switch tool {
+        case .sceneGuide: return try SceneTools.guide(arguments: arguments, shared: shared)
+        case .writeScene, .editScene, .readScene, .musicFacts, .placeMusicMoment: throw HarnessError.invalid(SceneTools.notInChatYet)
+        }
     }
 
     /// A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept, chosen or

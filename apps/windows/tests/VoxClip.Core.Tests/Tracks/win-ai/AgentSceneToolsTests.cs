@@ -1,0 +1,130 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+/// <summary>Scene plan package 5 on Windows: the scene and music tools have the Mac's names and argument rules
+/// (shared/fixtures/agent-chat/scene-tool-cases.json), are listed nowhere, and a well-formed call hears that graphics need the
+/// Mac app. With the switch off a call to one is an unknown tool, as before.</summary>
+public sealed class AgentSceneToolsTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    private sealed class ScenesScope : IDisposable
+    {
+        private readonly bool? before = AgentScenes.Override.Value;
+        internal ScenesScope(bool on) => AgentScenes.Override.Value = on;
+        public void Dispose() => AgentScenes.Override.Value = before;
+    }
+
+    private static string Sha(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>The case's arguments with each <c>fill</c> written back: <c>letter</c> repeated <c>count</c> times at
+    /// <c>pointer</c>.</summary>
+    private static JsonElement Arguments(JsonElement test)
+    {
+        var arguments = JsonNode.Parse(test.GetProperty("arguments").GetRawText())!;
+        if (test.TryGetProperty("fill", out var fills))
+            foreach (var fill in fills.EnumerateArray())
+            {
+                var parts = fill.GetProperty("pointer").GetString()!.Split('/').Skip(1).Select(part => part.Replace("~1", "/").Replace("~0", "~")).ToArray();
+                var node = arguments;
+                foreach (var part in parts[..^1]) node = node is JsonArray list ? list[int.Parse(part)]! : node[part]!;
+                var text = new string(fill.GetProperty("letter").GetString()![0], fill.GetProperty("count").GetInt32());
+                if (node is JsonArray items) items[int.Parse(parts[^1])] = text;
+                else node[parts[^1]] = text;
+            }
+        return JsonSerializer.SerializeToElement(arguments);
+    }
+
+    [Fact]
+    public void ArgumentsFollowTheSharedCases()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/scene-tool-cases.json");
+        var cases = fixture.RootElement.GetProperty("cases").EnumerateArray().ToArray();
+        Assert.Equal(SceneToolArguments.Names.Order(StringComparer.Ordinal),
+            cases.Select(test => test.GetProperty("tool").GetString()!).Distinct().Order(StringComparer.Ordinal));
+        foreach (var test in cases)
+        {
+            var name = test.GetProperty("name").GetString()!;
+            var refusal = test.TryGetProperty("refusal", out var expected) ? expected.GetString() : null;
+            var error = Record.Exception(() => SceneToolArguments.Check(test.GetProperty("tool").GetString()!, Arguments(test)));
+            Assert.True(refusal == error?.Message, $"{name}: {error?.Message ?? "accepted"}");
+        }
+    }
+
+    /// <summary>The tools are listed nowhere on Windows: the prompt and both tool lists are the same with the switch on, and
+    /// as before package 5 (the hashes were taken on the code before it).</summary>
+    [Fact]
+    public void TheToolsAreNeverListed()
+    {
+        var off = new AgentChatPrompt(FixtureLoader.SharedRoot);
+        var tools = HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot).ToJsonString();
+        var mcp = HarnessToolDefinition.McpDefinitions(FixtureLoader.SharedRoot).ToJsonString();
+        (string Name, string Text, string Before)[] pinned =
+        [
+            ("system", off.System, "1332b77eae9bfad8260a7fc7bc42cb7b336040718785fdec0be40dc57e910c26"),
+            ("harness system", off.HarnessSystem, "e45c354d5d2207ab015e266cd3daa289ce53a2bcd462ab6400f2e1376082c326"),
+            ("tools", tools, "5482e52e6b7a20730c648e3ab04f0f93c0bd1abcae4a8e36a8649ff736d0430b"),
+            ("mcp", mcp, "69bde4d0995cdf79cad664a972ea53aa29081a4cb2ef5b733d90fd14cc7af475"),
+        ];
+        var changed = pinned.Where(item => Sha(item.Text) != item.Before).Select(item => $"{item.Name} {Sha(item.Text)}").ToArray();
+        Assert.True(changed.Length == 0, string.Join("; ", changed));
+        using (new ScenesScope(true))
+        {
+            var on = new AgentChatPrompt(FixtureLoader.SharedRoot);
+            Assert.Equal(off.System, on.System);
+            Assert.Equal(off.HarnessSystem, on.HarnessSystem);
+            Assert.Equal(tools, HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot).ToJsonString());
+            Assert.Equal(mcp, HarnessToolDefinition.McpDefinitions(FixtureLoader.SharedRoot).ToJsonString());
+            Assert.Equal(HarnessToolDefinition.AgentTools.Keys.Order(StringComparer.Ordinal),
+                HarnessToolDefinition.AgentTools.Keys.Except(SceneToolArguments.Names).Order(StringComparer.Ordinal));
+        }
+        foreach (var name in SceneToolArguments.Names)
+            Assert.DoesNotContain(name, off.System + off.HarnessSystem + tools + mcp);
+    }
+
+    private static JsonObject Reply(string say, bool done, params JsonNode[] calls) =>
+        new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };
+
+    private static async Task<string> AnswerAsync(bool scenes, JsonElement test)
+    {
+        using var _ = new ScenesScope(scenes);
+        var call = new JsonObject { ["tool"] = test.GetProperty("tool").GetString(), ["args"] = JsonNode.Parse(Arguments(test).GetRawText()) };
+        var connector = new ScriptedConnector([Reply("Working on the graphics.", false, call), Reply("Done.", true)]);
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/scenes/v11-project.voxclip")),
+            FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Put the number behind me.", []), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        return connector.Requests[1].Instruction;
+    }
+
+    /// <summary>Decision 11: a call checks its arguments as on the Mac, and a well-formed one hears that graphics need the Mac
+    /// app; with the switch off every call to these names is an unknown tool.</summary>
+    [Fact]
+    public async Task ACallHearsThatGraphicsNeedTheMacApp()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/scene-tool-cases.json");
+        var root = fixture.RootElement;
+        var windows = root.GetProperty("windows").GetString()!;
+        var cases = root.GetProperty("cases").EnumerateArray().ToArray();
+        var picked = SceneToolArguments.Names.Select(name => cases.First(test => test.GetProperty("tool").GetString() == name && !test.TryGetProperty("refusal", out _)))
+            .Append(cases.First(test => test.GetProperty("name").GetString() == "a parent folder")).ToArray();
+        foreach (var test in picked)
+        {
+            var tool = test.GetProperty("tool").GetString()!;
+            var expected = test.TryGetProperty("refusal", out var refusal) ? refusal.GetString()! : windows;
+            Assert.Contains(AgentChatPrompt.Text(JsonValue.Create(expected)!), await AnswerAsync(true, test));
+            var off = await AnswerAsync(false, test);
+            Assert.Contains(AgentChatPrompt.Text(JsonValue.Create(root.GetProperty("unknownWhenOff").GetString()!.Replace("{tool}", tool))!), off);
+            Assert.DoesNotContain("VoxClip for Mac", off);
+        }
+    }
+}
