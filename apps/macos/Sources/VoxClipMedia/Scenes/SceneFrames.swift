@@ -435,6 +435,9 @@ public final class SceneFrames: @unchecked Sendable {
         lacking.withLock { $0.contains(n) } && isDrawn(n) && masksMade([n..<(n + 1)])
     }
 
+    /// Whether frame `n` was composed lacking a layer or a mask and not composed again since.
+    func composedLacking(_ n: Int) -> Bool { lacking.withLock { $0.contains(n) } }
+
     /// Frame `n` was composed again with what it shows.
     func forgetLacking(_ n: Int) { _ = lacking.withLock { $0.remove(n) } }
 

@@ -392,6 +392,25 @@ import VoxClipSceneClient
         print("preview frame 45 with behind: \(d), \(controller.sceneDrawer.log)")
     }
 
+    /// A mask lost after the preview was ready (second review, G): a seek to a frame whose mask is gone makes the drawer
+    /// read the masks again and make it, instead of keeping the old 100%.
+    @Test func aMaskLostAfterReadyIsMadeAgain() async throws {
+        let data = try Self.data()
+        var request = try await SceneCompositeTests.request(layers: [.behind, .front], dataFolder: data.root)
+        let key = String(repeating: "1", count: 64)
+        request.sourceContentKey = key
+        let (controller, _, _) = try await Self.paused(request, at: 45, quiet: .milliseconds(100))
+        defer { controller.close() }
+        #expect(try await Self.until(900) { controller.sceneState == .ready }, "\(controller.sceneState)")
+        let cache = data.root.appendingPathComponent("Cache", isDirectory: true)
+        let folder = try #require(PersonMasks.cacheFolder(contentKey: key, cache: cache, create: false))
+        try await SceneFrames.masks(recording: request.sourceURL, contentKey: key, folder: folder).removeAll()
+        try await controller.seek(to: 60.0 / 30, exact: true)
+        let scene = try #require(Self.scenes(controller).first ?? nil)
+        #expect(try await Self.until(300) { scene.masksMade([60..<61]) }, "made again: \(controller.sceneDrawer.log)")
+        #expect(try await Self.until(900) { controller.sceneState == .ready }, "\(controller.sceneState)")
+    }
+
     /// A seek inside the paused frame while another writer finishes (second review, I): the drawer's redraw comes while
     /// the seek is on its way and the player can't take it; it is tried again when the seek lands, so the paused picture
     /// gets its graphic.

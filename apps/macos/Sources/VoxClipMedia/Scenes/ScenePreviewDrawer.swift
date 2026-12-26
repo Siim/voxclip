@@ -123,7 +123,9 @@ import VoxClipSceneClient
             publish(Self.state(problem))
             return await closeWarm()
         }
-        await refresh(scene, masks: maskedShare == nil)
+        // A paused picture composed without its mask reads the masks again: a file lost since they counted as made
+        // (second review, G) must not leave the old share standing.
+        await refresh(scene, masks: maskedShare == nil || paused.map(scene.composedLacking) == true)
         guard state != .ready else { return await settle(scene) }
         let wait = quietFrom + quiet - .now
         if wait > .zero { try? await Task.sleep(for: wait) }
