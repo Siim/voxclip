@@ -203,7 +203,9 @@ enum CLIWorkflow {
 
     /// The export's preparation, up to the exporter: every argument check, the edit plan, the Voice Lab preflight and the
     /// caption layout. `checkingOutputs` false skips the destination checks, for reading an export that already exists.
-    static func prepare(_ options: Export, input: String, checkingOutputs: Bool = true) async throws -> PreparedExport {
+    /// `supplied` stands in for the saved project at `input` (read_frames' finished picture of a proposal): the export's own
+    /// preparation of a project that is never written.
+    static func prepare(_ options: Export, input: String, checkingOutputs: Bool = true, project supplied: Project? = nil) async throws -> PreparedExport {
         try Task.checkCancellation()
         let inputURL = URL(fileURLWithPath: input).standardizedFileURL
         if inputURL.pathExtension.lowercased() == "voxclip", options.transcript != nil {
@@ -224,7 +226,7 @@ enum CLIWorkflow {
         var protectedRecordings: [URL] = []
         if inputURL.pathExtension.lowercased() == "voxclip" {
             let store = JSONProjectStore()
-            project = try await store.load(from: inputURL)
+            if let supplied { project = supplied } else { project = try await store.load(from: inputURL) }
             if let track = options.music { musicOverride = try CLIMusic.saved(track, in: project, dataRoot: dataRoot) }
             try Task.checkCancellation()
             do { verifiedPrimary = try await store.resolveSource(for: project, projectURL: inputURL) }

@@ -1860,8 +1860,17 @@ import VoxClipMedia
             let projectURL = editor.document.fileURL
             let session = try AgentChatSession(project: editor.project, shared: shared,
                 provider: { [weak self] in self?.provision() ?? .refused(Self.noAgentReason) }, projectURL: projectURL,
-                check: { project, clipID, names in
-                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
+                finishedFrames: { [weak editor] project, clipID, times in
+                    guard let editor else { throw CancellationError() }
+                    let request = try await editor.finishedRenderRequest(project: project, clipID: clipID)
+                    return try await HarnessFinishedFrames.draw(request, project: project, projectURL: projectURL, times: times)
+                },
+                check: { [weak editor] project, clipID, names in
+                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL,
+                                                 render: { [weak editor] project, clipID in
+                                                     guard let editor else { throw CancellationError() }
+                                                     return try await editor.finishedRenderRequest(project: project, clipID: clipID)
+                                                 })
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.readReviewLevel = { [weak self] in self?.editor.app.agentReviewLevel ?? .balanced }
             session.beginStatusProbe = { [weak self] in self?.editor.app.beginChatProbe($0) }

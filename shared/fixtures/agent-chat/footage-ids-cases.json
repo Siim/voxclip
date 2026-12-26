@@ -1,0 +1,33 @@
+{
+  "about": "Review 2 of the finished picture, finding C: a second picture never removes the first. Planned footage ids count from 0 in every proposal, so new footage takes an id no placement in the project has, on the Mac and on Windows alike. 'saved' proposals run in an earlier chat whose thread is then dropped, as in a project saved and opened again; 'proposals' run in one turn. 'footage' is the clip's footage afterwards, in time order.",
+  "project": "projects/clip-from-long-take.voxclip",
+  "clipId": "clip-2f1c",
+  "companionFrom": "agent-chat/replays/mark.json",
+  "cases": [
+    {
+      "name": "twoPlacementsOverDifferentWords",
+      "saved": [],
+      "proposals": [
+        [{ "kind": "screenshot", "startWord": 9, "endWord": 11, "reason": "The overhead view.", "footage": { "start": 3 } }],
+        [{ "kind": "screenshot", "startWord": 13, "endWord": 16, "reason": "The overhead view again.", "footage": { "start": 1 } }]
+      ],
+      "footage": [
+        { "id": "clip-2f1c-plan-fx-0", "footageStart": 3 },
+        { "id": "clip-2f1c-plan-fx-0-2", "footageStart": 1 }
+      ]
+    },
+    {
+      "name": "aPlacementBesideASavedOne",
+      "saved": [
+        [{ "kind": "screenshot", "startWord": 9, "endWord": 11, "reason": "The overhead view.", "footage": { "start": 3 } }]
+      ],
+      "proposals": [
+        [{ "kind": "screenshot", "startWord": 13, "endWord": 16, "reason": "The overhead view again.", "footage": { "start": 1 } }]
+      ],
+      "footage": [
+        { "id": "clip-2f1c-plan-fx-0", "footageStart": 3 },
+        { "id": "clip-2f1c-plan-fx-0-2", "footageStart": 1 }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,12 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own pictures, screen recordings and B-roll stay out of them.
+- After adding a title or picture, chat looks at the finished picture once and moves text off your face before it answers.
+- Chat's check notes a title, caption or sticker that covers your face, and says how to move it.
+- Chat's fix to a title moves that title only, and a new title or zoom never overwrites one you already have.
+- A second picture the chat places no longer removes the first one, and on Windows it is placed instead of refused.
+- Chat answers sooner after adding, trimming or moving a title: saying so no longer makes it rewrite its summary.
 - The preview's picture no longer stands still while the sound plays on after some jumps in a clip with a changed speed.
 - A clip whose speed you changed keeps the end of its last word, and sounds the same every time you play or export it.
 - Saving several voice takes at once into a new data folder no longer fails for one of them.

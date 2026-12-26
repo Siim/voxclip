@@ -143,7 +143,7 @@ struct ExportRecord: Codable, Equatable {
         let controls = ClipControlsProject.controls(for: clipID, in: project)
         let oriented = video.map(OutputSizing.orientedSize) ?? PixelSize(width: 1920, height: 1080)
         let size = (try? OutputSizing.outputSize(source: oriented, aspect: project.export.aspect, controls: controls)) ?? PixelSize(width: 1920, height: 1080)
-        let fps = (try? OutputSizing.outputFrameRate(nominal: video?.frameRate ?? 30)) ?? 30
+        let fps = OutputSizing.frameRate(of: project)
         let bitrate = OutputSizing.videoBitrate(size: size, aspect: project.export.aspect, quality: project.export.quality, fps: fps, controls: controls)
         return OutputSpec(size: size, fps: fps, videoBitrate: bitrate, quality: project.export.quality)
     }

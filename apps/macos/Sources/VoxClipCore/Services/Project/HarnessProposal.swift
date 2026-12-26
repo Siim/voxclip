@@ -327,7 +327,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         if let font = proposal.font, fonts[font] == nil { throw HarnessError.invalid("Choose a bundled caption font.") }
         let stickers = proposal.effects == nil ? [] : try AskClaudePrompt.load(shared: shared).stickers
         let planned = try ClipAutopilotMapping.operations(for: proposal, clipID: clipID, project: project, fonts: fonts, stickers: stickers)
-        let operations = ids?(planned, project) ?? planned
+        let operations = Self.avoidingDeleted(AgentChangeContext.footageIDs((ids ?? AgentChangeContext.proposalIDs())(planned, project), in: project),
+                                              edits: timelines[index].edits, project: project, clipID: clipID)
         let clipStyle = operations.contains(where: { $0.decision == .captions })
             ? try (project.clipStyle ?? ClipStyleCatalog.load(shared: shared).initial(saved: nil)) : nil
         // A look is any look of shared/looks/clip-looks.json at its amount (looks spec §8.5), checked against the file here.
@@ -352,6 +353,43 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         _ = try JSONProjectStore.encode(candidate)
         return (candidate, operations, result.pending)
+    }
+
+    /// `operations` with no effect or motion cue under the id of one the timeline's own edits delete: the edits run after
+    /// the operations, so a new item there would be deleted in its place.
+    private static func avoidingDeleted(_ operations: [ClipAutopilotOperation], edits: [TimelineEditRequest], project: Project,
+                                        clipID: String) -> [ClipAutopilotOperation] {
+        guard !edits.isEmpty else { return operations }
+        var probe = project
+        for edit in edits {
+            guard let next = try? edit.applying(to: probe, scope: clipID).project else { return operations }
+            probe = next
+        }
+        let deleted = Set(project.clipEffects.map(\.id)).subtracting(probe.clipEffects.map(\.id))
+            .union(Set(project.motionCues.map(\.id)).subtracting(probe.motionCues.map(\.id)))
+        guard !deleted.isEmpty else { return operations }
+        var used = Set(project.clipEffects.map(\.id) + project.motionCues.map(\.id))
+        for operation in operations {
+            switch operation.action {
+            case .effect(let effect): used.insert(effect.id)
+            case .motion(let cue): used.insert(cue.id)
+            default: break
+            }
+        }
+        return operations.map { operation in
+            switch operation.action {
+            case .effect(var effect) where deleted.contains(effect.id):
+                effect.id = AgentChangeContext.unusedID(effect.id, used: used)
+                used.insert(effect.id)
+                return .init(id: operation.id, decision: operation.decision, action: .effect(effect), reason: operation.reason)
+            case .motion(let cue) where deleted.contains(cue.id):
+                let id = AgentChangeContext.unusedID(cue.id, used: used)
+                used.insert(id)
+                return .init(id: operation.id, decision: operation.decision, action: .motion(AgentChangeContext.renamed(cue, id: id)),
+                             reason: operation.reason)
+            default: return operation
+            }
+        }
     }
 
     public func estimatedMusicPrice(in project: Project, shared: SharedResources, at index: Int = 0) throws -> String? {

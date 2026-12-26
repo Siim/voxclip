@@ -102,6 +102,19 @@ extension EditorModel {
                                     reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
     }
 
+    /// The export's render request for `clipID` of the chat's `project` (read_frames' finished picture): the same snapshot
+    /// and target an export of that clip uses, for a project the editor never shows or saves.
+    func finishedRenderRequest(project: Project, clipID: String) async throws -> RenderRequest {
+        let scoped = project.scoped(to: clipID)
+        let plan = try RenderCallerInputs.editPlan(project: scoped, clipID: clipID)
+        guard plan.outputSamples > 0 else { throw VoxClipError.everythingCut }
+        let snapshot = EditorRenderSnapshot(project: scoped, state: editState(in: scoped), plan: plan,
+                                            reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
+        let styleID = scoped.captionSettings(forClip: clipID).styleId
+        guard styleID == "off" || app.styles.contains(where: { $0.id == styleID }) else { throw HarnessFinishedPicture.Failure.captionStyle }
+        return try await renderRequest(target: .clip(clipID), snapshot: snapshot, bindsFilesLater: true)
+    }
+
     func changePreviewReason(for cursor: ProposalCursor) -> String? {
         if let row = agentChat.openChange, row.cursor == cursor,
            let version = agentChat.activeAlternate(for: row), !version.hasBoundPatch {

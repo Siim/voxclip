@@ -58,28 +58,81 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// The frame of a render's composition (an export graph's, or the preview item's asset and video composition) at
     /// `renderedSeconds`, snapped to the frame grid and kept inside the composition.
     public static func capture(_ asset: AVAsset, videoComposition: AVVideoComposition, renderedSeconds: Double) async throws -> ClipStillFrame {
-        let capture = ClipStillCapture()
-        var instructions: [RenderInstruction] = []
-        for item in videoComposition.instructions {
-            guard let instruction = item as? RenderInstruction else { throw VoxClipError.decodeFailed("A still needs the shared frame compositor") }
-            instructions.append(instruction.forStill(capture: capture))
+        try await ClipStillCapturer(asset, videoComposition: videoComposition).frame(at: renderedSeconds)
+    }
+
+    /// The whole frame as the export draws it at this time: its own colour, captions, titles and the disclosure.
+    public func finished() async throws -> CGImage {
+        try Self.image(try await request().rendered(by: Self.compositor, instruction: instruction))
+    }
+
+    /// The creator's own Context demo picture or recording is drawn in this frame.
+    public var showsContextDemo: Bool { instruction.demoLayer != nil }
+
+    /// The footage key of the companion recording drawn over the speaker in this frame (B-roll, a screenshot or a stack).
+    public var footageKey: String? { instruction.footage?.sourceKey }
+
+    /// What `check`'s text-over-face note measures in this frame (scene plan, package 2, item 3), on the finished geometry:
+    /// each text box of `kinds` (effects by id, and the caption page) as drawn, normalized to the output frame from the top
+    /// left, with the boxes the tools' moves would draw; and the compositor's own picture before text, for the face, scaled
+    /// to at most `faceEdge` pixels: with the stack, the cutaway's region and its fade as they are, so a speaker a cutaway
+    /// covers isn't measured and a stacked one is. No picture when the creator's own picture fills the frame.
+    func textGeometry(kinds: [TextOverFace.Key: TextOverFace.Kind]) throws -> (boxes: [TextOverFace.Box], camera: StillPicture?) {
+        let request = request()
+        let framed: FrameCompositor.FramedPicture
+        do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
+        catch let failure as FrameCompositor.FrameFailure { throw failure.error }
+        let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)
+        let motionCrop = FrameCompositor.motionCrop(FrameCompositor.motionTransform(instruction, sourceTime: framed.sourceTime, crop: window), size: size)
+        let motionWindow = motionCrop.map {
+            ClipEffect.Rect(x: $0.minX / size.width, y: (size.height - $0.maxY) / size.height, width: $0.width / size.width, height: $0.height / size.height)
         }
-        guard let fps = instructions.first?.request.output.fps, fps > 0 else { throw VoxClipError.decodeFailed("A still needs a frame rate") }
-        let frameDuration = videoComposition.frameDuration
-        let duration = try await asset.load(.duration)
-        let last = max(0, Int64((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)) - 1)
-        let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
-        let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
-            colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-            customVideoCompositorClass: videoComposition.customVideoCompositorClass, frameDuration: frameDuration, instructions: instructions,
-            renderSize: videoComposition.renderSize)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.videoComposition = AVVideoComposition(configuration: config)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        _ = try await generator.image(at: CMTimeMultiply(frameDuration, multiplier: Int32(clamping: index)))
-        guard let captured = capture.taken else { throw VoxClipError.decodeFailed("Cannot read the still's frame") }
-        return ClipStillFrame(instruction: captured.instruction, frames: captured.frames, renderedTime: captured.time, size: captured.size)
+        func normalized(_ extent: CGRect) -> ClipEffect.Rect {
+            ClipEffect.Rect(x: extent.minX / size.width, y: (size.height - extent.maxY) / size.height,
+                            width: extent.width / size.width, height: extent.height / size.height)
+        }
+        var boxes: [TextOverFace.Box] = []
+        let caption = instruction.captionBand(at: framed.editedTime, output: size)
+        if let effects = instruction.effects {
+            let timeline = instruction.request.timeline
+            let controls = instruction.request.clipControls
+            func placed(_ positions: [String: ClipEffect.Position] = [:]) -> [EffectFrames.PlacedOverlay] {
+                effects.placed(output: size, time: framed.sourceTime, outputTime: framed.editedTime, mapTime: timeline.mapTime,
+                               mapEndTime: timeline.mapEndTime, source: framed.sourceExtent, crop: framed.crop, controls: controls,
+                               motionCrop: motionWindow, caption: caption, positions: positions)
+            }
+            for overlay in placed() {
+                let id = overlay.effect.id
+                guard let kind = kinds[.effect(id)] else { continue }
+                var moves: [TextOverFace.Move: ClipEffect.Rect] = [:]
+                for (move, position) in Self.moves(kind, from: overlay.effect.position) {
+                    if let moved = placed([id: position]).first(where: { $0.effect.id == id }) { moves[move] = normalized(moved.image.extent) }
+                }
+                boxes.append(.init(item: id, rect: normalized(overlay.image.extent), moves: moves.isEmpty ? nil : moves))
+            }
+        }
+        if kinds[.captions] != nil, let caption { boxes.append(.init(key: .captions, rect: caption)) }
+        guard instruction.demoLayer?.whole != true else { return (boxes, nil) }
+        let camera: CIImage
+        do { camera = try FrameCompositor.compose(request, instruction: instruction, text: false) }
+        catch let failure as FrameCompositor.FrameFailure { throw failure.error }
+        return (boxes, StillPicture(image: camera, size: size))
+    }
+
+    /// The positions the tools can give a text instead of `current`: a title to the bottom or the top (a region picks the
+    /// nearest), a lower third to the other side. A sticker has none: the timeline tool can't change its corner. Captions
+    /// and graphics have none either.
+    static func moves(_ kind: TextOverFace.Kind, from current: ClipEffect.Position?) -> [(TextOverFace.Move, ClipEffect.Position)] {
+        switch kind {
+        case .title:
+            let position = current ?? .top
+            let row: Int = switch position { case .top, .topLeft, .topRight: 0; case .center: 1; default: 2 }
+            return (row < 2 ? [(.down, .bottom)] : []) + (row > 0 ? [(.up, .top)] : [])
+        case .lowerThird:
+            return [(.otherSide, current == .bottomRight ? .bottomLeft : .bottomRight)]
+        case .sticker, .graphic, .captions:
+            return []
+        }
     }
 
     /// The framed picture `o` just before the grade, at the export's output size (Core Image coordinates from the origin).
@@ -253,6 +306,69 @@ public final class ClipStillFrame: @unchecked Sendable {
     }
 }
 
+/// A still's picture not drawn yet: `bitmap` draws it, at most `edge` pixels on its long edge, where the caller runs it
+/// (the Vision queue), never on a Swift worker.
+struct StillPicture: @unchecked Sendable {
+    let image: CIImage
+    let size: CGSize
+
+    func bitmap(edge: Int) throws -> CGImage {
+        let scale = min(1, Double(edge) / Double(max(size.width, size.height)))
+        let scaled = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let picture = image.transformed(by: CGAffineTransform(scaleX: scaled.width / size.width, y: scaled.height / size.height))
+        return try ClipStillFrame.image(picture, size: scaled)
+    }
+}
+
+/// Takes stills of one render's composition with one image generator, one time after another, so a caller that needs
+/// several frames builds the render once and holds one frame's buffers at a time. A cancelled task cancels the generator.
+public final class ClipStillCapturer: @unchecked Sendable {
+    private let asset: AVAsset
+    private let capture: ClipStillCapture
+    private let generator: AVAssetImageGenerator
+    private let frameDuration: CMTime
+    private let fps: Double
+
+    public convenience init(_ graph: RenderGraph) throws {
+        try self.init(graph.composition, videoComposition: graph.videoComposition)
+    }
+
+    public init(_ asset: AVAsset, videoComposition: AVVideoComposition) throws {
+        let capture = ClipStillCapture()
+        var instructions: [RenderInstruction] = []
+        for item in videoComposition.instructions {
+            guard let instruction = item as? RenderInstruction else { throw VoxClipError.decodeFailed("A still needs the shared frame compositor") }
+            instructions.append(instruction.forStill(capture: capture))
+        }
+        guard let fps = instructions.first?.request.output.fps, fps > 0 else { throw VoxClipError.decodeFailed("A still needs a frame rate") }
+        let frameDuration = videoComposition.frameDuration
+        let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
+            customVideoCompositorClass: videoComposition.customVideoCompositorClass, frameDuration: frameDuration, instructions: instructions,
+            renderSize: videoComposition.renderSize)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.videoComposition = AVVideoComposition(configuration: config)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        self.asset = asset; self.capture = capture; self.generator = generator; self.frameDuration = frameDuration; self.fps = fps
+    }
+
+    /// The frame at `renderedSeconds` from the render's start, snapped to the frame grid and kept inside the composition.
+    public func frame(at renderedSeconds: Double) async throws -> ClipStillFrame {
+        let duration = try await asset.load(.duration)
+        let last = max(0, Int64((duration.seconds / frameDuration.seconds - 1e-6).rounded(.up)) - 1)
+        let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
+        capture.reset()
+        nonisolated(unsafe) let generator = generator
+        _ = try await withTaskCancellationHandler {
+            try await generator.image(at: CMTimeMultiply(frameDuration, multiplier: Int32(clamping: index)))
+        } onCancel: { generator.cancelAllCGImageGeneration() }
+        try Task.checkCancellation()
+        guard let captured = capture.taken else { throw VoxClipError.decodeFailed("Cannot read the still's frame") }
+        return ClipStillFrame(instruction: captured.instruction, frames: captured.frames, renderedTime: captured.time, size: captured.size)
+    }
+}
+
 /// Keeps the frames the compositor was given for a still's capture.
 final class ClipStillCapture: @unchecked Sendable {
     struct Captured {
@@ -276,6 +392,9 @@ final class ClipStillCapture: @unchecked Sendable {
     }
 
     var taken: Captured? { lock.withLock { captured } }
+
+    /// Forgets the last capture, before the next one is asked for.
+    func reset() { lock.withLock { captured = nil } }
 }
 
 /// A still's frame for the compositor: the captured source frames, and the drawn frame handed back.
@@ -285,6 +404,10 @@ final class StillFrameRequest: CompositorFrame, @unchecked Sendable {
     private let frames: [CMPersistentTrackID: CVPixelBuffer]
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Drawn, any Error>?
+    private var stopped = false
+
+    /// The caller stopped: the queued draw finishes cancelled without drawing.
+    var isCancelled: Bool { lock.withLock { stopped } }
 
     struct Drawn: @unchecked Sendable { let buffer: CVPixelBuffer }
 
@@ -293,10 +416,21 @@ final class StillFrameRequest: CompositorFrame, @unchecked Sendable {
     }
 
     func rendered(by compositor: FrameCompositor, instruction: RenderInstruction) async throws -> CVPixelBuffer {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Drawn, any Error>) in
-            lock.withLock { self.continuation = continuation }
-            compositor.renderStill(self, instruction: instruction)
-        }.buffer
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Drawn, any Error>) in
+                let queued = lock.withLock { () -> Bool in
+                    guard !stopped else { return false }
+                    self.continuation = continuation
+                    return true
+                }
+                guard queued else { continuation.resume(throwing: CancellationError()); return }
+                compositor.renderStill(self, instruction: instruction)
+            }.buffer
+        } onCancel: {
+            // Only this still: the compositor's other work, and its generation, stay as they are.
+            lock.withLock { stopped = true }
+            finishCancelledRequest()
+        }
     }
 
     func newPixelBuffer() -> CVPixelBuffer? {

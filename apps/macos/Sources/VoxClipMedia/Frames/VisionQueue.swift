@@ -19,6 +19,13 @@ enum VisionQueue {
         }
     }
 
+    /// `work` on the Vision queue with a still's picture not drawn yet, so drawing it into a bitmap happens there too.
+    static func run<Result: Sendable>(_ picture: StillPicture, _ work: @escaping @Sendable (StillPicture) throws -> Result) async throws -> Result {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Swift.Result { try work(picture) }) }
+        }
+    }
+
     /// Stops a debug build (every test run) when synchronous Vision runs anywhere but `queue`, so a new caller fails its
     /// test at once instead of hanging the 3-core runner now and then.
     static func assertOnQueue() {

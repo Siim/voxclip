@@ -262,6 +262,12 @@ public struct RenderRequest: Sendable, Equatable {
     public var storyJoinAudioOffsets: [Int64: Double] = [:]
     public var recordings: [RenderRecording] = []
     public var spanSources: [String] = []
+    /// Every file of the render opens with references outside it forbidden (ADR-R52): a harness read fails closed on a
+    /// movie that points at other media, as the source reader does.
+    public var restrictsReferences = false
+    /// The files a harness read checked, each with its identity as checked; the look refuses when one changed before its
+    /// pictures are encoded (`HarnessMedia.requireUnchanged`).
+    public var checkedFiles: [URL: HarnessMedia.FileIdentity] = [:]
     /// The clip's scene (doc/spec/scenes.md section 18); nil keeps the render exactly as before.
     public var scene: SceneRenderInput?
     /// The shapes the clip's scene has variants for when this render's shape has none, so the scene is left out and the

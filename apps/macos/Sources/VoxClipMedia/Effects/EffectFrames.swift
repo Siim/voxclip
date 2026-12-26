@@ -175,13 +175,33 @@ public final class EffectFrames: Sendable {
                       mapEndTime: ((Double) -> Double)? = nil, source: CGRect = .zero, crop: CGRect = .zero,
                       controls: ProjectClipControls? = nil, motionCrop: ClipEffect.Rect? = nil,
                       caption: ClipEffect.Rect? = nil, overlayFailed: () -> Void = {}) -> CIImage {
-        var result = image
+        placed(output: output, time: time, outputTime: outputTime, mapTime: mapTime, mapEndTime: mapEndTime, source: source, crop: crop,
+               controls: controls, motionCrop: motionCrop, caption: caption, overlayFailed: overlayFailed)
+            .reduce(image) { result, overlay in Self.faded(overlay.image, overlay.opacity).composited(over: result) }
+    }
+
+    /// One overlay `frame` draws: the effect as placed, its picture where it lands in the output frame, and its opacity.
+    struct PlacedOverlay {
+        let effect: ClipEffect
+        let image: CIImage
+        let opacity: Double
+    }
+
+    /// Every overlay `frame` draws at this time, in drawing order, placed and posed as drawn. `positions` puts an effect
+    /// at another position, where `check` tries a move (scene plan package 2, item 3).
+    func placed(output: CGSize, time: Double, outputTime: Double, mapTime: (Double) -> Double,
+                mapEndTime: ((Double) -> Double)? = nil, source: CGRect = .zero, crop: CGRect = .zero,
+                controls: ProjectClipControls? = nil, motionCrop: ClipEffect.Rect? = nil,
+                caption: ClipEffect.Rect? = nil, positions: [String: ClipEffect.Position] = [:],
+                overlayFailed: () -> Void = {}) -> [PlacedOverlay] {
+        var result: [PlacedOverlay] = []
         let window = FrameCompositor.normalizedCrop(crop, in: source)
         for var effect in input.picture where (effect.kind.usesPosition || effect.kind == .motionTemplate) && time >= effect.start && time < effect.end {
             if (effect.kind == .title || effect.kind == .lowerThird), let rect = effect.rect,
                let window, let shown = FrameMark.renderedRegion(rect, controls: controls, crop: window, motion: motionCrop) {
                 effect.position = FrameMark.titlePosition(shown)
             }
+            if let position = positions[effect.id] { effect.position = position }
             let opacity = effect.opacity(at: time)
             guard opacity > 0 else { continue }
             if effect.kind == .motionTemplate {
@@ -190,18 +210,19 @@ public final class EffectFrames: Sendable {
                                                    motionCrop: motionCrop, caption: caption) else {
                     overlayFailed(); continue
                 }
-                result = Self.faded(graphic, opacity).composited(over: result)
+                result.append(.init(effect: effect, image: graphic, opacity: opacity))
             } else if effect.kind == .progress {
                 let start = mapTime(effect.start), end = mapEndTime?(effect.end) ?? mapTime(effect.end)
                 let fraction = end > start ? min(1, max(0, (outputTime - start) / (end - start))) : 1
-                result = Self.faded(Self.progress(fraction: fraction, position: effect.position ?? .bottom, output: output), opacity).composited(over: result)
+                result.append(.init(effect: effect, image: Self.progress(fraction: fraction, position: effect.position ?? .bottom, output: output),
+                                    opacity: opacity))
             } else if let overlay = overlay(effect, output: output) {
                 let pose = effect.overlayPose(at: time)
                 let extent = overlay.extent
                 let transform = CGAffineTransform(a: pose.scale, b: 0, c: 0, d: pose.scale,
                                                   tx: extent.midX * (1 - pose.scale),
                                                   ty: extent.midY * (1 - pose.scale) - output.height * pose.down)
-                result = Self.faded(overlay.transformed(by: transform), opacity).composited(over: result)
+                result.append(.init(effect: effect, image: overlay.transformed(by: transform), opacity: opacity))
             } else if effect.kind == .title || effect.kind == .lowerThird || effect.animation == .pop {
                 overlayFailed()
             }

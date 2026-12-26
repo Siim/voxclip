@@ -4021,6 +4021,29 @@ public sealed class AgentChatSessionTests
         return session;
     }
 
+    /// <summary>A look at a clip's finished picture has its own step label (scene plan, package 2), and Windows answers that
+    /// the step needs the Mac, in the words of the other Mac-only steps.</summary>
+    [Fact]
+    public async Task AFinishedPictureLookHasItsOwnLabelAndSaysItNeedsTheMac()
+    {
+        var look = new JsonObject
+        {
+            ["tool"] = "read_frames",
+            ["args"] = new JsonObject { ["times"] = new JsonArray(6.0), ["picture"] = "finished", ["clipId"] = "clip-2f1c" }
+        };
+        var connector = new ScriptedConnector(new JsonNode?[]
+        {
+            Reply("Checking the finished picture.", done: false, look),
+            Reply("Looking at the finished picture needs the Mac app.")
+        });
+        var session = Session(connector);
+        await session.SendAsync(new("Show me how the clip looks.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+
+        Assert.Equal(new[] { "read_frames.finished" }, session.Activity.FinishedSteps.Select(step => step.Step.LabelKey));
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("This step needs VoxClip for Mac", connector.Requests[^1].Instruction);
+    }
+
     private static AgentChatSession Session(ScriptedConnector connector, int budget = 8, Func<TimeSpan, CancellationToken, Task>? delay = null) => new(
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
         FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget, delay: delay);

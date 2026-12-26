@@ -1,0 +1,195 @@
+{
+  "about": "read_frames with picture finished (scene plan, package 2, review cause 7): the shape of the arguments is checked first, in the Mac's order (a null argument, picture, times, a clipId that is no string, a proposal that is no non-empty string of at most 200 characters, then a clip that must already exist when no proposal names it), and the same refusal is said on both platforms. A call whose shape passes draws on the Mac and answers needsMac on Windows; with a proposal, its clip may be one only that proposal adds, so it is never looked up among the saved clips there.",
+  "project": "projects/clip-from-long-take.voxclip",
+  "cases": [
+    {
+      "name": "pictureNeitherSourceNorFinished",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "export",
+        "clipId": "clip-2f1c"
+      },
+      "refusal": "Choose source or finished for picture."
+    },
+    {
+      "name": "pictureNull",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": null
+      },
+      "refusal": "Unexpected or null argument."
+    },
+    {
+      "name": "noTimes",
+      "args": {
+        "times": [],
+        "picture": "finished",
+        "clipId": "clip-2f1c"
+      },
+      "refusal": "Give one to four project times inside a recording."
+    },
+    {
+      "name": "fiveTimes",
+      "args": {
+        "times": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "picture": "finished",
+        "clipId": "clip-2f1c"
+      },
+      "refusal": "Give one to four project times inside a recording."
+    },
+    {
+      "name": "aNegativeTime",
+      "args": {
+        "times": [
+          -1
+        ],
+        "picture": "finished",
+        "clipId": "clip-2f1c"
+      },
+      "refusal": "Give one to four project times inside a recording."
+    },
+    {
+      "name": "timesBeforeTheClip",
+      "args": {
+        "times": [
+          "6.5"
+        ],
+        "picture": "finished",
+        "clipId": 5
+      },
+      "refusal": "Give one to four project times inside a recording."
+    },
+    {
+      "name": "aClipIdThatIsNoString",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "clipId": 5
+      },
+      "refusal": "Choose a clip id from read_clips."
+    },
+    {
+      "name": "theClipBeforeTheProposal",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "clipId": 5,
+        "proposal": 7
+      },
+      "refusal": "Choose a clip id from read_clips."
+    },
+    {
+      "name": "aProposalThatIsANumber",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": 7
+      },
+      "refusal": "Name a proposal that propose_timeline returned."
+    },
+    {
+      "name": "aProposalThatIsNull",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": null
+      },
+      "refusal": "Unexpected or null argument."
+    },
+    {
+      "name": "anEmptyProposal",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": ""
+      },
+      "refusal": "Name a proposal that propose_timeline returned."
+    },
+    {
+      "name": "aProposalTooLong",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+      },
+      "refusal": "Name a proposal that propose_timeline returned."
+    },
+    {
+      "name": "neitherClipNorProposal",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished"
+      },
+      "refusal": "Choose a clip id from read_clips."
+    },
+    {
+      "name": "aClipThatIsGone",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "clipId": "gone"
+      },
+      "refusal": "Choose a clip id from read_clips."
+    },
+    {
+      "name": "aSavedClip",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "clipId": "clip-2f1c"
+      },
+      "refusal": null
+    },
+    {
+      "name": "aProposalAlone",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": "4C7E2B1A-5D3F-4A8B-9C01-23456789ABCD"
+      },
+      "refusal": null
+    },
+    {
+      "name": "aNewClipOnlyTheProposalAdds",
+      "args": {
+        "times": [
+          6.5
+        ],
+        "picture": "finished",
+        "proposal": "4C7E2B1A-5D3F-4A8B-9C01-23456789ABCD",
+        "clipId": "clip-new"
+      },
+      "refusal": null
+    }
+  ]
+}

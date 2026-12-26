@@ -1,0 +1,136 @@
+{
+  "about": "Review 2 of the finished picture, finding J: the chat's final summary is checked against the turn's changes, and a change inside an effect counts as that effect. Its kind is looked up by its id in the project, before or after the change; an effect whose kind can't be found matches any effect word, so a truthful summary never costs a second request. 'effects' replace the project's own, under planned ids that name no kind. Each case is one applied change with 'patches' on 'project'; 'missing' is the category the summary names that no change made (a second request), or null.",
+  "project": "clip-effects/effects-project.voxclip",
+  "effects": [
+    {
+      "id": "clip-main-plan-fx-0",
+      "clipId": "clip-main",
+      "kind": "title",
+      "start": 0.3,
+      "end": 2.3,
+      "text": "Day 1",
+      "position": "top"
+    },
+    {
+      "id": "clip-main-plan-fx-1",
+      "clipId": "clip-main",
+      "kind": "sticker",
+      "start": 5.5,
+      "end": 6.5,
+      "text": "🔥",
+      "position": "topRight",
+      "scale": 1
+    },
+    {
+      "id": "clip-main-plan-fx-2",
+      "clipId": "clip-main",
+      "kind": "colourLook",
+      "start": 1.0,
+      "end": 1.5,
+      "look": "warm"
+    }
+  ],
+  "cases": [
+    {
+      "name": "aTrimmedTitle",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-0]/end",
+          "before": 2.3,
+          "after": 2.0
+        }
+      ],
+      "summary": "Updated the title.",
+      "missing": null
+    },
+    {
+      "name": "aMovedTitle",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-0]/start",
+          "before": 0.3,
+          "after": 1.3
+        },
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-0]/end",
+          "before": 2.3,
+          "after": 3.3
+        }
+      ],
+      "summary": "Changed where the title sits.",
+      "missing": null
+    },
+    {
+      "name": "aZoomsStrength",
+      "patches": [
+        {
+          "path": "/motionCues[id=clip-main-zoom-0]/keyframes/0/scale",
+          "before": 1.1,
+          "after": 1.25
+        }
+      ],
+      "summary": "Changed the zoom's strength.",
+      "missing": null
+    },
+    {
+      "name": "aChangedLook",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-2]/look",
+          "before": "warm",
+          "after": "cool"
+        }
+      ],
+      "summary": "Changed the look.",
+      "missing": null
+    },
+    {
+      "name": "anEffectThatIsGone",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-9]/end",
+          "before": 1.0,
+          "after": 2.0
+        }
+      ],
+      "summary": "Updated the title.",
+      "missing": null
+    },
+    {
+      "name": "aStickerIsNotATitle",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-1]/end",
+          "before": 6.5,
+          "after": 6.0
+        }
+      ],
+      "summary": "Updated the title.",
+      "missing": "title"
+    },
+    {
+      "name": "aTitleIsNotAZoom",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-0]/end",
+          "before": 2.3,
+          "after": 2.0
+        }
+      ],
+      "summary": "Changed the zoom.",
+      "missing": "punch-in"
+    },
+    {
+      "name": "aTitleIsNotMusic",
+      "patches": [
+        {
+          "path": "/clipEffects[id=clip-main-plan-fx-0]/end",
+          "before": 2.3,
+          "after": 2.0
+        }
+      ],
+      "summary": "Added music under the title.",
+      "missing": "music"
+    }
+  ]
+}

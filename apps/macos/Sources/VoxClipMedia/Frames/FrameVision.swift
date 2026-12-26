@@ -59,6 +59,34 @@ public struct AppleFrameVision: FrameObserving {
                                 screens: FrameScreens.detect(rectangles: boxes, texts: texts))
     }
 
+    /// The eyes and the mouth of the largest face in `image` (picture space, top-left origin): the box around Vision's eye
+    /// and outer-lip landmarks, from the same revision-3 detector and landmarks request `observe` uses; without those
+    /// landmarks, the part of the face box `TextOverFace.featureBand` names. Nil without a face. Runs on `VisionQueue`.
+    public static func faceFeatures(_ image: CGImage) throws -> ClipEffect.Rect? {
+        VisionQueue.assertOnQueue()
+        let faces = faceRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([faces])
+        guard let largest = (faces.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) else {
+            return nil
+        }
+        let landmarks = VNDetectFaceLandmarksRequest()
+        landmarks.inputFaceObservations = [largest]
+        try handler.perform([landmarks])
+        let size = CGSize(width: image.width, height: image.height)
+        let regions = landmarks.results?.first?.landmarks
+        let points = [regions?.leftEye, regions?.rightEye, regions?.outerLips].compactMap { $0 }
+            .flatMap { $0.pointsInImage(imageSize: size) }
+        let face = rect(largest.boundingBox)
+        guard regions?.leftEye != nil || regions?.rightEye != nil, regions?.outerLips != nil, !points.isEmpty else {
+            return TextOverFace.features(inFace: face)
+        }
+        let xs = points.map(\.x), ys = points.map(\.y)
+        // Vision's image points have their origin at the bottom left.
+        return ClipEffect.Rect(x: Double(xs.min()! / size.width), y: Double(1 - ys.max()! / size.height),
+                               width: Double((xs.max()! - xs.min()!) / size.width), height: Double((ys.max()! - ys.min()!) / size.height)).clamped
+    }
+
     /// The face detector, pinned to revision 3: continuous yaw, pitch and roll.
     static func faceRequest() -> VNDetectFaceRectanglesRequest {
         let request = VNDetectFaceRectanglesRequest()
