@@ -127,13 +127,15 @@ struct SceneCLITests {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         reader.add(output)
-        #expect(reader.startReading())
-        var frames: [Int: [UInt8]] = [:]
-        while let sample = output.copyNextSampleBuffer() {
-            let index = Int((CMSampleBufferGetPresentationTimeStamp(sample).seconds * 30).rounded())
-            if wanted.contains(index), let buffer = CMSampleBufferGetImageBuffer(sample) { frames[index] = packed(buffer) }
+        return try await MediaReadQueue.run {
+            guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+            var frames: [Int: [UInt8]] = [:]
+            while let sample = MediaReadQueue.copyNext(output) {
+                let index = Int((CMSampleBufferGetPresentationTimeStamp(sample).seconds * 30).rounded())
+                if wanted.contains(index), let buffer = CMSampleBufferGetImageBuffer(sample) { frames[index] = packed(buffer) }
+            }
+            return frames
         }
-        return frames
     }
 
     /// Pixels of rows `rows` where `a` and `b` differ by more than 24 in a channel (well above the encoder's noise).

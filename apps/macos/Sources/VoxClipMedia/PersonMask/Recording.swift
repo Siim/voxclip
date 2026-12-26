@@ -56,7 +56,8 @@ final class Recording: @unchecked Sendable {
 
     /// Decodes the pictures shown during `range`, in presentation order, at `decodeSize` (the decoder scales a big
     /// recording down itself, so a 4K picture is never held). `body` gets each decoded picture with its presentation
-    /// time; returning false stops. `stop` is checked between pictures.
+    /// time; returning false stops. `stop` is checked between pictures. It holds its thread: call it on a queue (the store's
+    /// `decodeQueue`, `MediaReadQueue`), never on a task's own thread.
     func read(_ range: CMTimeRange, stop: StopFlag? = nil, body: (CVPixelBuffer, CMTime) throws -> Bool) throws {
         let reader = try AVAssetReader(asset: asset)
         var settings: [String: Any] = [
