@@ -167,7 +167,8 @@ public final class SceneFrames: @unchecked Sendable {
                 guard let contentKey = source.key, let folder = PersonMasks.cacheFolder(contentKey: contentKey, cache: input.cache, create: true) else {
                     throw VoxClipError.exportFailed("The person masks of this recording can't be kept in the cache.")
                 }
-                leases.append(registry.leaseNow(contentKey))
+                // Awaited like the drawn frames' keys: an entry eviction is removing is waited for (review 4b, 14).
+                leases.append(await registry.lease(contentKey))
                 let masks: PersonMasks
                 do { masks = try await Self.masks(recording: source.url, contentKey: contentKey, folder: folder) }
                 catch { throw VoxClipError.exportFailed("VoxClip could not read the recording for its person masks (\(error)).") }

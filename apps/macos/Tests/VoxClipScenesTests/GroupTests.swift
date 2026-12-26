@@ -71,6 +71,28 @@ struct SceneGroupTests {
         #expect(scene.store.isRetained(key))
     }
 
+    /// The recording's person masks are held the same way: opening a scene with `behind` waits while eviction removes the
+    /// recording's cache entry.
+    @Test func openingASceneWaitsForAnEvictionOfItsRecording() async throws {
+        let (data, _) = try Self.dataFolder()
+        let request = try await SceneCompositeTests.request(layers: [.behind, .front], dataFolder: data)
+        let registry = CacheKeyRegistry.shared(cache: data.appendingPathComponent("Cache", isDirectory: true))
+        await registry.beginEviction()
+        #expect(registry.claim(SceneCompositeTests.contentKey, unless: []))
+        let opened = Mutex(false)
+        let opening = Task {
+            let scene = try await SceneFrames.make(request)
+            opened.withLock { $0 = true }
+            return scene
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(!opened.withLock { $0 }, "it waits while the recording's entry is being removed")
+        registry.endClaim()
+        registry.endEviction()
+        _ = try await opening.value
+        #expect(registry.isLeased(SceneCompositeTests.contentKey))
+    }
+
     @Test func aCutDrawsOnlyTheGroupItChanges() async throws {
         let (data, digest) = try Self.dataFolder()
         let project = try Self.project(asset: digest)
