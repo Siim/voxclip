@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html, body { margin: 0; background: transparent; overflow: hidden }
+[data-layer] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; isolation: isolate }
+#fill { position: absolute; left: 0; top: 0; width: 100%; height: 100% }
+#bar { position: absolute }
+</style></head><body>
+<div data-layer="under"><div id="fill"></div></div><div data-layer="front"><div id="bar"></div></div>
+<script>
+// A test page: inside its beat a flat backdrop fills `under` and a flat bar sits in `front`; nothing between beats.
+let beat = null, fps = 30;
+const fill = document.getElementById('fill'), bar = document.getElementById('bar');
+window.scene = {
+  ready: Promise.resolve(),
+  init(data, info) {
+    fps = info.fps;
+    beat = (data.beats || []).find(b => b.id === 'backdrop') || null;
+    fill.style.background = data.colors.under;
+    bar.style.background = data.colors.front;
+    const [x, y, w, h] = data.bar;
+    bar.style.cssText += `;left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  },
+  async seek(frame) {
+    const t = frame / fps, on = !!beat && t >= beat.start && t < beat.end;
+    fill.style.opacity = bar.style.opacity = on ? 1 : 0;
+  },
+};
+</script></body></html>
