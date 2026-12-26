@@ -219,7 +219,7 @@ jobs:
         # 42770795464), so every perform now runs on VisionQueue. test-watchdog.py ends a run that is silent and idle for
         # 6 min and uploads its stacks (macos-swift-test-stacks). The test process's stdout is block-buffered, so the log
         # can stop a whole buffer of lines before the hang: read the stacks, not the last tests that started.
-        # The person mask's Vision tests run in the caption job (below): this step used 42 of its 60 minutes on 2026-12-25.
+        # The person mask's Vision tests run optimized in the Release CLI E2E job (below): this step used 42 of its 60 minutes on 2026-12-25.
         run: python3 scripts/test-watchdog.py --label media -- swift test --jobs 2 --filter VoxClipMediaTests --skip 'CaptionParityTests|PersonMask'
 
       # The caption golden renders keep all three runner cores busy for minutes, so they run alone instead
@@ -235,17 +235,6 @@ jobs:
           VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
-
-      # The person mask (VoxClipMedia/PersonMask): Vision on real test videos, one at a time (HeavyMediaTests). Here because
-      # the caption job had built the test targets and ran 31 of its 105 minutes on 2026-12-25; the 53 tests took 78 min
-      # at load 65 to 425 on a 14-core Mac.
-      - name: Swift test (person mask)
-        if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
-        timeout-minutes: 60
-        working-directory: apps/macos
-        env:
-          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
-        run: python3 scripts/test-watchdog.py --label person-mask -- swift test --jobs 2 --filter PersonMask
 
       # test-watchdog.py writes here only when a Swift test step hung: no output and no CPU for 6 min, or no output for
       # 20 min. See apps/macos/CONTRACTS.md for how to read it.
@@ -318,6 +307,27 @@ jobs:
               raise SystemExit("\n".join(errors))
           print("Validated ten structured macOS CLI E2E reports")
           PY
+
+      # The person mask (VoxClipMedia/PersonMask): Vision on real test videos, one at a time (HeavyMediaTests). Here because
+      # its pixel loops need the optimizer: in the debug build 29 of the 53 took 20 minutes on a hosted runner on 2026-12-26,
+      # and this job has just compiled every test target in Release. Test output comes in blocks, so silence alone says little.
+      - name: Swift test (person mask, Release)
+        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
+        timeout-minutes: 40
+        working-directory: apps/macos
+        env:
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+        run: python3 scripts/test-watchdog.py --label person-mask --silent-seconds 2100 -- swift test -c release --jobs 2 --filter PersonMask
+
+      - name: Upload hung Swift test stacks
+        if: failure() && steps.detect.outputs.swift == 'true'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-swift-test-stacks-e2e
+          path: ${{ runner.temp }}/voxclip-test-stacks
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload macOS CLI E2E reports
         if: always() && steps.detect.outputs.swift == 'true'
