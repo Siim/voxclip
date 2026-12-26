@@ -136,6 +136,23 @@ public final class PersonMasks: @unchecked Sendable {
                                      hasPerson: entry.hasPerson, coverage: entry.coverage, uprightSize: facts.uprightSize))
     }
 
+    /// `time` held to the track's pictures, as a composition holds them where the track is shorter than the clip
+    /// (`MediaPipeline`): before the first picture its start, from the end of the last picture that picture's start.
+    public func held(_ time: CMTime) -> CMTime {
+        guard let first = list.starts.first, let lastStart = list.starts.last, let lastEnd = list.ends.last, time.isNumeric else { return time }
+        if CMTimeCompare(time, first) < 0 { return first }
+        return CMTimeCompare(time, lastEnd) >= 0 ? lastStart : time
+    }
+
+    /// `range` held to the track's pictures, as `held(_:)` holds a time: the pictures a composition shows over it.
+    public func held(_ range: CMTimeRange) -> CMTimeRange {
+        guard let first = list.starts.first, let lastStart = list.starts.last, let lastEnd = list.ends.last, range.isValid else { return range }
+        let tick = CMTime(value: 1, timescale: 600_000)
+        if CMTimeCompare(range.end, first) <= 0 { return CMTimeRange(start: first, duration: tick) }
+        if CMTimeCompare(range.start, lastEnd) >= 0 { return CMTimeRange(start: lastStart, duration: tick) }
+        return CMTimeRange(start: CMTimeMaximum(range.start, first), end: CMTimeMinimum(range.end, lastEnd))
+    }
+
     /// When each picture shown during `range` is on screen, in order (for export: the source pictures an output needs).
     public func pictures(overlapping range: CMTimeRange) -> [CMTimeRange] {
         list.numbers(overlapping: range).map { CMTimeRange(start: list.starts[$0], end: list.ends[$0]) }

@@ -221,4 +221,69 @@ struct SceneMovesTests {
         #expect(try same(hidden[45], none[45]), "inside the beat: no captions")
         #expect(try same(hidden[5], shown[5]) && same(hidden[80], shown[80]), "outside it: the captions as always")
     }
+
+    /// The mask is the mask of the picture shown (review 4b, 7), in preparing and in drawing: during a freeze the held
+    /// picture's, and after it the moving one's again.
+    @Test func aFreezeHoldsItsPicturesMask() async throws {
+        let shared = try await Shared.one.get()
+        // A recording key of its own: no other test has made these masks.
+        var request = try await Self.request(shared.upright, key: String(repeating: "e", count: 64))
+        request.effects = ClipEffectsRenderInput(effects: [ClipEffect(id: "freeze", clipId: "clip", kind: .freeze, start: 0.2, end: 1.5)],
+                                                 soundURLs: [:])
+        let export = try #require(try await SceneFrames.make(request))
+        try await export.prepare()
+        // A preview makes no mask while it looks one up: what it finds is what the export prepared.
+        var previewRequest = request
+        previewRequest.forPreview = true
+        let preview = try #require(try await SceneFrames.make(previewRequest))
+        guard case .mask(let held) = try preview.person(at: 1.0) else { Issue.record("no mask of the held picture"); return }
+        #expect(abs(held.frameTime.start.seconds - 0.2) < 0.001, "the held picture's: \(held.frameTime.start.seconds)")
+        guard case .mask(let moving) = try preview.person(at: 1.6) else { Issue.record("no mask after the freeze"); return }
+        #expect(abs(moving.frameTime.start.seconds - 1.6) < 1.0 / 30, "\(moving.frameTime.start.seconds)")
+    }
+
+    /// A clip longer than its recording's video track shows the track's last picture to its end: under a beat there, the
+    /// person stays in front of `under` with that picture's mask instead of vanishing behind it.
+    @Test func theLastPictureHeldKeepsItsMask() async throws {
+        let shared = try await Shared.one.get()
+        var request = try await Self.request(shared.upright, key: String(repeating: "f", count: 64))
+        // 4 s of a 3 s recording, the backdrop from 3.2 s to 3.7 s (frames 96 to 110).
+        request.plan = EditPlan(sampleRate: 48_000, totalSamples: 192_000, kept: [MediaInterval(startSample: 0, endSample: 192_000)])
+        let scene = try #require(request.scene)
+        request.scene = SceneRenderInput(sceneId: scene.sceneId, asset: scene.asset, folder: scene.folder, cache: scene.cache, layers: scene.layers,
+                                         shape: scene.shape, beats: [SceneBeatTime(id: "backdrop", start: 3.2, end: 3.7)],
+                                         groups: [SceneGroup(frames: 96..<111, beats: [SceneBeatTime(id: "backdrop", start: 0, end: 0.5)],
+                                                             data: scene.groups[0].data)],
+                                         fps: 30, frameCount: 120, width: scene.width, height: scene.height, captions: scene.captions)
+        let frames = try await Self.frames(request, [100])
+        let held = try #require(frames[100])
+        let share = Self.backdropShare(held)
+        #expect(share > 0.05 && share < 0.5, "the person in front of the backdrop: \(share)")
+        #expect(Self.barShare(held) > 0.99)
+    }
+
+    /// A push between two recordings moves two people and no one mask fits both (review 4b, 8): `under` fades out as
+    /// under any other cover for the transition, and `front` stays.
+    @Test func aTransitionBetweenRecordingsCoversUnder() async throws {
+        let shared = try await Shared.one.get()
+        var request = try await Self.request(shared.upright, key: Self.upright)
+        let outgoing = MediaInterval(startSample: 0, endSample: 72_000), incoming = MediaInterval(startSample: 216_000, endSample: 288_000)
+        request.plan = EditPlan(sampleRate: 48_000, totalSamples: 288_000, kept: [outgoing, incoming])
+        request.recordings = [
+            .init(region: .init(key: Self.upright, label: "A", colourIndex: 0, offsetSamples: 0, durationSamples: 144_000, gainDb: 0, prefix: ""),
+                  url: shared.upright),
+            .init(region: .init(key: Self.turned, label: "B", colourIndex: 1, offsetSamples: 144_000, durationSamples: 144_000, gainDb: 0, prefix: ""),
+                  url: shared.turned),
+        ]
+        request.spanSources = [Self.upright, Self.turned]
+        // The seam at 1.5 s, the push from 1.3 s to 1.7 s (frames 39 to 51).
+        request.storyPictureJoins = [.init(kind: .push, seam: 72_000, halfLength: 9_600, requestedHalfLength: 9_600,
+                                           outgoing: outgoing, incoming: incoming)]
+        let frames = try await Self.frames(request, [30, 45, 60])
+        let before = try #require(frames[30]), pushing = try #require(frames[45]), after = try #require(frames[60])
+        let shares = [before, pushing, after].map(Self.backdropShare)
+        #expect(shares[0] > 0.05 && shares[2] > 0.05, "under around the push: \(shares)")
+        #expect(shares[1] < 0.001, "no under during the push: \(shares)")
+        #expect([before, pushing, after].allSatisfy { Self.barShare($0) > 0.99 }, "front stays")
+    }
 }

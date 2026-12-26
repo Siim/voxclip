@@ -162,11 +162,16 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 faceX: anchor.x, faceY: anchor.y)
         }
         image = CompositionFrameGeometry.fill(image, crop: crop, output: size)
-        image = try instruction.storyLayer?.picture(request, at: editedTime, controls: controls) { buffer, recordingKey in
+        if let story = instruction.storyLayer, let joined = try story.picture(request, at: editedTime, controls: controls, normalize: { buffer, recordingKey in
             try Self.cameraImage(buffer, profile: instruction.recordingLogProfiles[recordingKey],
                 choice: instruction.request.recordingLogChoices[recordingKey], dLogMLUT: instruction.request.dLogMLUT,
                 library: instruction.request.cameraLUTLibrary)
-        } ?? image
+        }) {
+            image = joined
+            // Two pictures move here and no one mask fits both (review 4b, 8): `under` and `behind` go as under any other
+            // cover, `front` stays.
+            if instruction.scene != nil, story.kind != .cut { cover = 1 }
+        }
         if let correction = instruction.colorCorrection {
             image = image.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: correction.scale, y: 0, z: 0, w: 0),
