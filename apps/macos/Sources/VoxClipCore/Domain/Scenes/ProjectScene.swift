@@ -47,6 +47,11 @@ public struct ProjectScene: Codable, Sendable, Equatable {
     /// shape without a variant renders without the scene.
     public var variants: [String: JSONValue]
 
+    /// The keys of a scene in the file, in its order: `validateWire` checks them by these names.
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case id, clipId, title, enabled, asset, layers, captions, beats, variants
+    }
+
     public init(id: String, clipId: String, title: String, enabled: Bool = true, asset: String, layers: [Layer],
                 captions: Captions = .shown, beats: [Beat], variants: [String: JSONValue]) {
         self.id = id; self.clipId = clipId; self.title = title; self.enabled = enabled; self.asset = asset
@@ -100,7 +105,7 @@ public enum ProjectScenes {
         var ids = Set<String>(), clips = Set<String>()
         for (index, scene) in scenes.enumerated() {
             let path = "scenes/\(index)"
-            let fields = try ProjectValidation.object(scene, required: "id clipId title enabled asset layers captions beats variants", at: path)
+            let fields = try ProjectValidation.object(scene, required: ProjectScene.CodingKeys.allCases.map(\.stringValue).joined(separator: " "), at: path)
             if !ids.insert(try string(fields["id"], "\(path)/id", pattern: identifier)).inserted { try fail("duplicate scene id", path) }
             if !clips.insert(try string(fields["clipId"], "\(path)/clipId", pattern: identifier)).inserted { try fail("a second scene for one clip", path) }
             _ = try string(fields["title"], "\(path)/title")
@@ -113,8 +118,9 @@ public enum ProjectScenes {
             guard !layers.isEmpty, zip(layers, layers.dropFirst()).allSatisfy({ $0 < $1 }) else {
                 try fail("layers must be some of under, behind, front, in that order", "\(path)/layers")
             }
-            guard case .string(let captions) = fields["captions"], ProjectScene.Captions(rawValue: captions) != nil else {
-                try fail("invalid value", "\(path)/captions")
+            let captionsKey = ProjectScene.CodingKeys.captions.stringValue
+            guard case .string(let captions) = fields[captionsKey], ProjectScene.Captions(rawValue: captions) != nil else {
+                try fail("invalid value", "\(path)/\(captionsKey)")
             }
             let beats = try ProjectValidation.array(fields["beats"], at: "\(path)/beats")
             guard beats.count <= maximumBeats else { try fail("too many beats", "\(path)/beats") }

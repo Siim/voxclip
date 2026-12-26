@@ -25,6 +25,12 @@ public static class ProjectScenes
     private static readonly string[] Shapes = ["16:9", "9:16", "1:1", "4:5"];
     private static readonly string[] Layers = ["under", "behind", "front"];
 
+    /// <summary>The keys of a scene in the file, in its order: its wire names are these names in camel case
+    /// (<see cref="Wire"/>), as the Mac Core's ProjectScene.CodingKeys.</summary>
+    private enum SceneKey { Id, ClipId, Title, Enabled, Asset, Layers, Captions, Beats, Variants }
+
+    private static string Wire(SceneKey key) => JsonNamingPolicy.CamelCase.ConvertName(key.ToString());
+
     /// <summary>A variant's size measured the same way on every platform: a string is its UTF-8 bytes plus 2, a number 8, true
     /// and null 4, false 5; an array or object 2 plus its items, one comma between items, and for an object each key (as a
     /// string) and one colon.</summary>
@@ -50,7 +56,7 @@ public static class ProjectScenes
         foreach (var scene in value.EnumerateArray())
         {
             var path = $"scenes/{index++}";
-            Keys(scene, path, ["id", "clipId", "title", "enabled", "asset", "layers", "captions", "beats", "variants"]);
+            Keys(scene, path, [.. Enum.GetValues<SceneKey>().Select(Wire)]);
             Require(ids.Add(Text(scene.GetProperty("id"), path + "/id", Identifier)), path, "duplicate scene id");
             Require(clips.Add(Text(scene.GetProperty("clipId"), path + "/clipId", Identifier)), path, "a second scene for one clip");
             Text(scene.GetProperty("title"), path + "/title");
@@ -62,8 +68,9 @@ public static class ProjectScenes
             Require(order.All(position => position >= 0), path + "/layers", "invalid value");
             Require(order.Length > 0 && order.Zip(order.Skip(1)).All(pair => pair.First < pair.Second), path + "/layers",
                 "layers must be some of under, behind, front, in that order");
-            var captions = scene.GetProperty("captions");
-            Require(captions.ValueKind == JsonValueKind.String && captions.GetString() is "shown" or "hidden", path + "/captions", "invalid value");
+            var captionsKey = Wire(SceneKey.Captions);
+            var captions = scene.GetProperty(captionsKey);
+            Require(captions.ValueKind == JsonValueKind.String && captions.GetString() is "shown" or "hidden", path + "/" + captionsKey, "invalid value");
             var beats = scene.GetProperty("beats");
             Require(beats.ValueKind == JsonValueKind.Array, path + "/beats", "expected array");
             Require(beats.GetArrayLength() <= MaximumBeats, path + "/beats", "too many beats");
