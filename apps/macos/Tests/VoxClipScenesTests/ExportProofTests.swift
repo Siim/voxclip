@@ -248,6 +248,12 @@ struct SceneExportProofTests {
         #expect(!left.contains { $0.hasSuffix(".tmp") }, "\(left)")
     }
 
+    /// What the test below shares with the export's hook and a detached task (a class: Xcode 26 refuses a local Mutex there).
+    private final class CoverStop: Sendable {
+        let state = Mutex((atCover: false, held: false, done: false))
+        let pass = Mutex<Task<Void, Never>?>(nil)
+    }
+
     /// Stop while the cover waits for its mask behind someone else's long mask pass (second review, F): after the export
     /// made its masks and just before its cover, they are lost and another pass over the whole recording holds the masks'
     /// queue (here: until the test lets it go). The export ends within 2 s of Stop.
@@ -262,33 +268,31 @@ struct SceneExportProofTests {
         let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
         let before = Self.startedCount
         let gate = DispatchSemaphore(value: 0)
-        let state = Mutex((atCover: false, held: false))
-        let chain = Mutex<Task<Void, Never>?>(nil)
+        let cover = CoverStop()
         AVExporter.beforeCover.withLock { $0 = { render in
             guard render.sourceContentKey == key else { return }
             try? await masks.removeAll()
             let pass = Task.detached {
                 _ = try? await masks.prepare([CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 1))]) { _ in
-                    guard state.withLock({ s in defer { s.held = true }; return !s.held }) else { return }
+                    guard cover.state.withLock({ s in defer { s.held = true }; return !s.held }) else { return }
                     gate.wait()
                 }
             }
-            chain.withLock { $0 = pass }
-            while !state.withLock({ $0.held }) { try? await Task.sleep(for: .milliseconds(10)) }
-            state.withLock { $0.atCover = true }
+            cover.pass.withLock { $0 = pass }
+            while !cover.state.withLock({ $0.held }) { try? await Task.sleep(for: .milliseconds(10)) }
+            cover.state.withLock { $0.atCover = true }
         } }
         defer { AVExporter.beforeCover.withLock { $0 = nil } }
         let job = ExportJob(render: request, outputURL: out, cover: ExportCover(seconds: 2.2))
         let task = Task { _ = try await AVExporter(appVersion: "0.1.0").export(job) { _ in } }
         let end = Date().addingTimeInterval(600)
-        while !state.withLock({ $0.atCover }), Date() < end { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(state.withLock { $0.atCover })
+        while !cover.state.withLock({ $0.atCover }), Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(cover.state.withLock { $0.atCover })
         try await Task.sleep(for: .milliseconds(500))
         let stopped = ContinuousClock.now
         task.cancel()
-        let done = Mutex(false)
-        let waiter = Task { _ = await task.result; done.withLock { $0 = true } }
-        while !done.withLock({ $0 }), ContinuousClock.now - stopped < .seconds(5) { try await Task.sleep(for: .milliseconds(20)) }
+        let waiter = Task { _ = await task.result; cover.state.withLock { $0.done = true } }
+        while !cover.state.withLock({ $0.done }), ContinuousClock.now - stopped < .seconds(5) { try await Task.sleep(for: .milliseconds(20)) }
         let took = ContinuousClock.now - stopped
         gate.signal()
         let result = await task.result
@@ -296,7 +300,7 @@ struct SceneExportProofTests {
         #expect(throws: CancellationError.self) { try result.get() }
         #expect(took < .seconds(2), "the export ended \(took) after Stop")
         #expect(!FileManager.default.fileExists(atPath: out.path))
-        await chain.withLock { $0 }?.value
+        await cover.pass.withLock { $0 }?.value
         #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
     }
 
