@@ -48,10 +48,11 @@ import AppKit
         #expect("\(hang.failure!)".contains("clock time"), "the backstop says it is not a processor-time limit")
     }
 
-    /// A page that allocates without end, synchronously or in timers: stopped at the 1.5 GB limit. With more processor
-    /// time than an app gives a seek: a hosted runner used its second before the page held that much.
-    @Test(arguments: ["memory", "memory-async"]) func memoryLimit(mode: String) async throws {
-        var l = SceneLimits.standard; l.seek = .seconds(10)
+    /// A page that allocates without end, in timers or inside one seek: stopped at the memory limit, 1.5 GB in an app. The
+    /// seek gets half of that here: it has one second of processor time, which no caller can raise (`SceneLimits`), and a
+    /// hosted runner used it up before the page held 1.5 GB.
+    @Test(arguments: [("memory", 768), ("memory-async", 1536)]) func memoryLimit(mode: String, megabytes: Int) async throws {
+        var l = SceneLimits.standard; l.sceneMemoryBytes = UInt64(megabytes) << 20
         let s = try await runaway(mode, limits: l)
         let web = s.watchedProcesses
         do {
@@ -60,7 +61,7 @@ import AppKit
         } catch {}
         print("\(mode) (load \(loadAverage())): match \(s.core.state.withLock { $0.matchNotes })")
         guard case .sceneMemory(let mb, let limit)? = s.failure else { Issue.record("ended with \(String(describing: s.failure))"); return }
-        #expect(limit == 1536 && mb > 1536 && mb < 2600, "stopped at \(mb) MB")
+        #expect(limit == megabytes && mb > megabytes && mb < megabytes + 1064, "stopped at \(mb) MB of \(megabytes)")
         #expect(await waitUntil(3) { web.allSatisfy { !alive($0) } })
     }
 
@@ -117,16 +118,23 @@ import AppKit
         #expect(took >= 4.9, "stopped after \(took) s: earlier than 5 s of processor time is possible")
     }
 
-    /// A ready that never resolves uses no processor time: the wall-clock backstop (6x ready) ends it.
-    /// The limit is lowered to keep it short, but not under what opening a page costs a hosted runner (more than 0.4 s).
+    /// A ready that never resolves uses no processor time: the wall-clock backstop (6x ready) ends it. The limit is
+    /// lowered to keep it short, to three times what opening a page costs here: the web process's own start counts, 1.25 s
+    /// on a hosted runner and next to nothing on a fast Mac (2026-12-27).
     @Test func readyThatNeverResolvesTimesOut() async throws {
-        var l = SceneLimits.standard; l.ready = .seconds(1)
+        let normal = try await runaway("wait")
+        let cost = normal.core.readyCPUUsed ?? 0
+        await normal.close()
+        let ready = max(1, Int((3 * cost).rounded(.up)))
+        print("opening a page used \(cost) s of processor time (load \(loadAverage())); ready limit \(ready) s")
+        try #require(ready < 10, "opening a page alone comes near the app's own limit of 10 s")
+        var l = SceneLimits.standard; l.ready = .seconds(ready)
         let t0 = Date()
-        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: 6)) {
+        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: Double(6 * ready))) {
             _ = try await SceneSession.open(SceneSpec(folder: Fixture.page("never"), width: 1080, height: 1920, frameCount: 1, layers: [.front]),
                                             helper: Fixture.helper, limits: l)
         }
-        #expect(Date().timeIntervalSince(t0) < 9)
+        #expect(Date().timeIntervalSince(t0) < Double(6 * ready) + 3)
     }
 
     /// The helper crashes in the middle of an export; the next session starts clean.
