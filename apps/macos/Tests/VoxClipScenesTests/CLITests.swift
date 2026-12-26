@@ -271,6 +271,25 @@ struct SceneCLITests {
         #expect(try await JSONProjectStore().load(from: projectURL).scenes.isEmpty)
     }
 
+    /// The lead's step 4b: `scene add` comes through the chat's one way in (`SceneToolHost.admit`), so the checker runs on
+    /// every shape before anything is stored: a page it refuses is neither stored nor allowed, and the project is unchanged.
+    @Test func aPageTheCheckerRefusesIsNotAdded() async throws {
+        let folder = ScenesFixture.temporary("cli-refused")
+        let projectURL = try await Self.project(in: folder)
+        let page = folder.appendingPathComponent("page", isDirectory: true)
+        try FileManager.default.copyItem(at: ScenesFixture.page("story"), to: page)
+        let index = page.appendingPathComponent("index.html")
+        try String(contentsOf: index, encoding: .utf8).replacingOccurrences(of: "</body>", with: "<img src=\"missing.png\"></body>")
+            .write(to: index, atomically: true, encoding: .utf8)
+        let run = try await Self.cli(["scene", "add", "--project", projectURL.path, "--clip", "1", "--folder", page.path,
+                                      "--anchors", try Self.anchors(in: folder).path], in: folder)
+        #expect(run.status != 0 && run.stderr.contains("the page has problems at 9:16") && run.stderr.contains("missing.png"), "\(run)")
+        let scenes = SceneAssets(root: folder.appendingPathComponent("data/Scenes", isDirectory: true))
+        let digest = try SceneAssets.digest(of: page)
+        #expect(!scenes.isAllowed(digest) && !FileManager.default.fileExists(atPath: scenes.folder(digest).path), "nothing allowed or stored")
+        #expect(try await JSONProjectStore().load(from: projectURL).scenes.isEmpty)
+    }
+
     /// A scene that can't be drawn: `scene check` and `check` say why, the export fails in plain words and leaves no file.
     @Test func aSceneThatCantBeDrawnSaysWhy() async throws {
         let folder = ScenesFixture.temporary("cli-gone")

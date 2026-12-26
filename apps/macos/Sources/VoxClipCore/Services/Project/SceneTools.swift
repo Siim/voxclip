@@ -413,15 +413,17 @@ public enum SceneToolArguments {
         guard weight <= ProjectScenes.maximumVariantWeight else { throw fail(path, "over 256 KB a shape.") }
         let every = "every beat once, by the ids in beats."
         guard case .array(let entries)? = fields[Key.beats.rawValue] else { throw fail("\(path)/beats", every) }
-        var seen: [String] = []
         for (index, entry) in entries.enumerated() {
-            guard case .object(let beat) = entry, case .string(let id)? = beat[Key.id.rawValue] else { throw fail("\(path)/beats", every) }
+            guard case .object(let beat) = entry, case .string? = beat[Key.id.rawValue] else { throw fail("\(path)/beats", every) }
             if beat[Key.start.rawValue] != nil || beat[Key.end.rawValue] != nil {
                 throw fail("\(path)/beats/\(index)", "leave out start and end; VoxClip writes them from the words.")
             }
-            seen.append(id)
         }
-        guard seen.count == ids.count, Set(seen) == Set(ids) else { throw fail("\(path)/beats", every) }
+        // The editor's rule decides (`ProjectScenes.beatsProblem`), so the chat, the command line and the editor keep one
+        // rule for a shape's beats; the call says it in its own words, with the path.
+        let scene = ProjectScene(id: "call", clipId: "call", title: "", asset: "", layers: [], captions: .shown,
+                                 beats: ids.map { .init(id: $0, name: $0, firstWordId: $0, lastWordId: $0) }, variants: [:])
+        guard ProjectScenes.beatsProblem(scene, shape: path, data: value) == nil else { throw fail("\(path)/beats", every) }
         return weight
     }
 

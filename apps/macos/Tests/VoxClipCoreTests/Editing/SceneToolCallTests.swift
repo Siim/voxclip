@@ -166,6 +166,34 @@ import VoxClipTestSupport
         }
     }
 
+    /// The lead's review of the scene engine: one rule for a shape's beats, the editor's (`ProjectScenes.beatsProblem`), one
+    /// entry per beat of the scene by id, which write_scene and an edit hear in the call's own words, shared with Windows. And
+    /// a word cut by hand never makes a beat heard, even where a cut edge keeps 80 ms of it. Each is refused before anything
+    /// is made.
+    @Test func aShapesBeatsAreTheScenesAndCutWordsDontCount() async throws {
+        var project = try Self.project()
+        func data(_ ids: [String]) -> JSONValue {
+            Self.page { $0["data"] = .object(["9:16": .object(["beats": .array(ids.map { .object(["id": .string($0), "text": .string("HOURS")]) })])]) }
+        }
+        for ids in [[], ["hours", "minutes"], ["hours", "hours"]] {
+            let host = Host()
+            let said = await Self.refusal(.writeScene, data(ids), project, host)
+            #expect(said == "data/9:16/beats: every beat once, by the ids in beats.", "\(ids): \(said ?? "no refusal")")
+            #expect(host.drafts.withLock { $0.isEmpty })
+        }
+        let edit: JSONValue = .object(["clipId": .string("clip-main"), "set": .array([.object([
+            "shape": .string("9:16"), "pointer": .string("/beats"), "value": .array([.object(["id": .string("intro"), "text": .string("HI")])])])])])
+        let asset = try #require(project.scenes.first?.asset)
+        let host = Host(folders: [asset: ["index.html": Data("<h1>x</h1>".utf8)]]), said = await Self.refusal(.editScene, edit, project, host)
+        #expect(said == "data/9:16/beats: every beat once, by the ids in beats.", "\(said ?? "no refusal")")
+        #expect(host.drafts.withLock { $0.isEmpty })
+        project.edits.cutWordIds += ["w7", "w8"]
+        project.edits.cutEdges = ["w7": 3.08]
+        let cutHost = Host()
+        #expect(await Self.refusal(.writeScene, Self.page, project, cutHost) == "beats/0: none of its words plays in clip clip-two.")
+        #expect(cutHost.drafts.withLock { $0.isEmpty })
+    }
+
     /// Decision 3: an edit starts from the project's present scene, so a word and a place the creator changed by hand stay.
     @Test func anEditKeepsWhatWasChangedByHand() async throws {
         var project = try Self.project()

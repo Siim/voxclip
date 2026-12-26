@@ -131,7 +131,7 @@ extension SceneTools {
             case .made(let digest, let report):
                 var scene = draft.scene
                 scene.asset = digest
-                let next = placing(scene, in: project)
+                let next = try placing(scene, in: project)
                 let person = try await personNotes(next, clipID: clip.id, host: host)
                 var result = summary(scene, report: answerReport(report, scene: scene, project: project, person: person))
                 if case .object(var fields) = result, !person.notes.isEmpty {
@@ -145,11 +145,12 @@ extension SceneTools {
         }
     }
 
-    /// `scene` as the clip's graphics in `project`: in the place of the clip's present scene, or after the others.
-    package static func placing(_ scene: ProjectScene, in project: Project) -> Project {
-        var next = project
-        if let index = next.scenes.firstIndex(where: { $0.clipId == scene.clipId }) { next.scenes[index] = scene } else { next.scenes.append(scene) }
-        return next
+    /// `scene` as the clip's graphics in `project`, as a `SceneEdit` like any change to a clip's graphics: in the place of the
+    /// clip's present scene, or after the others; refused in its words.
+    package static func placing(_ scene: ProjectScene, in project: Project) throws -> Project {
+        do {
+            return try ProjectScenes.apply(ProjectScenes.scene(of: scene.clipId, in: project) == nil ? .add(scene) : .replace(scene), to: project).project
+        } catch let refusal as SceneEditRefusal { throw HarnessError.invalid(refusal.copy) }
     }
 
     /// The checker's report as the model reads it: the fixed notice in front whenever it quotes the page (lead, step 3), and
@@ -270,9 +271,11 @@ extension SceneTools {
         return beats
     }
 
-    /// Every beat's words known, in order, and at least one heard in `clip` on `project`.
+    /// Every beat's words known, in order, and at least one heard in `clip` on `project`; a word cut by hand never counts,
+    /// as the render times beats (`SceneTiming.beats`), even where a cut edge keeps a few milliseconds of it.
     private static func check(_ beats: [ProjectScene.Beat], clip: ClipRange, project: Project) throws {
         let words = SceneTiming.words(of: project)
+        let cut = Set(project.edits.cutWordIds)
         let index = Dictionary(words.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         let timeline = try RenderCallerInputs.timeline(project: project, clipID: clip.id)
         let pieces = TimelinePieces(timeline).pieces
@@ -282,7 +285,7 @@ extension SceneTools {
             guard let last = index[beat.lastWordId] else { throw HarnessError.invalid("\(at)/lastWordId: no such word; read_transcript gives the ids.") }
             guard first <= last else { throw HarnessError.invalid("\(at): lastWordId comes before firstWordId.") }
             guard words[first...last].contains(where: { word in
-                word.end > word.start && pieces.contains { $0.source.lowerBound < word.end && word.start < $0.source.upperBound }
+                !cut.contains(word.id) && word.end > word.start && pieces.contains { $0.source.lowerBound < word.end && word.start < $0.source.upperBound }
             }) else { throw HarnessError.invalid("\(at): none of its words plays in clip \(clip.id).") }
         }
     }
@@ -301,7 +304,7 @@ extension SceneTools {
         do { try check(scene.beats, clip: clip, project: live) } catch let error as HarnessError {
             throw HarnessError.invalid("The words changed while the page was checked: \(error.localizedDescription)")
         }
-        return placing(scene, in: live)
+        return try placing(scene, in: live)
     }
 
     /// A refusal as the turn's note keeps it: the verdict and the first fix, without the notice and the coverage.

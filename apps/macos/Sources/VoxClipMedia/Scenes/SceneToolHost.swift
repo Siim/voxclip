@@ -195,17 +195,47 @@ public enum SceneToolHost {
             record.pictures[picture.name] = source.choice.kind.rawValue
         }
         for font in draft.fonts { try put(try Data(contentsOf: shared.root.appendingPathComponent("fonts/" + font.file)), font.name) }
+        switch try await admit(staging, scene: draft.scene, project: project, assets: assets, helper: helper, check: draft.check, record: record) {
+        case .refused(let report): return .refused(report: report)
+        case .admitted(let digest, let report, _): return .made(digest: digest, report: report)
+        }
+    }
+
+    /// What `admit` did with a page: refused, in the checker's or the project's words, or stored, allowed and placed.
+    public enum Admission: Sendable, Equatable {
+        case refused(report: String)
+        /// The folder's digest, each shape's report, and the project with the scene as the clip's graphics.
+        case admitted(digest: String, report: String, project: Project)
+    }
+
+    /// The one way a page folder becomes a clip's graphics (lead, steps 2 and 4b): the chat's write_scene and edit_scene
+    /// and `voxclip-cli scene add` all come through here. In order, refused at the first step that fails, with nothing
+    /// stored or allowed: the scene as a `SceneEdit` on `project` (its clip, its beats' words, each shape's beats, the
+    /// file rules), the checker on every shape that has data at the clip's clock (`check`), then the folder stored by its
+    /// digest, allowed on this Mac, and the record of its pictures beside it. The caller saves the project: the command
+    /// line writes the file; the chat places the scene on the project as it is when the check ends, as a change row.
+    public static func admit(_ folder: URL, scene: ProjectScene, project: Project, assets: SceneAssets, helper: URL,
+                             check: SceneDraft.Check = .everything, record: PictureRecord? = nil) async throws -> Admission {
+        let digest: String
+        do { digest = try SceneAssets.digest(of: folder) } catch let problem as SceneAssetProblem { return .refused(report: problem.description) }
+        var scene = scene
+        scene.asset = digest
+        let placed: Project
+        do {
+            placed = try ProjectScenes.apply(ProjectScenes.scene(of: scene.clipId, in: project) == nil ? .add(scene) : .replace(scene), to: project).project
+        } catch let refusal as SceneEditRefusal { return .refused(report: refusal.copy) }
+        let staging = folder
 
         // The clip's clock as preview and export give it: its timeline, speed and timed speeds, at the project's frame rate.
-        let clock = try MusicBedClock.of(project: project, clipId: draft.scene.clipId)
+        let clock = try MusicBedClock.of(project: project, clipId: scene.clipId)
         let fps = OutputSizing.frameRate(of: project)
         let duration = clock.timing.rendered(clock.timeline.duration)
         let frameCount = SceneTiming.frameCount(duration: duration, fps: fps)
-        let beats = SceneTiming.beats(draft.scene, words: SceneTiming.words(of: project), timeline: clock.timeline,
-                                      speed: clock.timing, duration: duration, fps: fps)
+        let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), cut: Set(project.edits.cutWordIds),
+                                      timeline: clock.timeline, speed: clock.timing, duration: duration, fps: fps)
         var options = SceneCheckOptions()
         var frames: [Int]? = nil
-        if case .beats(let ids) = draft.check {
+        if case .beats(let ids) = check {
             options.maxValues = 0
             frames = SceneTiming.frames(beats.filter { ids.contains($0.id) }, fps: fps, frameCount: frameCount).flatMap { range in
                 [range.lowerBound, (range.lowerBound + range.upperBound - 1) / 2, range.upperBound - 1]
@@ -213,13 +243,13 @@ public enum SceneToolHost {
         }
         var lines: [String] = []
         var problems: [(shape: String, report: SceneCheckReport)] = []
-        for shape in draft.scene.shapes {
+        for shape in scene.shapes {
             try Task.checkCancellation()
-            guard let data = timed(draft.scene, shape: shape, beats: beats) else { continue }
+            guard let data = timed(scene, shape: shape, beats: beats) else { continue }
             if let frames, frames.isEmpty { lines.append("\(shape.rawValue): Nothing drawn changed."); continue }
             options.frames = frames
             let spec = SceneSpec(folder: staging, width: shape.size.width, height: shape.size.height, fps: fps, frameCount: max(1, frameCount),
-                                 sceneJSON: try SceneTiming.encoded(data), layers: draft.scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
+                                 sceneJSON: try SceneTiming.encoded(data), layers: scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
             let report = await SceneChecker.check(spec, helper: helper, options: options)
             try Task.checkCancellation()
             if !report.passed { problems.append((shape.rawValue, report)) } else { lines.append("\(shape.rawValue): \(short(report))") }
@@ -227,12 +257,15 @@ public enum SceneToolHost {
         if let first = problems.first {
             return .refused(report: refusal(first.shape, first.report, more: problems.count - 1))
         }
-        let digest = try assets.store(staging)
-        try assets.allow(digest)
-        if !record.pictures.isEmpty {
+        do {
+            guard try assets.store(staging) == digest else { return .refused(report: "The folder changed while VoxClip stored it. Add it again.") }
+            try assets.allow(digest)
+        } catch let problem as SceneAssetProblem { return .refused(report: problem.description) }
+        if let record, !record.pictures.isEmpty {
             try JSONEncoder().encode(record).write(to: recordURL(digest, assets: assets), options: .atomic)
         }
-        return .made(digest: digest, report: lines.joined(separator: "\n") + (frames == nil ? "" : "\nValues not checked again: only the frames of the changed beats."))
+        return .admitted(digest: digest, report: lines.joined(separator: "\n") + (frames == nil ? "" : "\nValues not checked again: only the frames of the changed beats."),
+                         project: placed)
     }
 
     /// The report as the model reads it when nothing is wrong: the warnings, then what was checked.
