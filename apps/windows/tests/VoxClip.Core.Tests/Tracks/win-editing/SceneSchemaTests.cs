@@ -132,6 +132,18 @@ public sealed class SceneSchemaTests
         Assert.Empty(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).Scenes);
     }
 
+    /// <summary>A new transcript takes the scenes with the clips: their beats named the old words, and a scene without its
+    /// clip would make the file unreadable.</summary>
+    [Fact]
+    public void ANewTranscriptTakesTheScenes()
+    {
+        var project = ProjectSerialization.Deserialize(Golden());
+        var replaced = VoxClip.Core.Services.Project.ProjectStore.ReplaceTranscript(project, project.Transcript!);
+        Assert.Empty(replaced.Edits.Clips);
+        Assert.Empty(replaced.Scenes);
+        Assert.Empty(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(replaced)).Scenes);
+    }
+
     /// <summary>Before an export of a clip with a scene Windows says the graphics need the Mac; other clips say nothing.</summary>
     [Fact]
     public void AnExportOfASceneClipSaysOnlyTheMacDrawsIt()
