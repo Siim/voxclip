@@ -134,6 +134,50 @@ import VoxClipSceneClient
         #expect(controller.sceneDrawer.helperPIDs.isEmpty, "no helper for a scene that can't be shown")
     }
 
+    /// Switching the graphics off says no more what shapes they were made for, also when nothing else changes and the
+    /// preview keeps its composition (an update).
+    @Test func madeForGoesWhenTheSceneIsSwitchedOff() async throws {
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        var plain = try await SceneCompositeTests.request(layers: [.front])
+        plain.scene = nil
+        plain.sceneMadeFor = [.portrait]
+        try await controller.load(plain)
+        #expect(controller.sceneState == .noVariant(madeFor: [.portrait]))
+        plain.sceneMadeFor = []
+        try await controller.update(plain, debounce: .zero)
+        #expect(controller.sceneState == .none, "\(controller.sceneState)")
+    }
+
+    /// Another writer (an export) draws what the paused preview lacks while its edits are going quiet (review 4b, 15): the
+    /// drawer finds nothing left to draw, sees that the paused picture lacked its graphic, and composes it again, without
+    /// anyone setting the composition by hand; then it is ready and its session closed.
+    @Test func whatAnotherWriterDrewShowsInThePausedPicture() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 50)
+        plain.controller.close()
+        let opened = ContinuousClock.now
+        let (controller, output, first) = try await Self.paused(request, at: 50, quiet: .seconds(90))
+        defer { controller.close() }
+        #expect(Self.differing(first, plain.picture, rows: 850..<900) < 50, "not drawn yet")
+        let export = try #require(try await SceneFrames.make(request))
+        try await export.prepare()
+        try #require(ContinuousClock.now - opened < .seconds(80), "the export drew within the preview's quiet (else this proves nothing)")
+        var titled = false
+        let end = Date().addingTimeInterval(240)
+        while !titled, Date() < end {
+            guard let shown = try await Self.pausedPicture(output, controller, seconds: 10) else { continue }
+            titled = Self.differing(shown, plain.picture, rows: 850..<900) > 1_000
+        }
+        #expect(titled, "the paused picture comes again with its graphic: \(controller.sceneDrawer.log)")
+        #expect(controller.sceneState == .ready)
+        #expect(!controller.sceneDrawer.log.contains { $0.hasPrefix("frame") || $0.hasPrefix("chunk") }, "nothing drawn twice")
+        #expect(try await Self.until(10) { controller.sceneDrawer.helperPIDs.allSatisfy { !alive($0) } })
+    }
+
     /// Drawing waits until the edits are quiet and the preview is paused; the paused frame comes first, by itself, and
     /// shows as soon as it is drawn; then its chunk, then the other; the state climbs to ready.
     @Test func aPausedFrameIsDrawnFirstAndShownAtOnce() async throws {
@@ -334,13 +378,16 @@ import VoxClipSceneClient
         defer { controller.close() }
         #expect(try await Self.until(900) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
         #expect(controller.sceneDrawer.log == ["open 0", "frame 45", "mask 45", "chunk 0:1", "chunk 0:0", "masks 0"])
-        // The words behind the head: changed beside the person, not on the person (the picture composed once more, now
-        // that everything is made).
-        let item = try #require(controller.player.currentItem)
-        item.videoComposition = item.videoComposition?.mutableCopy() as? AVVideoComposition
-        let shown = try #require(try await Self.pausedPicture(output, controller))
+        // The words behind the head: changed beside the person, not on the person, in the picture the preview shows by
+        // itself once everything is made (nothing composes it again by hand; the graphics and the mask may each bring
+        // a new one).
         let mask = try await SceneCompositeTests.mask(at: 1.5, data: data.root, key: String(repeating: "9", count: 64))
-        let d = SceneCompositeTests.differences(shown, plain.picture, mask: mask, rows: 40..<120)
+        var d = (person: 0, personPixels: 0, outside: 0)
+        let end = Date().addingTimeInterval(30)
+        while Date() < end, !(d.personPixels > 2_000 && Double(d.person) <= Double(d.personPixels) * 0.002 && d.outside > 1_000) {
+            guard let shown = try await Self.pausedPicture(output, controller, seconds: max(0, end.timeIntervalSinceNow)) else { break }
+            d = SceneCompositeTests.differences(shown, plain.picture, mask: mask, rows: 40..<120)
+        }
         #expect(d.personPixels > 2_000 && Double(d.person) <= Double(d.personPixels) * 0.002 && d.outside > 1_000, "\(d)")
         print("preview frame 45 with behind: \(d), \(controller.sceneDrawer.log)")
     }

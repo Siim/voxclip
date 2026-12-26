@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import VideoToolbox
 
 /// Writes a `TestScene` to a movie: constant or variable frame rate, H.264 or 10-bit HLG HEVC, upright or stored on
 /// its side with a rotation in the track.

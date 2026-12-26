@@ -189,9 +189,10 @@ final class LeasedPlayerItem: AVPlayerItem {
     /// synthetic compositions retain prepared tracks, framing spans and leases. Several recordings keep per-recording
     /// video spans and gains in the audio mix, so a level change without a timeline change still rebuilds. Part crops
     /// only shape the instructions, which the reuse path rebuilds from the new request's spans. A scene is reused only
-    /// unchanged (its keys, masks and leases belong to the item); any change to it builds a new item.
+    /// unchanged (its keys, masks and leases belong to the item), and so is what it says of the shapes it was made for;
+    /// any change to it builds a new item.
     private func canReuseComposition(_ old: RenderRequest, _ next: RenderRequest, item: AVPlayerItem) -> Bool {
-        guard old.scene == next.scene, old.contextDemo == nil, next.contextDemo == nil, old.footage.isEmpty, next.footage.isEmpty,
+        guard old.scene == next.scene, old.sceneMadeFor == next.sceneMadeFor, old.contextDemo == nil, next.contextDemo == nil, old.footage.isEmpty, next.footage.isEmpty,
               old.recordings.isEmpty, next.recordings.isEmpty,
               old.voiceLab?.prepared.outputPlan.requiresSyntheticRendering != true,
               next.voiceLab?.prepared.outputPlan.requiresSyntheticRendering != true,

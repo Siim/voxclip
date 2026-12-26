@@ -158,6 +158,103 @@ struct SceneExportProofTests {
         #expect(outcome == "finished" ? FileManager.default.fileExists(atPath: out.path) : !FileManager.default.fileExists(atPath: out.path))
         #expect(await Self.ended(Self.started(since: before)))
     }
+
+    /// Two exports and a preview of one scene at once (the review's missing tests): both files are complete (an export
+    /// lacking a layer fails), every chunk is drawn, the preview ends ready, and no helper is left.
+    @MainActor @Test func twoExportsAndAPreviewOfOneSceneAtOnce() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(data: ["run": "together"], dataFolder: data.folder)
+        let before = Self.startedCount
+        let outs = (0..<2).map { ScenesFixture.temporary("out").appendingPathComponent("clip-\($0).mp4") }
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        controller.sceneDrawer.quiet = .zero
+        try await controller.load(request)
+        try await controller.seek(to: 50.0 / 30, exact: true)
+        async let first: Void = Self.export(request, to: outs[0])
+        async let second: Void = Self.export(request, to: outs[1])
+        _ = try await (first, second)
+        #expect(outs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        let graph = try await CompositionBuilder().build(request)
+        let scene = try #require(graph.scene)
+        for chunk in 0..<2 { #expect(scene.store.hasChunk(scene.keys[0].value, .behind, chunk: chunk) && scene.store.hasChunk(scene.keys[0].value, .front, chunk: chunk)) }
+        let end = Date().addingTimeInterval(600)
+        while controller.sceneState != .ready, Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(controller.sceneState == .ready, "\(controller.sceneState)")
+        controller.close()
+        #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
+    }
+
+    /// Stop at each stage of an export with a scene (the review's missing tests): before its session opens, once a chunk
+    /// is written, once a person mask is, and while it encodes. It ends with no file and no helper; what was made stays.
+    @Test(arguments: ["opening", "writing", "masking", "encoding"]) func stopAtEachStage(_ stage: String) async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(data: ["run": "stop-\(stage)"], dataFolder: data.folder)
+        let before = Self.startedCount
+        let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        let cache = data.folder.appendingPathComponent("Cache", isDirectory: true)
+        let files: @Sendable (String) -> Int = { suffix in
+            ((FileManager.default.enumerator(atPath: cache.path)?.allObjects as? [String]) ?? []).filter { $0.hasSuffix(suffix) }.count
+        }
+        let stop = Mutex<(@Sendable () -> Void)?>(nil), stopped = Mutex(false)
+        let task = Task { try await Self.export(request, to: out) { p in
+            let now = switch stage {
+            case "opening": p.phase == .preparing
+            case "writing": p.phase == .preparing && files(".vxsf") > 0
+            case "masking": p.phase == .preparing && files(".vxpm") > 0
+            default: p.phase == .encoding
+            }
+            guard now, stopped.withLock({ s in defer { s = true }; return !s }) else { return }
+            stop.withLock { $0 }?()
+        } }
+        stop.withLock { $0 = { task.cancel() } }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(stopped.withLock { $0 }, "stopped while \(stage)")
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
+    }
+
+    /// A full disk while the graphics and the masks are written (the review's missing tests): a small disk image of its
+    /// own holds the data folder, nearly full. The export stops with a reason that says so, writes no file, leaves no
+    /// helper and no half-written chunk or mask.
+    @Test func aFullDiskStopsTheExportAndSaysSo() async throws {
+        let folder = ScenesFixture.temporary("disk")
+        let image = folder.appendingPathComponent("small.dmg"), mount = folder.appendingPathComponent("mount", isDirectory: true)
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+        try Self.hdiutil("create", "-size", "24m", "-fs", "HFS+", "-volname", "VoxClipTestFull", "-quiet", image.path)
+        try Self.hdiutil("attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount.path, image.path)
+        defer { try? Self.hdiutil("detach", "-force", "-quiet", mount.path) }
+        let data = mount.appendingPathComponent("data", isDirectory: true)
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        try assets.allow(try assets.store(ScenesFixture.page("good")))
+        let request = try await SceneCompositeTests.request(data: ["run": "full-disk"], dataFolder: data)
+        // All but 256 KB taken: the first chunk doesn't fit.
+        let free = try #require(try mount.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity)
+        try Data(count: max(0, free - 256 * 1024)).write(to: mount.appendingPathComponent("filler"))
+        let before = Self.startedCount
+        let out = ScenesFixture.temporary("out").appendingPathComponent("clip.mp4")
+        do {
+            try await Self.export(request, to: out)
+            Issue.record("the export finished on a full disk")
+        } catch let error as VoxClipError {
+            let said = "\(error)"
+            print("full disk: \(said)")
+            #expect({ if case .diskFull = error { true } else { said.contains("space") } }(), "\(said)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        #expect(await Self.ended(Self.started(since: before)), "no helper is left running")
+        let left = (FileManager.default.enumerator(atPath: data.appendingPathComponent("Cache").path)?.allObjects as? [String]) ?? []
+        #expect(!left.contains { $0.hasSuffix(".tmp") }, "\(left)")
+    }
+
+    static func hdiutil(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw VoxClipError.exportFailed("hdiutil \(arguments.first ?? "") ended with \(process.terminationStatus)") }
+    }
 }
 
 /// A TCP and UDP listener on 127.0.0.1 for the hostile page: logs every connection and packet.

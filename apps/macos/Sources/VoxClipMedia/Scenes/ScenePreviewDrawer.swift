@@ -119,12 +119,16 @@ import VoxClipSceneClient
             return await closeWarm()
         }
         await refresh(scene, masks: maskedShare == nil)
-        guard state != .ready else { return await closeWarm() }
+        guard state != .ready else { return await settle(scene) }
         let wait = quietFrom + quiet - .now
         if wait > .zero { try? await Task.sleep(for: wait) }
         var crashed: Set<Int> = []
         while !Task.isCancelled, scene === self.scene, let frame = paused {
-            guard let work = await Self.next(scene, at: frame) else { break }
+            guard let work = await Self.next(scene, at: frame) else {
+                // Nothing left to draw, though the state may not know yet: someone else drew it.
+                await refresh(scene, masks: true)
+                break
+            }
             do { try await perform(work, scene) }
             catch {
                 guard !Task.isCancelled, scene === self.scene else { return }
@@ -141,7 +145,21 @@ import VoxClipSceneClient
             guard !Task.isCancelled, scene === self.scene else { return }
             await refresh(scene, masks: { if case .chunk = work { false } else { true } }())
         }
+        guard !Task.isCancelled, scene === self.scene else { return }
+        await settle(scene)
+    }
+
+    /// Nothing is left to draw for the paused frame (review 4b, 15): a paused picture composed without what is there now
+    /// (drawn by another writer, or while it played) is composed again, and the session closes once the scene is made.
+    private func settle(_ scene: SceneFrames) async {
+        if let frame = paused, await Self.completed(scene, frame), scene === self.scene, paused == frame {
+            onDrawn?(scene, frame..<(frame + 1))
+        }
         if state == .ready { await closeWarm() }
+    }
+
+    @concurrent nonisolated private static func completed(_ scene: SceneFrames, _ frame: Int) async -> Bool {
+        scene.completedSinceComposed(frame)
     }
 
     private static func state(_ problem: String) -> PreviewSceneState {
