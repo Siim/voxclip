@@ -165,8 +165,9 @@ public final class SceneFrames: @unchecked Sendable {
         var frameLeases: [CacheKeyLease] = []
         for key in keys { frameLeases.append(await store.lease(key.value)) }
         var recordings: [Masked] = [], leases: [CacheKeyLease] = []
-        // A scene that can't be shown needs no masks.
-        if blocked == nil, input.layers.contains(where: { $0 != .front }) {
+        // A preview's scene that can't be shown needs no masks. An export opens them anyway: its folder may come back
+        // before it draws, and it must never draw over the person then (second review, B).
+        if blocked == nil || !request.forPreview, input.layers.contains(where: { $0 != .front }) {
             let rate = request.timeline.sampleRate
             let sources: [(key: String?, url: URL, start: Double, end: Double)] = request.recordings.isEmpty
                 ? [(request.sourceContentKey, request.sourceURL, 0, .infinity)]
