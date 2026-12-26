@@ -64,6 +64,58 @@ import Testing
         #expect(Self.close(beats, [("intro", 0.25 - 0.2, 1.0 + 0.3), ("chart", 2.0, 3.0 + 0.5)]), "\(beats)")
     }
 
+    /// The beats of a one-beat scene over `words` (id, start, end) in a clip that keeps `kept` (source seconds, each end
+    /// rounded to the sample grid as a plan rounds it) at `rate`.
+    static func onGrid(rate: Double, kept: [Range<Double>], words: [(String, Double, Double)], beat: ProjectScene.Beat) -> [SceneBeatTime] {
+        let samples = kept.map { MediaInterval(startSample: Int64(EditingPrimitives.jsRound($0.lowerBound * rate)),
+                                               endSample: Int64(EditingPrimitives.jsRound($0.upperBound * rate))) }
+        let plan = EditPlan(sampleRate: rate, totalSamples: Int64(4 * rate), kept: samples)
+        let scene = ProjectScene(id: "scene", clipId: "clip", title: "Grid", asset: String(repeating: "a", count: 64), layers: [.front],
+                                 beats: [beat], variants: [:])
+        let timeline = RenderTimeline.legacy(plan)
+        return SceneTiming.beats(scene, words: words.map { SceneTiming.Word(id: $0.0, start: $0.1, end: $0.2) }, timeline: timeline,
+                                 speed: ClipSpeedTiming(speed: 1), duration: timeline.duration, fps: 30)
+    }
+
+    /// A word plays only where the clip plays a sample of it (second review, D). On a 44,100 Hz recording w1 ends and w2
+    /// starts at 1.001 s, between two samples. A clip that starts at w2 keeps sample 44,144 (1.0009977 s): 2 µs of w1 in
+    /// seconds, none on the grid. A beat on w1 alone, held 0.5 s past its end, must not show over w2.
+    @Test func aTrimmedWordLeavesNoBeatOnTheNextWord() {
+        let words = [("w1", 0.5, 1.001), ("w2", 1.001, 1.5), ("w3", 1.5, 2.0)]
+        let onW1 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w1", lastWordId: "w1", endOffset: 0.5)
+        #expect(Self.onGrid(rate: 44_100, kept: [1.001..<3], words: words, beat: onW1).isEmpty)
+        // The word that does play keeps its beat, from the clip's first frame.
+        let onW2 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w2", lastWordId: "w2")
+        #expect(Self.onGrid(rate: 44_100, kept: [1.001..<3], words: words, beat: onW2).map(\.id) == ["b"])
+    }
+
+    /// The same at a trimmed end: the clip ends at w1, whose end 1.00102 s rounds up to sample 44,145, so 0.4 µs of w2 is
+    /// inside in seconds. A beat on w2 alone, starting 0.5 s early, must not show over w1.
+    @Test func aWordTrimmedAtTheEndLeavesNoBeat() {
+        let words = [("w1", 0.5, 1.00102), ("w2", 1.00102, 1.5)]
+        let onW2 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w2", lastWordId: "w2", startOffset: -0.5)
+        #expect(Self.onGrid(rate: 44_100, kept: [0..<1.00102], words: words, beat: onW2).isEmpty)
+    }
+
+    /// And at a cut between touching words: w2 is cut on its own, its edges between samples (1.00102 s rounds up,
+    /// 1.50001 s down), so slivers of it are kept on both sides in seconds and none on the grid.
+    @Test func aWordCutBetweenTouchingWordsLeavesNoBeat() {
+        let words = [("w1", 0.5, 1.00102), ("w2", 1.00102, 1.50001), ("w3", 1.50001, 2.0)]
+        let onW2 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w2", lastWordId: "w2", startOffset: -0.3, endOffset: 0.3)
+        #expect(Self.onGrid(rate: 44_100, kept: [0..<1.00102, 1.50001..<3], words: words, beat: onW2).isEmpty)
+    }
+
+    /// At 48,000 Hz the same times sit on the grid: nothing changes there.
+    @Test func onA48kGridTheBeatsStayAsTheyWere() throws {
+        let words = [("w1", 0.5, 1.001), ("w2", 1.001, 1.5), ("w3", 1.5, 2.0)]
+        let onW1 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w1", lastWordId: "w1", endOffset: 0.5)
+        #expect(Self.onGrid(rate: 48_000, kept: [1.001..<3], words: words, beat: onW1).isEmpty)
+        let onW2 = ProjectScene.Beat(id: "b", name: "b", firstWordId: "w2", lastWordId: "w2", endOffset: 0.25)
+        let beat = try #require(Self.onGrid(rate: 48_000, kept: [1.001..<3], words: words, beat: onW2).first)
+        #expect(abs(beat.start) < 1e-9 && abs(beat.end - 0.749) < 1e-9, "\(beat)")
+        #expect(Self.close(try Self.beats(Self.project()), [("intro", 0.3, 2.3), ("chart", 4.0, 6.5)]))
+    }
+
     static func fields(_ group: SceneGroup) -> [String: JSONValue] {
         guard case .object(let fields) = try? JSONDecoder().decode(JSONValue.self, from: group.data) else { return [:] }
         return fields
