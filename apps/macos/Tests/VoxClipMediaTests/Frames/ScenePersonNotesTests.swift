@@ -271,4 +271,30 @@ import VoxClipSceneClient
         let (carded, grey) = try SceneLookCard.request(request)
         #expect(grey && carded.scene?.problem == "The 9:16 data has no beat \u{201C}chart\u{201D}.")
     }
+
+    /// Review 5, cause 6 (finding 2): a small recording is measured at its own size, never scaled up, with its layers and
+    /// its mask one size: a 320 x 180 frame with nobody in it and an opaque graphic behind at the bottom is measured, not
+    /// read past the mask's end.
+    @Test func aSmallPictureIsMeasuredAtItsOwnSize() async throws {
+        let size = CGSize(width: 320, height: 180)
+        let black = StillPicture(image: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size)), size: size)
+        let measured = try await ScenePersonNotes.measure(SceneFrameMeasure(size: size, under: nil, behind: Self.box(Rect(x: 0, y: 0.7, width: 1, height: 0.3), size),
+                                                                            front: nil, mask: nil, camera: black, captions: nil))
+        #expect((measured.hidden ?? 0) < 0.05)
+    }
+
+    /// Review 5, cause 6: "nobody in the picture" and "no mask" are two answers. A frame whose drawn mask says nobody is
+    /// there hides nothing, though the camera picture shows a person; without a mask the person is found in the picture.
+    @Test func nobodyInThePictureIsNotNoMask() async throws {
+        let photo = try Self.photo()
+        let size = CGSize(width: photo.width, height: photo.height)
+        let camera = StillPicture(image: CIImage(cgImage: photo), size: size)
+        let behind = Self.box(Rect(x: 0.3, y: 0.3, width: 0.4, height: 0.4), size)
+        let nobody = try await ScenePersonNotes.measure(SceneFrameMeasure(size: size, under: nil, behind: behind, front: nil, mask: nil, camera: camera,
+                                                                          captions: nil, nobody: true))
+        #expect(nobody.hidden == 0)
+        let unknown = try await ScenePersonNotes.measure(SceneFrameMeasure(size: size, under: nil, behind: behind, front: nil, mask: nil, camera: camera,
+                                                                           captions: nil))
+        #expect((unknown.hidden ?? 0) > 0.3, "the person is found in the camera picture")
+    }
 }

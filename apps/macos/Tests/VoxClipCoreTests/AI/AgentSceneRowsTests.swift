@@ -20,6 +20,8 @@ import VoxClipTestSupport
         /// The facts of a track by its digest, as the app would measure them; the digests asked for, in order.
         let music = Mutex<[String: MusicFacts]>([:])
         let measured = Mutex<[String]>([])
+        /// What measuring the person throws, if anything.
+        let personError = Mutex<(any Error)?>(nil)
         /// Runs once while the person or a track is measured: a read that takes time.
         let measuring = Mutex<(@Sendable () async -> Void)?>(nil)
 
@@ -55,6 +57,7 @@ import VoxClipTestSupport
                 return .made(digest: digest, report: "9:16: Passes.")
             }, person: person.withLock { $0 } == nil ? nil : { @Sendable [self] _, _ in
                 await takeMeasuring()?()
+                if let error = personError.withLock({ $0 }) { throw error }
                 return person.withLock { $0 } ?? []
             })
             host.musicFacts = { @Sendable [self] asset in
@@ -564,6 +567,19 @@ import VoxClipTestSupport
                 _ = try await SceneTools.call(.editScene, arguments: arguments, project: project, shared: SharedResources.locate(), host: host.host)
                 #expect(host.drafts.withLock { $0.last?.check } == .beats(Set(ids)), "\(name)")
             }
+        }
+    }
+
+    /// Review 5, cause 6 (finding 16): a measurement that fails says why in the finished look's words, a missing recording
+    /// by its place, never by its label, which can be the file's own name.
+    @Test func aFailedMeasurementNeverNamesARecording() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let host = PageHost()
+            host.person.withLock { $0 = [] }
+            host.personError.withLock { $0 = VoxClipError.recordingMissing("Holiday at Grandma's.MOV") }
+            let answer = try await SceneTools.call(.readScene, arguments: .object(["clipId": .string("clip-two")]), project: try SceneToolCallTests.project(),
+                                                   shared: SharedResources.locate(), host: host.host)
+            #expect(answer.result[ai: "personUnmeasured"] == .string("Where the person is wasn't measured: A recording of the clip is missing. Relink it in VoxClip."))
         }
     }
 }

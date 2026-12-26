@@ -17,13 +17,20 @@ public enum SceneToolHost {
     }
 
     /// `render` builds a clip's finished render as the host's export does; with it, the answers say where the person is.
+    /// Measuring opens the files of the project saved at `projectURL` as the finished look does (`HarnessMedia.binding`,
+    /// review 5, cause 6).
     public static func make(locations: DataLocations, shared: SharedResources,
-                            helper: @escaping @Sendable () throws -> URL = { try SceneHelper.locate() },
+                            helper: @escaping @Sendable () throws -> URL = { try SceneHelper.locate() }, projectURL: URL? = nil,
                             render: (@Sendable (Project, String) async throws -> RenderRequest)? = nil) -> HarnessSceneHost {
         let assets = SceneAssets(locations: locations)
         var measure: (@Sendable (Project, String) async throws -> [ScenePersonNote])?
         if let render {
-            measure = { @Sendable project, clipID in try await Self.person(project, clipID: clipID, render: render) }
+            measure = { @Sendable project, clipID in
+                try await Self.person(project, clipID: clipID) { project, clipID in
+                    let request = try await render(project, clipID)
+                    return try await MediaIO.run { try HarnessMedia.binding(request, project: project, projectURL: projectURL) }
+                }
+            }
         }
         var host = HarnessSceneHost(files: { digest in try textFiles(assets.check(digest)) },
                                 pictures: { project, clipID in try choices(project, clipID: clipID, root: locations.root) },

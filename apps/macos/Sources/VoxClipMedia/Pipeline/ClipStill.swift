@@ -323,11 +323,14 @@ struct SceneFrameMeasure: @unchecked Sendable {
     let mask: CIImage?
     let camera: StillPicture?
     let captions: ClipEffect.Rect?
+    /// The drawn mask says nobody is in the picture; without it, `mask` nil means no mask was drawn.
+    var nobody = false
 }
 
 extension ClipStillFrame {
     /// This frame's picture and, when it shows the clip's scene, the scene drawn first if the cache lacks it, with the
-    /// person mask it is drawn with. Without a scene, only the camera picture and the captions' place.
+    /// person mask it is drawn with. Without a scene, only the camera picture and the captions' place. The camera picture
+    /// and the mask both get the clip's motion cue, as the compositor draws them (review 5, cause 6).
     func pictureMeasure() async throws -> SceneFrameMeasure {
         let request = request()
         guard let scene = instruction.scene, let n = scene.frame(at: renderedTime, size: size) else {
@@ -335,7 +338,7 @@ extension ClipStillFrame {
             do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
             catch let failure as FrameCompositor.FrameFailure { throw failure.error }
             return .init(size: size, under: nil, behind: nil, front: nil, mask: nil,
-                         camera: instruction.demoLayer?.whole == true ? nil : StillPicture(image: framed.image, size: size),
+                         camera: instruction.demoLayer?.whole == true ? nil : StillPicture(image: moved(framed.image, framed), size: size),
                          captions: instruction.captionBand(at: framed.editedTime, output: size))
         }
         try await prepareScene()
@@ -347,18 +350,26 @@ extension ClipStillFrame {
             return nil
         }
         var mask: CIImage?
-        if case .mask(let frame) = try scene.person(atEdited: framed.editedTime) {
-            var moved = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)
-            moved = CompositionFrameGeometry.fill(moved, crop: framed.crop, output: size)
-            let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)
-            if let motion = FrameCompositor.motionCrop(FrameCompositor.motionTransform(instruction, sourceTime: framed.sourceTime, crop: window), size: size) {
-                moved = CompositionFrameGeometry.fill(moved, crop: motion, output: size)
-            }
-            mask = moved
+        var nobody = false
+        switch try scene.person(atEdited: framed.editedTime) {
+        case .mask(let frame):
+            let picture = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)
+            mask = moved(CompositionFrameGeometry.fill(picture, crop: framed.crop, output: size), framed)
+        case .nobody: nobody = true
+        case .notMade: break
         }
         let captions = scene.hidesCaptions(at: renderedTime, size: size) ? nil : instruction.captionBand(at: framed.editedTime, output: size)
-        let camera = instruction.demoLayer?.whole == true ? nil : StillPicture(image: framed.image, size: size)
-        return .init(size: size, under: layer(.under), behind: layer(.behind), front: layer(.front), mask: mask, camera: camera, captions: captions)
+        let camera = instruction.demoLayer?.whole == true ? nil : StillPicture(image: moved(framed.image, framed), size: size)
+        return .init(size: size, under: layer(.under), behind: layer(.behind), front: layer(.front), mask: mask, camera: camera, captions: captions,
+                     nobody: nobody)
+    }
+
+    /// `image`, filled to the output size, moved by the clip's motion cue at this frame as the compositor moves the picture.
+    private func moved(_ image: CIImage, _ framed: FrameCompositor.FramedPicture) -> CIImage {
+        let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)
+        guard let motion = FrameCompositor.motionCrop(FrameCompositor.motionTransform(instruction, sourceTime: framed.sourceTime, crop: window),
+                                                      size: size) else { return image }
+        return CompositionFrameGeometry.fill(image, crop: motion, output: size)
     }
 }
 

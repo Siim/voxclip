@@ -311,4 +311,41 @@ struct SceneToolHostTests {
         guard case .made(_, let left) = all else { Issue.record("expected a page, got \(all)"); return }
         #expect(left.contains("frames of the changed beats were not checked"), "\(left)")
     }
+
+    /// Review 5, cause 6 (finding 14): the face is measured on the picture as the frame shows it, the clip's motion cue
+    /// applied, with graphics and without: a push-in makes the face bigger.
+    @Test(arguments: [true, false])
+    func theFaceIsMeasuredWhereTheMotionCueMovesIt(scene: Bool) async throws {
+        let project = try Self.project()
+        func face(pushed: Bool) async throws -> [Int] {
+            let notes = try await SceneToolHost.person(project, clipID: "clip-main", render: { _, _ in
+                var request = try await SceneCompositeTests.request()
+                if !scene { request.scene = nil }
+                if pushed {
+                    request.motionClipID = "clip-main"
+                    request.motionCues = [MotionCue(id: "push", clipID: "clip-main", sourceStart: 0, sourceEnd: 3,
+                                                    keyframes: [.init(progress: 0, scale: 1.35), .init(progress: 1, scale: 1.35)])]
+                }
+                return request
+            })
+            return try #require(notes.first?.face)
+        }
+        let still = try await face(pushed: false), pushed = try await face(pushed: true)
+        #expect(Double(pushed[2]) > Double(still[2]) * 1.2, "the face \(still), pushed in \(pushed)")
+    }
+
+    /// Review 5, cause 6 (finding 16): measuring opens the clip's recordings as the finished look does, through the source
+    /// read's own check, so a recording the project doesn't hold is refused in the app's words, never by its name.
+    @Test func measuringBindsItsFilesAsTheFinishedLookDoes() async throws {
+        let root = ScenesFixture.temporary("data")
+        let host = SceneToolHost.make(locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]), shared: SharedResources(root: ScenesFixture.shared),
+                                      helper: { try ScenesFixture.helper() }, render: { _, _ in try await SceneCompositeTests.request() })
+        let person = try #require(host.person)
+        do {
+            let notes = try await person(try Self.project(), "clip-main")
+            Issue.record("measured a recording the project doesn't hold: \(notes.count) notes")
+        } catch {
+            #expect(error.localizedDescription == "The project's source video is missing. Relink it in VoxClip.")
+        }
+    }
 }

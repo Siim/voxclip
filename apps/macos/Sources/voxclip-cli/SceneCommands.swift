@@ -80,7 +80,7 @@ enum HarnessScene {
 
     /// The host for the project at `projectURL`: its finished renders show where the person is, as the export draws it.
     static func host(projectURL: URL) throws -> HarnessSceneHost {
-        SceneToolHost.make(locations: DataLocations(), shared: try SharedResources.locate(),
+        SceneToolHost.make(locations: DataLocations(), shared: try SharedResources.locate(), projectURL: projectURL,
                            render: { project, clipID in try await HarnessProject.finishedRender(project, clipID: clipID, projectURL: projectURL) })
     }
 

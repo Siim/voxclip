@@ -157,7 +157,7 @@ enum SceneReplayHost {
                 finishedFrames: { project, clipID, times in
                     try await HarnessFinishedFrames.draw(try await render(project, clipID), project: project, projectURL: url, times: times)
                 },
-                sceneHost: SceneToolHost.make(locations: locations, shared: shared, render: render))
+                sceneHost: SceneToolHost.make(locations: locations, shared: shared, projectURL: url, render: render))
             session.context = .init(clipID: replay.clipId)
             var emptied = false
             session.onChange = { [weak session] in

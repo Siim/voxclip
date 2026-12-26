@@ -300,7 +300,8 @@ extension SceneTools {
         guard let person = host.person else { return ([], nil) }
         do { return (try await person(project, clipID), nil) }
         catch is CancellationError { throw CancellationError() }
-        catch { return ([], "Where the person is wasn't measured: \((error as? LocalizedError)?.errorDescription ?? "the picture couldn't be drawn.")") }
+        // The finished look's words, never a recording's label, which can be the file's own name (review 5, cause 6).
+        catch { return ([], "Where the person is wasn't measured: \(HarnessFinishedPicture.reason(error))") }
     }
 
     /// Hidden by the person past this share, what is drawn behind is better in front (lead, step 4).

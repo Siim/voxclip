@@ -38,7 +38,8 @@ enum ScenePersonNotes {
     }
 
     static func measure(_ frame: SceneFrameMeasure) async throws -> Measured {
-        let scale = Double(edge) / Double(max(frame.size.width, frame.size.height))
+        // One scale for the layers, the mask and the camera's bitmap, never above 1 (review 5, cause 6).
+        let scale = min(1, Double(edge) / Double(max(frame.size.width, frame.size.height)))
         let size = CGSize(width: (frame.size.width * scale).rounded(), height: (frame.size.height * scale).rounded())
         // The pictures are drawn into bitmaps on a media queue, never on a Swift worker.
         let planes = try await MediaIO.run { () -> (back: Plane?, front: Plane?, mask: Plane?) in
@@ -57,6 +58,10 @@ enum ScenePersonNotes {
         var face: ClipEffect.Rect?
         var features: ClipEffect.Rect?
         var mask = planes.mask
+        // The drawn mask knows nobody is there: an empty mask, not one to find in the camera picture.
+        if frame.nobody {
+            mask = Plane(width: Int(size.width), height: Int(size.height), values: [Float](repeating: 0, count: Int(size.width) * Int(size.height)))
+        }
         if let camera = frame.camera {
             let found = try await VisionQueue.run(camera) { camera -> (face: ClipEffect.Rect, features: ClipEffect.Rect)? in
                 try AppleFrameVision.faceAndFeatures(try camera.bitmap(edge: edge))
@@ -70,7 +75,7 @@ enum ScenePersonNotes {
             }
         }
         var measured = Measured(face: face, hidden: nil, overFace: nil, overForehead: nil, beside: [])
-        if let back, let mask {
+        if let back, let mask, back.width == mask.width, back.height == mask.height {
             var drawn: Float = 0, covered: Float = 0
             for i in back.values.indices where back.values[i] > 0.05 { drawn += back.values[i]; covered += back.values[i] * mask.values[i] }
             if drawn > Float(back.values.count) * 0.0005 { measured.hidden = Double(covered / drawn) }
