@@ -81,6 +81,9 @@ public struct HarnessSceneHost: Sendable {
     public var make: @Sendable (_ draft: SceneDraft, _ project: Project) async throws -> SceneMade
     /// Where the person is in the clip's pictures (step 4); nil where nothing can draw them.
     public var person: (@Sendable (_ project: Project, _ clipID: String) async throws -> [ScenePersonNote])?
+    /// The facts of a track the app holds (step 5; `MusicFactsReader` in the app and the command line); nil where nothing can
+    /// measure music.
+    package var musicFacts: (@Sendable (_ asset: MusicAsset) async throws -> MusicFacts)? = nil
 
     public init(files: @escaping @Sendable (String) throws -> [String: Data],
                 pictures: @escaping @Sendable (Project, String) async throws -> [ScenePictureChoice],
@@ -109,7 +112,7 @@ extension SceneTools {
 
     /// Answers `tool` on `project`. The arguments are checked first, by the rules Windows shares.
     public static func call(_ tool: SceneTool, arguments: JSONValue, project: Project, shared: SharedResources,
-                            host: HarnessSceneHost?) async throws -> Answer {
+                            host: HarnessSceneHost?, music: HarnessMusicLibrary? = nil) async throws -> Answer {
         try SceneToolArguments.check(tool, arguments)
         guard case .object(let fields) = arguments else { throw HarnessError.invalid("Unexpected or null argument.") }
         switch tool {
@@ -143,9 +146,97 @@ extension SceneTools {
                 }
                 return .init(result: result, project: next)
             }
-        case .musicFacts, .placeMusicMoment:
-            throw HarnessError.invalid(notInChatYet)
+        case .musicFacts:
+            guard let measure = host?.musicFacts else { throw HarnessError.invalid(noHost) }
+            let clip = try clip(fields, in: project)
+            let track = try await musicTrack(fields, clip: clip, project: project, music: music)
+            let facts = try await musicFacts(track, measure: measure)
+            return .init(result: .object(["clipId": .string(clip.id), "trackId": fields["trackId"] ?? .null, "title": .string(track.title),
+                                          "facts": .string(facts.summary)]), project: nil)
+        case .placeMusicMoment:
+            guard let measure = host?.musicFacts else { throw HarnessError.invalid(noHost) }
+            let clip = try clip(fields, in: project)
+            let wordID = fields["wordId"]?.aiString ?? ""
+            let word = try musicWord(wordID, clip: clip, project: project)
+            let track = try await musicTrack(fields, clip: clip, project: project, music: music)
+            let facts = try await musicFacts(track, measure: measure)
+            guard case .number(let trackSeconds)? = fields["trackSeconds"] else { throw HarnessError.invalid("trackSeconds: seconds in the track.") }
+            let rules = MusicPlacementRules(cuts: fields["cuts"]?.aiString == MusicCutRule.quietSpots.rawValue ? .quietSpots : .bars)
+            let placement = MusicPlacer.place(MusicMomentRequest(trackSeconds: trackSeconds, clipSeconds: word.clipSeconds, rules: rules),
+                                              track: track, facts: facts, project: project, clipId: clip.id)
+            var result: [String: JSONValue] = ["clipId": .string(clip.id), "wordId": .string(wordID), "word": .string(word.text),
+                                               "clipSeconds": .number(Levels.round(word.clipSeconds, 3)), "trackSeconds": .number(trackSeconds),
+                                               "placed": .string(placement.text)]
+            switch placement.quality {
+            // In the placer's own words (the brief): its sentence says what to change.
+            case .failed: throw HarnessError.invalid(placement.text)
+            case .alreadyThere: return .init(result: .object(result), project: nil)
+            case .exact:
+                guard let entry = placement.entry else { throw HarnessError.invalid(placement.text) }
+                if let ask = musicCheck(placement.replaces) { result["needsYou"] = .string(ask) }
+                return .init(result: .object(result), project: try MusicProject.setting(entry, clipId: clip.id, in: project))
+            }
         }
+    }
+
+    /// The track a music tool means: one find_music found this session (a library or local track, copied in as the chat's
+    /// music tools copy it), or the clip's own music. Only music the project or the library already has; nothing is bought.
+    static func musicTrack(_ fields: [String: JSONValue], clip: ClipRange, project: Project, music: HarnessMusicLibrary?) async throws -> ProjectMusic {
+        if case .string(let id)? = fields["trackId"] {
+            guard let music else { throw HarnessError.invalid("trackId: find_music isn't available here; leave trackId out for the clip's own music.") }
+            guard let track = try await music.prepare([id], projectID: project.id).first else {
+                throw HarnessError.invalid("Choose a saved music track or a track from find_music.")
+            }
+            return track
+        }
+        guard let track = MusicProject.entry(for: clip.id, in: project) else {
+            throw HarnessError.invalid("Clip \(clip.id) has no music. find_music finds a track; give its id as trackId.")
+        }
+        return track
+    }
+
+    /// The track's facts, measured by the app (kept beside the file after the first time), or why not in the reader's words.
+    static func musicFacts(_ track: ProjectMusic, measure: @Sendable (MusicAsset) async throws -> MusicFacts) async throws -> MusicFacts {
+        do { return try await measure(track.asset) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw HarnessError.invalid((error as? LocalizedError)?.errorDescription ?? "The track cannot be read.") }
+    }
+
+    /// The word, and where it starts in the clip as it plays: the first of it that is heard, on the clip's bed clock (its cuts
+    /// and speed). A word cut by hand, or not in the clip, is refused.
+    static func musicWord(_ id: String, clip: ClipRange, project: Project) throws -> (text: String, clipSeconds: Double) {
+        guard let word = ProjectClock.build(project).words.first(where: { $0.id == id }) else {
+            throw HarnessError.invalid("wordId: no such word; read_transcript gives the ids.")
+        }
+        let clock: MusicBedClock
+        switch MusicPlacer.bedClock(project: project, clipId: clip.id) {
+        case .success(let value): clock = value
+        case .failure(let refusal): throw HarnessError.invalid(refusal.reason)
+        }
+        guard !project.edits.cutWordIds.contains(id), word.end > word.start,
+              let piece = TimelinePieces(clock.timeline).pieces.first(where: { $0.source.lowerBound < word.end && word.start < $0.source.upperBound })
+        else { throw HarnessError.invalid("wordId: \(id) isn't heard in clip \(clip.id).") }
+        return (word.text, clock.time(max(word.start, piece.source.lowerBound)))
+    }
+
+    /// The row's check when a placed moment replaces more than where the music starts in the track, which is what was asked:
+    /// the placer says to ask first, so the row waits for the creator.
+    static func musicCheck(_ replaces: [MusicPlacement.Replaces]) -> String? {
+        let asked = replaces.filter { $0 != .ownStart }
+        return asked.isEmpty ? nil : "It replaces \(MusicPlacer.describe(asked))."
+    }
+
+    static let musicChanged = "The clip or its music changed while the moment was placed. Place it again."
+
+    /// A placed moment on the live project, as a page is (step 3): the clip must still be there, with the bed clock and the
+    /// music it was placed on.
+    package static func rebaseMusic(_ entry: ProjectMusic, clipID: String, from snapshot: Project, onto live: Project) throws -> Project {
+        guard live.edits.clips.contains(where: { $0.id == clipID }) else { throw HarnessError.invalid("The clip was removed while the moment was placed.") }
+        guard MusicProject.entry(for: clipID, in: live) == MusicProject.entry(for: clipID, in: snapshot),
+              (try? MusicBedClock.of(project: live, clipId: clipID)) == (try? MusicBedClock.of(project: snapshot, clipId: clipID)) else {
+            throw HarnessError.invalid(musicChanged)
+        }
+        return try MusicProject.setting(entry, clipId: clipID, in: live)
     }
 
     /// `scene` as the clip's graphics in `project`, as a `SceneEdit` like any change to a clip's graphics: in the place of the

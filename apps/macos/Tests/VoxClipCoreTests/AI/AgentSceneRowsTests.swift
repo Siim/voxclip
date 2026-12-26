@@ -17,11 +17,14 @@ import VoxClipTestSupport
         let slow = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Where the person is, as the app would measure it; nil measures nothing.
         let person = Mutex<[ScenePersonNote]?>(nil)
+        /// The facts of a track by its digest, as the app would measure them; the digests asked for, in order.
+        let music = Mutex<[String: MusicFacts]>([:])
+        let measured = Mutex<[String]>([])
 
         init(folders: [String: [String: Data]] = [:]) { self.folders.withLock { $0 = folders } }
 
         var host: HarnessSceneHost {
-            HarnessSceneHost(files: { [self] digest in
+            var host = HarnessSceneHost(files: { [self] digest in
                 guard let files = folders.withLock({ $0[digest] }) else { throw HarnessError.invalid("No folder \(digest).") }
                 return files
             }, pictures: { _, _ in [.init(id: "own-picture-1", kind: .own, width: 800, height: 600)] }, make: { [self] draft, _ in
@@ -40,6 +43,12 @@ import VoxClipTestSupport
                 folders.withLock { $0[digest] = files }
                 return .made(digest: digest, report: "9:16: Passes.")
             }, person: person.withLock { $0 } == nil ? nil : { @Sendable [self] _, _ in person.withLock { $0 } ?? [] })
+            host.musicFacts = { @Sendable [self] asset in
+                measured.withLock { $0.append(asset.sha256) }
+                guard let facts = music.withLock({ $0[asset.sha256] }) else { throw MusicFactsError.unreadable("no such file") }
+                return facts
+            }
+            return host
         }
     }
 

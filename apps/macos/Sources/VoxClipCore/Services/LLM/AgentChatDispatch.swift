@@ -364,7 +364,15 @@ extension AgentChatSession {
                     run.sceneClock.direct()
                 }
                 var fields = answer.result.aiObject ?? [:]
-                if let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
+                if sceneTool == .placeMusicMoment, let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
+                   let entry = MusicProject.entry(for: clipID, in: made) {
+                    let label = "Music: on \(SceneTools.quoted(answer.result[ai: "word"].aiString ?? ""))"
+                    let placed = try placeMusic(entry, clipID: clipID, label: label, check: answer.result[ai: "needsYou"].aiString,
+                                                from: snapshot, run: run, turn: &turn, bounded: bounded)
+                    candidate = placed.project
+                    fields["changeId"] = .string(placed.change.id)
+                    appliedProposal = candidate != project
+                } else if page, let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
                    let scene = ProjectScenes.scene(of: clipID, in: made) {
                     let placed = try placeScene(scene, from: snapshot, run: &run, turn: &turn, bounded: bounded)
                     candidate = placed.project
@@ -686,9 +694,8 @@ extension AgentChatSession {
         try SceneToolArguments.check(tool, arguments)
         switch tool {
         case .sceneGuide: return .init(result: try SceneTools.guide(arguments: arguments, shared: shared), project: nil)
-        case .writeScene, .editScene, .readScene:
-            return try await SceneTools.call(tool, arguments: arguments, project: snapshot, shared: shared, host: sceneHost)
-        case .musicFacts, .placeMusicMoment: throw HarnessError.invalid(SceneTools.notInChatYet)
+        case .writeScene, .editScene, .readScene, .musicFacts, .placeMusicMoment:
+            return try await SceneTools.call(tool, arguments: arguments, project: snapshot, shared: shared, host: sceneHost, music: music)
         }
     }
 
@@ -728,6 +735,23 @@ extension AgentChatSession {
         try requireClipIsolation(run: run, changes: [turn.changes[turn.changes.count - 1]], in: live, candidate: placed)
         if mode == .claude { turn.wasKept = true }
         return (placed, turn.changes[turn.changes.count - 1], turn.id)
+    }
+
+    /// A placed music moment as a change row on the live project (step 5), as a page is: one row a call, "Music: on “two”",
+    /// with Keep and Undo. When the placer says it replaces more than where the music starts, the row waits for the creator
+    /// with `check`. Aimed at a row, a moment is outside the aim.
+    private func placeMusic(_ entry: ProjectMusic, clipID: String, label: String, check: String?, from snapshot: Project, run: Run,
+                            turn: inout AgentTurn, bounded: Run) throws -> (project: Project, change: AgentChange) {
+        if let aim = bounded.turn.request.aim, aim.kind == .change { throw HarnessError.invalid(AgentAimBounds.changeRefusal) }
+        let live = project
+        let placed = try SceneTools.rebaseMusic(entry, clipID: clipID, from: snapshot, onto: live)
+        let count = turn.changes.count
+        try appendReviewChange(from: live, to: placed, label: label, check: check, turn: &turn)
+        guard turn.changes.count > count else { throw HarnessError.invalid("The music is as it was: nothing changed.") }
+        turn.changes[turn.changes.count - 1].clipId = clipID
+        try requireClipIsolation(run: run, changes: [turn.changes[turn.changes.count - 1]], in: live, candidate: placed)
+        if mode == .claude { turn.wasKept = true }
+        return (placed, turn.changes[turn.changes.count - 1])
     }
 
     /// Whether `change` is a graphics row of scene `sceneID`: every path it wrote is inside that scene.

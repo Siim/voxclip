@@ -25,13 +25,16 @@ public enum SceneToolHost {
         if let render {
             measure = { @Sendable project, clipID in try await Self.person(project, clipID: clipID, render: render) }
         }
-        return HarnessSceneHost(files: { digest in try textFiles(assets.check(digest)) },
+        var host = HarnessSceneHost(files: { digest in try textFiles(assets.check(digest)) },
                                 pictures: { project, clipID in try choices(project, clipID: clipID, root: locations.root) },
                                 make: { draft, project in
                                     try await make(draft, project: project, assets: assets, root: locations.root, shared: shared,
                                                    helper: try helper())
                                 },
                                 person: measure)
+        // The facts of a track the app holds, measured once and kept beside it (step 5).
+        host.musicFacts = { asset in try await MusicFactsReader.facts(for: asset, in: locations) }
+        return host
     }
 
     /// Where the person is in `clipID`'s finished pictures (lead, step 4): the middle picture of each beat of its graphics,

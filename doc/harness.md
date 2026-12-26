@@ -209,7 +209,7 @@ They print the tool's answer as JSON and exit `0`. A page with problems, or a ca
 
 A page that passes is drawn at the middle of each beat and the answer says where the person is: notes when the person hides the words behind them or the graphics in front cover the face, and under `person` the face and the free areas in the page's pixels; `read-scene` gives them before a first page. A check takes minutes: connecting `voxclip-cli mcp --scenes` to Claude Code yourself, set `MCP_TOOL_TIMEOUT=900000`; to Codex, `tool_timeout_sec = 900` on the server. VoxClip's own chat sets both.
 
-`voxclip-cli mcp --project Talk.voxclip --scenes` lists `scene_guide`, `write_scene`, `edit_scene` and `read_scene` after the harness tools and accepts messages up to 2 MB; a larger one gets the same words in a JSON-RPC error. A page written there is saved into the project at once, like the commands above.
+`voxclip-cli mcp --project Talk.voxclip --scenes` lists `scene_guide`, `write_scene`, `edit_scene` and `read_scene` after the harness tools and accepts messages up to 2 MB; a larger one gets the same words in a JSON-RPC error. A page written there is saved into the project at once, like the commands above. `music_facts` and `place_music_moment` are only in the app's chat, where a placed moment is a row that can wait for the creator.
 
 ## Review in VoxClip on Mac or Windows
 

@@ -120,7 +120,6 @@ public enum SceneGuide {
 
 public enum SceneTools {
     /// What the tools that later steps of package 5 bring answer until then.
-    package static let notInChatYet = "Graphics can't be made in this chat yet."
     /// The most a scene call may weigh on the way in, while the switch is on: the tools' 1 MB of text and data, with room
     /// for JSON's escapes. With the switch off the harness keeps its 128 KB.
     package static let maximumRequestBytes = 2 * 1_024 * 1_024
