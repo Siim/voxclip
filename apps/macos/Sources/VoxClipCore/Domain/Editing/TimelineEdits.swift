@@ -358,10 +358,13 @@ private struct TimelineReducer {
         return offset
     }
 
+    /// The items an unselected Split or Split All cuts at `source`. A scene's beats are never among them: they follow their
+    /// words (review 4b, 16), so only a beat chosen by itself is refused.
     func underPlayhead(_ source: Double, skipUnsupported: Bool) throws -> [TimelineEntry] {
         let time = clock.edited(at: source, part: clock.part(at: source))
         return entries.filter { item in
-            guard item.lane != .video, item.lane != .voice, item.kind != "contextDemo", !skipUnsupported || !item.wordLocked else { return false }
+            guard item.lane != .video, item.lane != .voice, item.kind != "contextDemo", item.kind != "scene",
+                  !skipUnsupported || !item.wordLocked else { return false }
             let layout = clock.display(item, axis: .edited)
             guard let first = layout.editedIntervals.first, let last = layout.editedIntervals.last else { return false }
             return first.start < time && time < last.end && (item.ownLength || (item.span.start < source && source < item.span.end))

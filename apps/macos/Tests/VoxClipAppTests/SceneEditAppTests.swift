@@ -63,5 +63,48 @@ import Testing
         try document.read(from: saved, ofType: "com.voxclip.project")
         #expect(document.project.scenes == changed)
     }
+
+    /// An export knows its scene (review 4b, cause 7): the fingerprint holds the scene as this render draws it (digest,
+    /// layers, captions, the shape's data and groups), so any change to that says "Edited since export". A scene that
+    /// doesn't draw (off, or no variant for the render's shape) leaves the fingerprint of a project that never had one,
+    /// so exports from before scenes stay current; another clip and another shape's data don't move it.
+    @Test func anExportsFingerprintHoldsTheSceneItDraws() throws {
+        let project = try JSONProjectStore.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/scenes/v11-project.voxclip")))
+        #expect(project.export.aspect == .portrait && project.scenes.first?.clipId == "clip-main")
+        func value(_ project: Project, _ clip: String = "clip-main") throws -> String {
+            try ExportFingerprint.value(project, target: .clip(clip))
+        }
+        func edited(_ change: (inout ProjectScene) throws -> Void) rethrows -> Project {
+            var copy = project
+            try change(&copy.scenes[0])
+            return copy
+        }
+        func replacing(_ shape: String, _ old: String, _ new: String) throws -> (inout ProjectScene) throws -> Void {
+            { scene in
+                let text = String(decoding: try JSONEncoder().encode(scene.variants[shape]), as: UTF8.self)
+                #expect(text.contains(old))
+                scene.variants[shape] = try JSONDecoder().decode(JSONValue.self, from: Data(text.replacingOccurrences(of: old, with: new).utf8))
+            }
+        }
+        let base = try value(project), other = try value(project, "clip-two")
+        var never = project; never.scenes = []
+        let none = try value(never)
+        #expect(base != none)
+        let changes: [(String, Project)] = try [
+            ("text", edited(replacing("9:16", "WE MADE IT", "WE DID IT"))),
+            ("layers", edited { $0.layers = [.front] }),
+            ("captions", edited { $0.captions = .hidden }),
+            ("digest", edited { $0.asset = String(repeating: "0", count: 64) }),
+            ("beat end", edited { $0.beats[1].endOffset = 0.9 }),
+        ]
+        for (name, changed) in changes {
+            #expect(try value(changed) != base, "\(name)")
+            #expect(try value(changed, "clip-two") == other, "\(name)")
+        }
+        // What this render doesn't draw doesn't count: the other shape's data, a scene that is off, one without this shape.
+        #expect(try value(edited(replacing("16:9", "WE MADE IT", "WE DID IT"))) == base)
+        #expect(try value(edited { $0.enabled = false }) == none)
+        #expect(try value(edited { $0.variants["9:16"] = nil }) == none)
+    }
 }
 #endif

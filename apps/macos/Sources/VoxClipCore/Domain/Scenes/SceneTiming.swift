@@ -67,8 +67,7 @@ public enum SceneTiming {
     /// items and `voxclip-cli scene check` use the same beats the render draws. Nil when the clip has no timeline.
     public static func beats(of scene: ProjectScene, in project: Project, clipID: String, fps: Double) -> (beats: [SceneBeatTime], speed: ClipSpeedTiming)? {
         guard let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID) else { return nil }
-        let speed = ClipSpeedTiming(speed: ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1, timeline: timeline,
-                                    effects: ClipEffects.rendered(in: project, clipID: clipID))
+        let speed = ClipSpeedTiming(clip: clipID, in: project, timeline: timeline)
         let beats = beats(scene, words: words(of: project), cut: Set(project.edits.cutWordIds), timeline: timeline, speed: speed,
                           duration: speed.rendered(timeline.duration), fps: fps)
         return (beats, speed)

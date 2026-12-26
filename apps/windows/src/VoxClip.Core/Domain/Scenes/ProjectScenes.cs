@@ -160,12 +160,13 @@ public static class ProjectScenes
         return withScene == 0 ? null : clipIds.Count == 1 ? MacOnlyMessage : "Some of these clips have graphics that only the Mac app can draw yet";
     }
 
-    /// <summary><paramref name="project"/> without the scenes of <paramref name="clipIds"/> (the clips are gone).</summary>
-    public static Project WithoutScenes(Project project, IReadOnlyCollection<string> clipIds) =>
-        project.Scenes.Count == 0 ? project : project with
-        {
-            Scenes = project.Scenes.Where(scene => !clipIds.Contains(scene.GetProperty("clipId").GetString()!)).ToArray()
-        };
+    /// <summary>The scenes of the clips in <paramref name="clipIds"/>: a clip's scene goes with the clip (editing §10.12). The
+    /// same list when every scene's clip is there, so an edit that keeps the clips keeps the list.</summary>
+    public static IReadOnlyList<JsonElement> Pruned(IReadOnlyList<JsonElement> scenes, IReadOnlySet<string> clipIds)
+    {
+        bool Kept(JsonElement scene) => clipIds.Contains(scene.GetProperty("clipId").GetString()!);
+        return scenes.All(Kept) ? scenes : scenes.Where(Kept).ToArray();
+    }
 
     private static void Keys(JsonElement value, string path, string[] keys)
     {

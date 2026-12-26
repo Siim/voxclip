@@ -78,6 +78,15 @@ public struct SceneRenderInput: Sendable, Equatable {
         return input
     }
 
+    /// `resolve` with the clip's own timeline and speed, as an export of `clipID` builds them, for a caller without a render
+    /// request (the export's fingerprint). Nil at once for a clip without a scene.
+    public static func resolve(project: Project, clipID: String, output: OutputSpec, dataRoot: URL) throws -> SceneRenderInput? {
+        guard ProjectScenes.scene(of: clipID, in: project) != nil else { return nil }
+        let timeline = try RenderCallerInputs.timeline(project: project, clipID: clipID)
+        return resolve(project: project, clipID: clipID, timeline: timeline, speed: ClipSpeedTiming(clip: clipID, in: project, timeline: timeline),
+                       output: output, dataRoot: dataRoot)
+    }
+
     /// The shapes the scene of `clipID` has variants for, when it is switched on and a render of `output` gets none of
     /// them (its ratio is no shape, or that shape has no variant); empty otherwise.
     public static func madeFor(project: Project, clipID: String?, output: OutputSpec) -> [ClipShape] {

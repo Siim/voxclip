@@ -96,6 +96,6 @@ internal static class EditingProject
             ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds),
             CaptionTranslations = VoxClip.Core.Domain.Captions.CaptionTranslations.Pruned(project.CaptionTranslations, clipIds, words.Select(word => word.Id)),
             // A clip's scene goes with the clip (editing §10.12).
-            Scenes = project.Scenes.Where(scene => clipIds.Contains(scene.GetProperty("clipId").GetString()!)).ToArray() });
+            Scenes = VoxClip.Core.Domain.Scenes.ProjectScenes.Pruned(project.Scenes, clipIds) });
     }
 }

@@ -102,6 +102,35 @@ import Testing
         #expect(try items(off).isEmpty, "switched off: no items")
     }
 
+    /// Split and Split All pass over graphics (review 4b, 16): a beat under the playhead is left alone and follows its words,
+    /// while the title beside it and the speech are split; only a beat chosen by itself says why it can't be split.
+    @Test func splitPassesOverGraphics() throws {
+        var project = try Self.golden()
+        project.clipEffects = [ClipEffect(id: "title", clipId: "clip-main", kind: .title, start: 0.5, end: 2, text: "Opening", position: .top)]
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: "clip-main")
+        func apply(_ edit: TimelineEdit) -> Result<(project: Project, undoName: String), TimelineEditRefusal> {
+            TimelineEdits.apply(edit, project: project, plan: plan, scope: "clip-main")
+        }
+        // 1.0 s is inside the intro beat (0.3–2.3 s) and the title.
+        switch apply(.split(items: [], atSource: 1)) {
+        case .success(let split):
+            #expect(split.project.clipEffects.map { [$0.start, $0.end] } == [[0.5, 1], [1, 2]])
+            #expect(split.project.scenes == project.scenes)
+        case .failure(let refusal): Issue.record("Split: \(refusal.copy)")
+        }
+        switch apply(.splitAll(atSource: 1)) {
+        case .success(let split):
+            // The clip becomes two parts; its scene stays as it is and its beats follow their words.
+            #expect(split.project.edits.clips.first { $0.id == "clip-main" }?.playParts.count == 2)
+            #expect(split.project.scenes == project.scenes)
+        case .failure(let refusal): Issue.record("Split All: \(refusal.copy)")
+        }
+        guard case .failure(let refusal) = apply(.split(items: [.scene("intro")], atSource: 1)) else {
+            Issue.record("a chosen beat was split"); return
+        }
+        #expect(refusal.copy == "These graphics follow their words: cut or restore the words to move them.")
+    }
+
     /// A beat is its words (review 4b, 9): words that are cut don't count, even when a cut edge keeps 80 ms of the first;
     /// and the timeline shows the beat the render draws, in its rendered seconds brought back to the editor's clock, so at
     /// 2× the chart's half second after its words is a second on the timeline.
