@@ -51,6 +51,18 @@ def populate(schema):
     defs = schema['$defs']
     defs['agentThread'] = obj({'id': identifier, 'mode': choice('propose', 'claude', 'askFirst'),
                                'turns': arr(ref('agentTurn'), maxItems=200)})
+    # A link that opens Context demo carries the creator's address and range (2026-12-25): only that panel takes them,
+    # start and end come together, and a picture is never an address.
+    demo_fields = ('url', 'start', 'end', 'source')
+    context_demo_link = {
+        **obj({'panel': text, 'label': text}, {
+            'target': text, 'url': {**text, 'minLength': 1, 'maxLength': 2048}, 'start': {'type': 'number', 'minimum': 0},
+            'end': {'type': 'number', 'exclusiveMinimum': 0}, 'source': choice('webPage', 'picture')}),
+        'dependentRequired': {'start': ['end'], 'end': ['start']},
+        'if': {'anyOf': [{'required': [field]} for field in demo_fields]},
+        'then': {'properties': {'panel': {'const': 'contextDemo'}}},
+        'not': {'required': ['url', 'source'], 'properties': {'source': {'const': 'picture'}}},
+    }
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
         'request': obj({'text': text, 'context': arr(ref('agentContext'))},
@@ -62,7 +74,7 @@ def populate(schema):
     }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text),
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
-        'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+        'links': arr(context_demo_link, minItems=1, maxItems=24)})
     unit = {'type': 'number', 'minimum': 0, 'maximum': 1}
     size = {**unit, 'minimum': 0.01}
     defs['frameMark'] = {'oneOf': [
@@ -169,14 +181,18 @@ def populate(schema):
                 'request': {'properties': {
                     'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},
                 'changes': {'items': change_fields},
-                'offers': {'items': {'not': {'required': ['musicShape']}}}}}}}},
+                'offers': {'items': {'not': {'required': ['musicShape']}}},
+                'links': {'items': {'not': {'anyOf': [{'required': [field]} for field in demo_fields]}}}}}}}},
             'media': {'properties': {'footage': without_region}},
             'motionCues': without_region,
         }},
     }
-    schema['allOf'] = [existing for existing in schema['allOf']
-                       if existing.get('if') not in (legacy_rule, rule['if'], agent_fields_rule['if']) and existing != notes_rule] + [
-        rule, notes_rule, agent_fields_rule]
+    # These rules keep their place among the others: rules written after them (the v11 one) stay after them.
+    def ours(existing):
+        return existing.get('if') in (legacy_rule, rule['if'], agent_fields_rule['if']) or existing == notes_rule
+    at = next((index for index, existing in enumerate(schema['allOf']) if ours(existing)), len(schema['allOf']))
+    others = [existing for existing in schema['allOf'] if not ours(existing)]
+    schema['allOf'] = others[:at] + [rule, notes_rule, agent_fields_rule] + others[at:]
 
 
 if __name__ == '__main__':

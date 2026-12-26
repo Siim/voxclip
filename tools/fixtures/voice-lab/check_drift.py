@@ -129,6 +129,12 @@ def main():
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_clip_effects_schema.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_timeline_edit_schema.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_clip_proposal_schema.py")], check=True)
+    # The agent thread on the v8 frame (with spoken sources), its cut edges and the Style Kit, which rewrite
+    # project.schema.json, and the live agent's tool inputs, which read the harness timeline written above.
+    subprocess.run([sys.executable, str(root / "tools/schemas/generate_agent_thread_schema.py")], check=True)
+    subprocess.run([sys.executable, str(root / "tools/schemas/generate_cut_edges_schema.py")], check=True)
+    subprocess.run([sys.executable, str(root / "tools/schemas/generate_style_kit_schema.py")], check=True)
+    subprocess.run([sys.executable, str(root / "tools/schemas/generate_agent_tools_schema.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-effects/generate_clip_effects.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/fixtures/ask-claude/generate_ask_claude.py")], check=True)
     # The clip-controls schema field and its shared vectors (doc/design.md section 6.9).
