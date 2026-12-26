@@ -84,7 +84,7 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
 
     /// A sound effect: one of the bundled synthesized sounds (CC0, `shared/sfx/`), a free library clip stored under
     /// `<data folder>/SFX/<projectId>/` with its licence (cc0, by or pdm only, as library music), or (schema v11) one of
-    /// the six sounds the Mac makes from its kind and settings (`generated`; played from package 6c on, silent until then).
+    /// the six sounds the Mac makes from its kind and settings (`generated`; Windows plays it silent and says so).
     public struct Sound: Codable, Sendable, Equatable {
         public enum Source: String, Codable, Sendable { case bundled, library, generated }
         /// The sounds the Mac makes itself.
@@ -145,6 +145,13 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
             var sound = Sound(source: .generated, durationSeconds: settings.lengthSeconds, title: title, license: "cc0")
             sound.kind = kind; sound.settings = settings
             return sound
+        }
+
+        /// The values a generated sound is made from (`BuiltInSounds.make`); nil for a file.
+        package var builtIn: SoundSettings? {
+            guard source == .generated, let kind, let settings, let sound = BuiltInSound(rawValue: kind.rawValue) else { return nil }
+            return SoundSettings(sound, lengthSeconds: settings.lengthSeconds, brightness: settings.brightness,
+                                 pitchSemitones: settings.pitchSemitones, pan: settings.pan, peakDb: settings.peakDb, variation: settings.variation)
         }
         private enum CodingKeys: String, CodingKey { case source, id, file, sha256, durationSeconds, title, creator, license, attribution, sourceUrl, kind, settings }
         public init(from decoder: any Decoder) throws {

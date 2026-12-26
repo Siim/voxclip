@@ -293,7 +293,8 @@ public struct CompositionBuilder: Sendable {
         }
         var effectsTrack: AVMutableCompositionTrack?
         // Bleep tones and sounds are placed on the rendered timeline (a clip's speed moves them, never their pitch).
-        let effectsLease = pictureOnly ? nil : try await EffectAudio.stage(request, durationSeconds: rendered.seconds, scratchRoot: scratchRoot)
+        let effectsLease = pictureOnly ? nil : try await EffectAudio.stage(request, durationSeconds: rendered.seconds, scratchRoot: scratchRoot,
+                                                                            speechDb: musicLease?.speechDb)
         if let effectsLease {
             let effectsAsset = AVURLAsset(url: effectsLease.url) // Held while its track is inserted.
             guard let effectTrack = try await MediaSupport.audioTrack(in: effectsAsset),

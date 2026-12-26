@@ -41,7 +41,7 @@ public struct ClipEffectsRenderInput: Sendable, Equatable {
             switch sound.source {
             case .bundled: if let shared, let id = sound.id { urls[effect.id] = bundledSoundURL(id, shared: shared) }
             case .library: if let file = sound.file { urls[effect.id] = soundRoot(dataRoot: dataRoot).appendingPathComponent(file, isDirectory: false) }
-            // Made on the Mac from its settings; played from package 6c on. Until then it is silent (`silentSounds`).
+            // Made in memory from its settings by the render (`EffectAudio`): no file.
             case .generated: break
             }
         }
@@ -71,8 +71,6 @@ public struct ClipEffectsRenderInput: Sendable, Equatable {
             return "Sound: \(text) — \(url) (mixed into video)"
         }
     }
-    /// Sound effects that render silent: sounds the Mac makes from their settings, which no render plays yet (package 6c).
-    public var silentSounds: [ClipEffect] { effects.filter { $0.kind == .sound && $0.sound?.source == .generated } }
 
     /// Audio effects: bleeps, mutes and sounds.
     public var audio: [ClipEffect] { effects.filter { [.bleep, .mute, .sound].contains($0.kind) } }

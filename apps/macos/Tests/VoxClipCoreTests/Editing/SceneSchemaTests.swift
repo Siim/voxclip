@@ -137,18 +137,18 @@ import Testing
         #expect(try ProjectJSON.decode(ProjectJSON.encode(project)).scenes.isEmpty)
     }
 
-    /// Until package 6c plays them, a generated sound has no file, renders silent and is listed as silent.
+    /// A generated sound has no file: the render makes it from its settings (package 6c).
     /// The project's sound kinds are the built-in sounds (music spec), with their lengths.
     @Test func generatedSoundKindsAreTheBuiltInSounds() {
         #expect(ClipEffect.Sound.Kind.allCases.map(\.rawValue) == BuiltInSound.allCases.map(\.rawValue))
         for kind in ClipEffect.Sound.Kind.allCases { #expect(kind.lengthRange == BuiltInSound(rawValue: kind.rawValue)?.lengthRange) }
     }
 
-    @Test func generatedSoundsRenderSilentAndSaySo() throws {
+    @Test func generatedSoundsNeedNoFile() throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/scenes/v11-project.voxclip"))
         let input = try #require(ClipEffectsRenderInput.resolve(project: project, clipID: "clip-main", dataRoot: FileManager.default.temporaryDirectory,
                                                                 shared: nil))
         #expect(input.soundURLs.isEmpty)
-        #expect(input.silentSounds.map(\.id) == ["fx-riser-1"])
+        #expect(input.audio.filter { $0.sound?.builtIn != nil }.map(\.id) == ["fx-riser-1"])
     }
 }

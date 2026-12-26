@@ -7610,7 +7610,7 @@
       }
     },
     "clipEffectGeneratedSound": {
-      "description": "A sound the Mac makes from its kind and settings (schema v11). Rendered silent until package 6c plays it. durationSeconds equals settings.lengthSeconds.",
+      "description": "A sound the Mac makes from its kind and settings (schema v11), in every preview and export; Windows renders it silent. durationSeconds equals settings.lengthSeconds.",
       "type": "object",
       "additionalProperties": false,
       "required": [
