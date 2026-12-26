@@ -1,0 +1,23 @@
+{
+  "about": "Review 2 of the finished picture, finding D: a revision of a whole waiting turn, `revises` without an aimed change, is proposed on the project without that turn, as Undo would leave it, on the Mac and on Windows alike. A request adds `first` to the clip; a later request that aims at no change revises that turn with `revision`. 'proposed' are the clip's titles after the revision, 'kept' after Keep on the turn, 'undone' after Undo of the turn, each in time order.",
+  "project": "projects/clip-from-long-take.voxclip",
+  "clipId": "clip-2f1c",
+  "cases": [
+    {
+      "name": "aRevisedTitleOnTheSameWordsReplacesTheOldOne",
+      "first": [{ "kind": "motionTitle", "startWord": 9, "endWord": 12, "text": "Draft", "reason": "Name it." }],
+      "revision": [{ "kind": "motionTitle", "startWord": 9, "endWord": 12, "text": "Final", "reason": "Name it." }],
+      "proposed": ["Final"],
+      "kept": ["Final"],
+      "undone": []
+    },
+    {
+      "name": "aRevisedTitleOnOtherWordsReplacesTheOldOne",
+      "first": [{ "kind": "motionTitle", "startWord": 9, "endWord": 12, "text": "Draft", "reason": "Name it." }],
+      "revision": [{ "kind": "motionTitle", "startWord": 13, "endWord": 16, "text": "Final", "reason": "Name it." }],
+      "proposed": ["Final"],
+      "kept": ["Final"],
+      "undone": []
+    }
+  ]
+}

@@ -344,16 +344,30 @@ extension AgentChatSession {
             }
             let aim = bounded.turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
-            /// The project without the aimed change, where its revision is proposed. The tool runs on the snapshot's basis; the
-            /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
+            /// The project without the revised turn, or only its aimed change, where the revision is proposed, as on Windows
+            /// (review 2 of the finished picture, finding D): a whole-turn revision takes the turn's own title away instead of
+            /// adding a second one. The tool runs on the snapshot's basis; the proposal is then applied again on the live
+            /// project's, so a note or hand edit saved during the await survives.
             func revisionBasis(_ source: Project) throws -> Project {
-                guard let revision, let changeID = aim?.changeId else { return source }
-                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID),
+                guard let revision else { return source }
+                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: aim?.changeId),
                                                 pinned: pinnedTurnIDs)
-                // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it.
+                // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it,
+                // and one it doesn't name may go only without paid voice work.
                 if let timeline {
                     let existing = Set(basis.edits.clips.map(\.id))
                     let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
+                    let discarded = source.edits.clips.filter { !existing.contains($0.id) && !targets.contains($0.id) }
+                    if !discarded.isEmpty {
+                        let windows = StoryClips.lipsyncWindows(source)
+                        let words = windows.isEmpty ? [] : ProjectClock.build(source).words
+                        if discarded.contains(where: { clip in
+                            source.voiceLab.wholeClipRevoices?.contains { $0.clipId == clip.id } == true
+                                || StoryClips.times(clip, words: words).contains { span in windows.contains { StoryClips.overlaps(span, $0) } }
+                        }) {
+                            throw HarnessError.invalid("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.")
+                        }
+                    }
                     for (index, clip) in source.edits.clips.enumerated() where !existing.contains(clip.id) && targets.contains(clip.id) {
                         let previous = source.edits.clips[..<index].last { earlier in basis.edits.clips.contains { $0.id == earlier.id } }
                         let position = previous.flatMap { earlier in basis.edits.clips.firstIndex { $0.id == earlier.id } }.map { $0 + 1 } ?? 0
