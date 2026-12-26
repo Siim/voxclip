@@ -339,6 +339,45 @@ struct SceneCompositeTests {
         #expect(try prepared(PixelSize(width: 1080, height: 1080), off).sceneMadeFor.isEmpty, "switched off")
     }
 
+    /// Change one word of the page's text, one colour, one cut: only then does a group's key change (its data or its
+    /// frame count), and only the group it touches; captions, a corrected spoken word or a cut before the beats change
+    /// nothing; going back gives the first keys again, so Undo finds them in the cache.
+    @Test func onlyAWordAColourOrACutChangesTheKey() throws {
+        let golden = try Self.project()
+        func keys(_ project: Project) throws -> [[String]] {
+            let input = try #require(try Self.resolve(project))
+            return input.groups.map { [String(decoding: $0.data, as: UTF8.self), "\($0.frames.count)"] }
+        }
+        let first = try keys(golden)
+        #expect(first.count == 2)
+        func edited(_ change: (inout [String: JSONValue]) -> Void) throws -> Project {
+            guard case .object(var data) = try #require(golden.scenes[0].variant(for: .portrait)) else { throw CocoaError(.coderReadCorrupt) }
+            change(&data)
+            return try ProjectScenes.apply(.setVariant(clipId: "clip-main", shape: .portrait, data: .object(data)), to: golden).project
+        }
+        let word = try keys(edited { data in
+            guard case .array(var beats) = data["beats"], case .object(var intro) = beats[0] else { return }
+            intro["text"] = .string("WE DID IT"); beats[0] = .object(intro); data["beats"] = .array(beats)
+        })
+        #expect(word[0] != first[0] && word[1] == first[1], "a word: only its group")
+        let colour = try keys(edited { data in data["colors"] = .object(["text": .string("#ffffff"), "accent": .string("#ff5050")]) })
+        #expect(colour[0] != first[0] && colour[1] != first[1], "a colour both groups use: both")
+        var inside = golden
+        inside.edits.cutWordIds = ["w10"]
+        let cut = try keys(inside)
+        #expect(cut[0] == first[0] && cut[1] != first[1] && cut[1][1] != first[1][1], "a cut inside the chart: only the chart, shorter")
+        // (Cutting w1 would pull the opening beat's lead-in, 0.2 s before w2, past the clip's start: it is held inside the
+        // clip, so that beat really changes.)
+        var between = golden
+        between.edits.cutWordIds = ["w6"]
+        #expect(try keys(between) == first, "a cut between the beats moves the chart and draws nothing again")
+        var unrelated = golden
+        unrelated.edits.corrections["w3"] = "that"
+        unrelated.captions.position = CaptionPosition(x: 0.5, y: 0.3)
+        #expect(try keys(unrelated) == first, "a corrected spoken word and the captions' place change no graphics")
+        #expect(try keys(Self.project()) == first, "back where it was: the first keys, found in the cache")
+    }
+
     @Test func shapesByRatio() {
         #expect(SceneRenderInput.shape(of: PixelSize(width: 1080, height: 1350)) == .portraitFourFive)
         #expect(SceneRenderInput.shape(of: PixelSize(width: 720, height: 1280)) == .portrait)

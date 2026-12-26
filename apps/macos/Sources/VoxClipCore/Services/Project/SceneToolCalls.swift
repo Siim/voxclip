@@ -365,7 +365,7 @@ extension SceneTools {
                 guard let text = files[name] ?? stored[name].map({ String(decoding: $0, as: UTF8.self) }) else {
                     throw HarnessError.invalid("replace/\(offset)/file: no such text file in the page; read_scene lists them.")
                 }
-                files[name] = try SceneEdit.replace(text, find: item[ai: "find"].aiString ?? "", with: item[ai: "with"].aiString ?? "",
+                files[name] = try ScenePageEdit.replace(text, find: item[ai: "find"].aiString ?? "", with: item[ai: "with"].aiString ?? "",
                                                     at: "replace/\(offset)", file: name)
                 guard files[name]!.utf8.count <= SceneToolArguments.maximumFileBytes else { throw HarnessError.invalid("replace/\(offset): \(name) would be over 400 KB.") }
             }
@@ -373,7 +373,7 @@ extension SceneTools {
         for (offset, item) in (fields["set"]?.aiArray ?? []).enumerated() {
             let shape = item[ai: "shape"].aiString ?? ""
             guard let variant = scene.variants[shape] else { throw HarnessError.invalid("set/\(offset)/shape: the graphics have no \(shape) data.") }
-            scene.variants[shape] = try SceneEdit.set(item[ai: "value"], at: item[ai: "pointer"].aiString ?? "", in: variant,
+            scene.variants[shape] = try ScenePageEdit.set(item[ai: "value"], at: item[ai: "pointer"].aiString ?? "", in: variant,
                                                       path: "set/\(offset)", shape: shape)
         }
         if let beats = fields["beats"] { scene.beats = try self.beats(beats, clip: clip, project: project) }
@@ -383,8 +383,8 @@ extension SceneTools {
         // A changed page file checks everything again. Data, beats, pictures or captions check only the frames of the beats
         // they changed, without the pass that changes values one by one (lead, step 2): a new picture may show in any beat.
         let check: SceneDraft.Check = !files.isEmpty ? .everything
-            : .beats(!pictures.isEmpty || SceneEdit.dataOutsideBeatsChanged(present, scene) ? Set(scene.beats.map(\.id))
-                     : SceneEdit.changedBeats(present, scene))
+            : .beats(!pictures.isEmpty || ScenePageEdit.dataOutsideBeatsChanged(present, scene) ? Set(scene.beats.map(\.id))
+                     : ScenePageEdit.changedBeats(present, scene))
         guard files.isEmpty == false || !pictures.isEmpty || scene != present else {
             throw HarnessError.invalid("The edit changes nothing.")
         }

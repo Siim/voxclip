@@ -262,7 +262,7 @@ jobs:
   macos-e2e:
     name: macOS (Release CLI E2E)
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
 
@@ -297,8 +297,9 @@ jobs:
 
       - name: Canonical macOS CLI E2E (Release)
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
-        # Most of this step is compiling every test target in Release before the E2E filter runs (about 22 minutes on hosted runners).
-        timeout-minutes: 40
+        # Most of this step is compiling every test target in Release before the E2E filter runs: 34 minutes on a good hosted
+        # runner on 2026-12-26, and more than 40 on a slow one.
+        timeout-minutes: 65
         shell: bash
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared

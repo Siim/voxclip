@@ -49,9 +49,9 @@ public final class SceneFrames: @unchecked Sendable {
         leases = (keys.map { store.retain($0.value) }, masksLeases)
     }
 
-    static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
+    public static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
 
-    static func layer(_ layer: ProjectScene.Layer) -> SceneLayer {
+    public static func layer(_ layer: ProjectScene.Layer) -> SceneLayer {
         switch layer { case .under: .under; case .behind: .behind; case .front: .front }
     }
 
@@ -92,6 +92,25 @@ public final class SceneFrames: @unchecked Sendable {
         }
     }
 
+    /// Why the clip's graphics can't be in an export of `request`, in words, or nil when it has none or they can be
+    /// drawn (`voxclip-cli check`, doc/spec/scenes.md section 18): no variant for the export's shape, the helper, this
+    /// Mac's OK, the folder, a page that broke a limit here. Draws nothing.
+    public static func exportProblem(_ request: RenderRequest, helper: () throws -> URL = { try SceneHelper.locate() }) async -> String? {
+        guard request.scene != nil else {
+            let shapes = request.sceneMadeFor.map(\.rawValue).joined(separator: " and ")
+            return shapes.isEmpty ? nil : "This clip's graphics were made for \(shapes), so this export has none."
+        }
+        var export = request
+        export.forPreview = false
+        do {
+            guard let frames = try await make(export, helper: helper), let problem = frames.problem else { return nil }
+            return "This clip's graphics can't be drawn: \(problem)"
+        } catch {
+            let words = (error as? VoxClipError).flatMap { if case .exportFailed(let m) = $0 { m } else { nil } } ?? "\(error)"
+            return "This clip's graphics can't be drawn: \(words)"
+        }
+    }
+
     private static func make(_ input: SceneRenderInput, request: RenderRequest, helper locate: () throws -> URL) async throws -> SceneFrames {
         let helper: URL, identity: SceneHelperIdentity
         do { helper = try locate(); identity = try SceneHelperIdentity.of(helper) }
@@ -102,9 +121,11 @@ public final class SceneFrames: @unchecked Sendable {
                                recordings: [], timeline: request.timeline, speed: request.speedTiming, masksLeases: [], blocked: error.description)
         }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
-        var blocked: String?
-        if !assets.isAllowed(input.asset) { blocked = Self.needsOK }
-        else { do { _ = try assets.checkRemembered(input.asset) } catch let problem as SceneAssetProblem { blocked = problem.description } }
+        var blocked = input.problem
+        if blocked == nil {
+            if !assets.isAllowed(input.asset) { blocked = Self.needsOK }
+            else { do { _ = try assets.checkRemembered(input.asset) } catch let problem as SceneAssetProblem { blocked = problem.description } }
+        }
         // A group's key knows nothing of where the group lies in the clip (look change 1).
         let keys = input.groups.map { group in
             SceneFrameKey(asset: input.asset, data: group.data, width: input.width, height: input.height, fps: input.fps,
@@ -112,7 +133,8 @@ public final class SceneFrames: @unchecked Sendable {
         }
         let registry = CacheKeyRegistry.shared(cache: input.cache)
         var recordings: [Masked] = [], leases: [CacheKeyLease] = []
-        if input.layers.contains(where: { $0 != .front }) {
+        // A scene that can't be shown needs no masks.
+        if blocked == nil, input.layers.contains(where: { $0 != .front }) {
             let rate = request.timeline.sampleRate
             let sources: [(key: String?, url: URL, start: Double, end: Double)] = request.recordings.isEmpty
                 ? [(request.sourceContentKey, request.sourceURL, 0, .infinity)]
@@ -170,6 +192,7 @@ public final class SceneFrames: @unchecked Sendable {
         if let still, !input.shows(still) { progress?(1); return stats }
         let frames = still.map { [$0..<($0 + 1)] } ?? input.frames
         guard let helper else { throw VoxClipError.exportFailed(blocked ?? "The scene helper could not start.") }
+        if let problem = input.problem { throw VoxClipError.exportFailed(problem) }
         if let broken = problem, blocked == nil { throw VoxClipError.exportFailed(broken) }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         guard assets.isAllowed(input.asset) else { throw VoxClipError.exportFailed(Self.needsOK) }

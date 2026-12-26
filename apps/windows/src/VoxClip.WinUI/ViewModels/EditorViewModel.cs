@@ -1130,7 +1130,7 @@ public sealed partial class EditorViewModel : ObservableObject
             Transcript = sameSource ? next.Project.Transcript : project.Transcript,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
-            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
+            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, Scenes = next.Project.Scenes, ClipControls = restored.ClipControls,
             CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt,
             Extensions = RecordingLogChoice.Restore(project.Extensions, next.Project.Extensions) };
         if (thread is not null) project = ProjectSerialization.Framed(project);
@@ -1416,7 +1416,8 @@ public sealed partial class EditorViewModel : ObservableObject
             MotionCues = project.MotionCues.Where(cue => clipIds.Contains(cue.ClipID)).ToArray(),
             Music = VoxClip.Core.Domain.Music.MusicProject.Pruned(project.Music, clipIds),
             ClipEffects = VoxClip.Core.Domain.Effects.ClipEffects.Pruned(project.ClipEffects, clipIds),
-            ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds) };
+            ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds),
+            Scenes = VoxClip.Core.Domain.Scenes.ProjectScenes.Pruned(project.Scenes, clipIds) };
     }
 
     private void Refresh(bool previewAffected = true, bool editsChanged = true, bool transcriptLayoutAffected = true)

@@ -280,5 +280,6 @@ extension Project {
         clipControls = []
         captionTranslations = [] // Translations name the old words.
         contextDemo = nil // This explicit transcript replacement resets narration placement; Undo retains the prior Project.
+        scenes = [] // Their beats name the old words and their clips are gone.
     }
 }

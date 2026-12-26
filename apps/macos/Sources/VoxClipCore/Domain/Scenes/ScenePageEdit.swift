@@ -1,8 +1,9 @@
 import Foundation
 
-/// What `edit_scene` changes, applied to the project's present scene (scene plan package 5, decision 3): never to a copy
-/// the run kept, so a word or a place the creator changed by hand since stays.
-public enum SceneEdit {
+/// What `edit_scene` changes in a page, applied to the project's present scene (scene plan package 5, decision 3): never to
+/// a copy the run kept, so a word or a place the creator changed by hand since stays. The scene then goes into the project as
+/// a `SceneEdit`, like any change to a clip's graphics.
+public enum ScenePageEdit {
     /// `text` with `find` replaced by `with`; `find` must occur exactly once, byte for byte (overlapping places count).
     public static func replace(_ text: String, find: String, with: String, at path: String, file: String) throws -> String {
         let bytes = Array(text.utf8), needle = Array(find.utf8)

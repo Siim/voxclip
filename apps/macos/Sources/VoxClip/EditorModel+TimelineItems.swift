@@ -167,6 +167,10 @@ extension EditorModel {
         case .clip: kind = "Clip"; title = nil
         case .voice: kind = "AI voice"; title = nil
         case .contextDemo: kind = "Context demo"; title = nil
+        case .scene(let id):
+            // A beat of the clip's scene, drawn as titles are (doc/spec/scenes.md section 18).
+            kind = "Graphics"
+            title = ProjectScenes.scene(of: itemEditScope, in: project)?.beats.first { $0.id == id }?.name
         }
         let ranges: [TimeRange]
         if let partRange {

@@ -146,6 +146,7 @@
     <Compile Include="CutEdgeCarryTests.cs" />
     <Compile Include="CutEdgesEditorTests.cs" />
     <Compile Include="FootageUndoTests.cs" />
+    <Compile Include="SceneUndoTests.cs" />
     <Compile Include="WindowsSettingsCopyTests.cs" />
     <Compile Include="CacheUpkeepTests.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Services/StartupCheck.cs" Link="Services/StartupCheck.cs" />

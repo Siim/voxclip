@@ -430,6 +430,7 @@ extension HeavyMediaTests.PersonMaskTests {
         }
     }
 
+    #if DEBUG // The failing picture exists in debug builds only.
     /// Review 13: when Vision fails on a neighbour, the file is not made (no mask without its neighbour), and the
     /// error is reported.
     @Test func aNeighbourThatFailsIsAnError() async throws {
@@ -443,6 +444,7 @@ extension HeavyMediaTests.PersonMaskTests {
         try await masks.prepare([range(0, 1)])
         #expect(masks.mask(at: seconds(0.5)).frame != nil)
     }
+    #endif
 
     // MARK: Reading
 

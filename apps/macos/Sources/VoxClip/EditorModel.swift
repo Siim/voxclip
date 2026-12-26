@@ -122,6 +122,8 @@ enum ScrubEnd {
     var timelineKeyframeFocus: (id: TimelineItemID, time: Double)?
     var timelineAudioFieldFocusRequest = 0
     var timelineItemRefusal: String?
+    /// Why the last scene edit couldn't be made (`applySceneEdit`), for the scene's screens; nil after one that was.
+    var sceneEditRefusal: String?
     /// The last frame or word-boundary step of the playhead (, / . on the timeline): where it
     /// started and where it asked to go, so a key repeat steps on before the seek lands.
     @ObservationIgnored var timelineStep: (axis: TimelineAxis, from: Double, to: Double)?

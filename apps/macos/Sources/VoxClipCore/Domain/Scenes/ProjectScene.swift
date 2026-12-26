@@ -92,6 +92,34 @@ public enum ProjectScenes {
         }
     }
 
+    /// The largest whole number a variant's data may hold: the integers a double keeps exactly, the same for both readers.
+    /// 2^53 itself is refused, because a reader that parses numbers as doubles reads 2^53 + 1 as 2^53 (review 4b, 17).
+    public static let maximumWholeNumber = 9_007_199_254_740_991.0
+    /// How deep a variant's data may nest: the variant itself is level 1, each object or array inside it one more.
+    public static let maximumDepth = 32
+
+    /// Why both readers might not keep `value` exactly, in words, or nil: a number that is not finite, a whole number
+    /// beyond ±`maximumWholeNumber`, or objects and arrays nested deeper than `maximumDepth`.
+    public static func dataProblem(_ value: JSONValue, depth: Int = 1) -> String? {
+        switch value {
+        case .number(let number):
+            if !number.isFinite { return "expected a finite number" }
+            return number.rounded() == number && abs(number) > maximumWholeNumber ? "a whole number beyond ±9007199254740991" : nil
+        case .array(let items):
+            return depth > maximumDepth ? "nested deeper than 32 levels" : firstProblem(items, depth: depth + 1)
+        case .object(let fields):
+            return depth > maximumDepth ? "nested deeper than 32 levels" : firstProblem(fields.sorted { $0.key < $1.key }.map(\.value), depth: depth + 1)
+        case .string, .bool, .null:
+            return nil
+        }
+    }
+
+    /// Each value looked at once (a lazy `compactMap(...).first` asks twice per level, which doubles with each level).
+    private static func firstProblem(_ values: [JSONValue], depth: Int) -> String? {
+        for value in values { if let problem = dataProblem(value, depth: depth) { return problem } }
+        return nil
+    }
+
     /// The wire shape of `scenes` before decoding: exact keys and JSON types, the limits, and one scene per clip.
     static func validateWire(_ value: JSONValue) throws {
         func fail(_ reason: String, _ path: String) throws -> Never { try ProjectValidation.fail(reason, at: path) }
@@ -145,6 +173,7 @@ public enum ProjectScenes {
                 let at = "\(path)/variants/\(shape)"
                 guard case .object = data else { try fail("expected object", at) }
                 guard weight(data) <= maximumVariantWeight else { try fail("variant over 256 KB", at) }
+                if let problem = dataProblem(data) { try fail(problem, at) }
             }
         }
     }
@@ -157,6 +186,30 @@ public enum ProjectScenes {
         for (index, scene) in project.scenes.enumerated() where !clips.contains(scene.clipId) {
             throw VoxClipError.projectUnreadable("scenes/\(index)/clipId: no such clip")
         }
+    }
+
+    /// Why `data`, the scene's data for `shape`, doesn't go with its beats, in words with the shape and the id, or nil
+    /// (review 4b, 10): data that has `beats` needs one entry per beat of the scene, by id, no more and no fewer, or the
+    /// page would get no times for a beat (and hide the captions over nothing) or times for none.
+    public static func beatsProblem(_ scene: ProjectScene, shape: String, data: JSONValue) -> String? {
+        guard case .object(let fields) = data, let entries = fields["beats"] else { return nil }
+        guard case .array(let list) = entries else { return "The \(shape) data's beats are not a list." }
+        var seen = Set<String>()
+        for entry in list {
+            guard case .object(let beat) = entry, case .string(let id) = beat["id"] else { return "The \(shape) data has a beat without an id." }
+            guard scene.beats.contains(where: { $0.id == id }) else { return "The \(shape) data has a beat \u{201C}\(id)\u{201D} these graphics don't have." }
+            guard seen.insert(id).inserted else { return "The \(shape) data has the beat \u{201C}\(id)\u{201D} twice." }
+        }
+        if let missing = scene.beats.first(where: { !seen.contains($0.id) }) { return "The \(shape) data has no beat \u{201C}\(missing.id)\u{201D}." }
+        return nil
+    }
+
+    /// What editable timelines (FCPXML) and subtitle files say when a clip in them has graphics: they leave them out.
+    public static let leftOutNotice = "Graphics stay out of editable timelines and subtitles. Export a video to keep them."
+
+    /// `leftOutNotice` when any of `clipIDs` (nil: the full take) has a scene that is switched on, else nil.
+    public static func leftOut(_ project: Project, clipIDs: [String?]) -> String? {
+        clipIDs.contains { scene(of: $0, in: project)?.enabled == true } ? leftOutNotice : nil
     }
 
     /// The scene of `clipId`, if any.

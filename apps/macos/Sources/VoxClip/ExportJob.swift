@@ -175,7 +175,7 @@ import VoxClipMedia
             CaptionPropertyRow("Style", marker: "export.style") {
                 Picker("Caption style", selection: Binding(get: { model.activeCaptions.styleId }, set: { model.setStyle($0) })) { Text("Off").tag("off"); ForEach(model.app.styles, id: \.id) { Text($0.name).tag($0.id) } }.labelsHidden().accessibilityLabel("Caption style")
             }
-            Toggle("Also save .srt", isOn: binding(\.srt))
+            Toggle("Also save .srt", isOn: binding(\.srt)).help(model.graphicsLeftOutNotice(targets) ?? "")
             CaptionPropertyRow("Quality", marker: "export.quality") {
                 Picker("Quality", selection: binding(\.quality)) { Text("Standard").tag(ExportQuality.standard); Text("High").tag(ExportQuality.high) }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("Quality")
             }
@@ -203,7 +203,8 @@ import VoxClipMedia
             Button("Save editable timeline (.fcpxml)") { model.beginTimelineExport(selection) }
                 .disabled(reason != nil).help(reason ?? "Open in Final Cut Pro or DaVinci Resolve")
                 .accessibilityIdentifier("voxclip.export.fcpxml")
-            Text(reason ?? "Keep the timeline and any companion media together. It isn’t a video to share.")
+            Text(reason ?? ["Keep the timeline and any companion media together. It isn’t a video to share.", model.graphicsLeftOutNotice(targets)]
+                .compactMap { $0 }.joined(separator: " "))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }.task(id: selection) { await model.prepareTimelineExport(selection) }
             .onDisappear { job.timelinePreparation = nil }

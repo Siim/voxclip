@@ -105,6 +105,24 @@ import Testing
         #expect(throws: (any Error).self) { try ProjectJSON.decode(project(heaviest.length + 1)) }
     }
 
+    /// What both readers keep exactly (review 4b, 17): whole numbers within ±(2^53 − 1), fractions and 32 levels are read,
+    /// saved and read back the same; a number no double holds is refused, and so is an edit that would save 2^53.
+    @Test func theKeptVariantComesBackTheSame() throws {
+        let all = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/scenes/v11-cases.json")) as? [String: Any])
+        let kept = try #require(all["keptVariant"] as? [String: Any])
+        let pointer = try #require(kept["pointer"] as? String), value = try #require(kept["value"])
+        let data = try JSONSerialization.data(withJSONObject: Self.editing(try Self.golden(), Self.pointer(pointer), value))
+        let expected = try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: value))
+        let read = try ProjectJSON.decode(data)
+        #expect(read.scenes.first?.variant(for: .square) == expected)
+        #expect(try ProjectJSON.decode(JSONProjectStore.encodeForSave(read)).scenes.first?.variant(for: .square) == expected)
+        let tooBig = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "9007199254740991", with: "1e400")
+        #expect(throws: (any Error).self) { try ProjectJSON.decode(Data(tooBig.utf8)) }
+        for refused: JSONValue in [.object(["ref": .number(9_007_199_254_740_992)]), .object(["deep": (1...32).reduce(JSONValue.array([])) { inner, _ in .array([inner]) }])] {
+            #expect(throws: SceneEditRefusal.self) { try ProjectScenes.apply(.setVariant(clipId: "clip-main", shape: .square, data: refused), to: read) }
+        }
+    }
+
     @Test func weightCountsLikeCompactJSON() {
         let value: JSONValue = .object(["a": .array([.number(1), .bool(true), .bool(false), .null]), "é": .string("x")])
         // {"a":[8,4,5,4],"é":"x"}: 2 + (1+3 + 2+8+4+5+4+3) + 1 + (2+3 + 3)

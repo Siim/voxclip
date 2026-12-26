@@ -1582,6 +1582,7 @@ import VoxClipMedia
                 case .music: kind = "music"
                 case .contextDemo: kind = "context demo"
                 case .voice: kind = "voice"
+                case .scene: kind = "graphics"
                 }
                 return .init(kind: .laneItem, clipId: clipId, itemId: item.value, itemKind: kind)
             }

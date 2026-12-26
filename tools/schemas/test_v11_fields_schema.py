@@ -4,7 +4,7 @@
 Each case keeps some scene, generated-sound and v10 fields of the golden project and removes the rest. The schema admits the
 result at each version from the one the writer picks for it (`writes`) on, as both Cores' readers do: at v10 only when no v11
 field is left. The malformed scenes and sounds the schema can describe are outside it; the rest (one scene per clip, unique
-ids, the clip exists, the variant's weight) are runtime rules the Cores' tests replay."""
+ids, the clip exists, the variant's weight, its numbers and depth) are runtime rules the Cores' tests replay."""
 import copy
 import json
 import pathlib
@@ -22,6 +22,9 @@ CASES = json.loads((ROOT / "shared/fixtures/scenes/v11-cases.json").read_text())
 RUNTIME_ONLY = {
     "a second scene for one clip", "two scenes with one id", "a scene of a clip that does not exist", "a duplicate beat id",
     "a generated length other than the sound's",
+    # Every number and level of a variant's free-form data (review 4b, 17): the Cores walk it.
+    "a whole number past the integers a double keeps", "minus 2^53 in a variant", "2^53 inside a variant's beat",
+    "a variant nested 33 levels", "a huge whole number in a variant",
 }
 
 
@@ -83,6 +86,13 @@ class V11FieldsSchemaTests(unittest.TestCase):
         project = golden()
         parent, key = locate(project, heaviest["pointer"])
         parent[key] = {heaviest["key"]: heaviest["char"] * heaviest["length"]}
+        self.assertFalse(list(self.validator.iter_errors(project)))
+
+    def test_the_kept_variant_is_inside_the_schema(self):
+        kept = CASES["keptVariant"]
+        project = golden()
+        parent, key = locate(project, kept["pointer"])
+        parent[key] = copy.deepcopy(kept["value"])
         self.assertFalse(list(self.validator.iter_errors(project)))
 
 

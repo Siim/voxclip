@@ -421,6 +421,12 @@ public struct ClipSpeedTiming: Sendable, Equatable {
         }
     }
 
+    /// The timing an export of `clipID` renders with: its controls' speed and its speed-for-part effects on `timeline`.
+    public init(clip clipID: String?, in project: Project, timeline: RenderTimeline) {
+        self.init(speed: ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1, timeline: timeline,
+                  effects: ClipEffects.rendered(in: project, clipID: clipID))
+    }
+
     public init(speed: Double, timeline: RenderTimeline, effects: [ClipEffect]) {
         self.init(speed: speed, overrides: effects.compactMap { effect in
             guard effect.kind == .speedForPart, let rate = effect.rate else { return nil }

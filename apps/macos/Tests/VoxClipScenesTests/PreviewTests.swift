@@ -6,6 +6,8 @@ import VoxClipCore
 @testable import VoxClipMedia
 import VoxClipSceneClient
 
+// The drawer's log, its helpers' numbers and the controller's test hooks are in test builds only (DEBUG).
+#if DEBUG
 /// A scene in the preview (scene plan 4b, step 4): the player keeps it through every kind of update, says what it lacks,
 /// draws after edits go quiet and only while paused, the playhead first, and shows a paused frame as soon as it is drawn.
 /// The recording is the composite tests' (made from an approved generated photo).
@@ -165,6 +167,56 @@ import VoxClipSceneClient
         #expect(try await Self.until(10) { controller.sceneDrawer.helperPIDs.allSatisfy { !alive($0) } })
     }
 
+    /// Another colour draws new graphics and the old picture never shows again; going back (Undo) shows the first version
+    /// at once, from the cache: no drawing, no helper.
+    @Test func undoShowsTheFirstVersionAtOnceFromTheCache() async throws {
+        let data = try Self.data()
+        let first = try await SceneCompositeTests.request(layers: [.front], data: ["run": "undo"], dataFolder: data.root)
+        let red = try await SceneCompositeTests.request(layers: [.front], data: ["run": "undo", "colors": ["text": "#ff3030", "accent": "#5167fc"]],
+                                                         dataFolder: data.root)
+        var plainRequest = first
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 50)
+        plain.controller.close()
+        let (controller, _, _) = try await Self.paused(first, at: 50, quiet: .milliseconds(100))
+        defer { controller.close() }
+        let watch = States(controller)
+        defer { watch.stop() }
+        #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState)")
+        let drawn = try #require(try await Self.freshPicture(controller), "the drawn first version")
+        #expect(Self.differing(drawn, plain.picture, rows: 850..<900) > 1_000)
+        // The red title: a new item with nothing drawn for it yet, so the plain frame, never the white title.
+        controller.sceneDrawer.quiet = .seconds(2)
+        try await controller.update(red, debounce: .zero)
+        let waiting = try #require(try await Self.freshPicture(controller))
+        #expect(Self.differing(waiting, plain.picture, rows: 0..<960) < 50, "not the old picture")
+        #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState)")
+        let redTitle = try #require(try await Self.freshPicture(controller))
+        #expect(Self.differing(redTitle, drawn, rows: 850..<900) > 1_000, "the red title")
+        let (helpers, made, events) = (controller.sceneDrawer.helperPIDs.count, controller.sceneDrawer.log.count, watch.all.count)
+        // Undo: the first version again, shown at once from the cache.
+        controller.sceneDrawer.quiet = .milliseconds(100)
+        try await controller.update(first, debounce: .zero)
+        let back = try #require(try await Self.freshPicture(controller))
+        #expect(Self.differing(back, drawn, rows: 0..<960) < 50, "the first version, from the cache")
+        try await Task.sleep(for: .seconds(2))
+        #expect(controller.sceneState == .ready && !watch.all.dropFirst(events).contains { if case .drawing = $0 { true } else { false } },
+                "never drawing again: \(watch.all.dropFirst(events))")
+        #expect(controller.sceneDrawer.log.count == made && controller.sceneDrawer.helperPIDs.count == helpers,
+                "nothing drawn, no helper: \(controller.sceneDrawer.log)")
+    }
+
+    /// The paused picture composed afresh (the item's composition set again) and read through a new video output.
+    static func freshPicture(_ controller: PreviewPlayerController) async throws -> [UInt8]? {
+        let item = try #require(controller.player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        defer { item.remove(output) }
+        #expect(try await until(10) { item.status == .readyToPlay })
+        item.videoComposition = item.videoComposition?.mutableCopy() as? AVVideoComposition
+        return try await pausedPicture(output, controller)
+    }
+
     /// While the preview plays nothing is drawn; once it is paused the drawing goes on, and a helper that crashes is
     /// started once more.
     @Test func nothingIsDrawnWhilePlayingAndACrashIsSurvived() async throws {
@@ -208,6 +260,31 @@ import VoxClipSceneClient
         #expect(shown.problem == words)
         #expect(!shown.hidesCaptions(at: CMTime(value: 30, timescale: 30), size: CGSize(width: 540, height: 960)), "the captions come back")
         #expect(controller.sceneRecomposesForTest >= 1, "and the paused picture with them")
+    }
+
+    /// The scene's folder removed while the project is open (scene plan 4b, Prove): the next build of the preview says so
+    /// and gives the clip back, even with every frame in the cache, and shows the paused frame as without the scene.
+    @Test func removingTheFolderWhileOpenGivesTheClipBack() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], data: ["run": "folder-gone"], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 45)
+        plain.controller.close()
+        let (controller, output, _) = try await Self.paused(request, at: 45, quiet: .milliseconds(100))
+        defer { controller.close() }
+        #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
+        try FileManager.default.removeItem(at: SceneAssets(root: data.root.appendingPathComponent("Scenes")).folder(data.digest))
+        // An edit that builds the composition again (a cut, say) checks the folder.
+        try await controller.load(request)
+        let item = try #require(controller.player.currentItem)
+        item.add(output)
+        let words = "The scene's files are not on this Mac."
+        #expect(try await Self.until(10) { controller.sceneState == .unavailable(words) }, "\(controller.sceneState)")
+        try await controller.seek(to: 45.0 / 30, exact: true)
+        #expect(try await Self.pausedPicture(output, controller) == plain.picture, "the frame as without the scene")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.sceneDrawer.helperPIDs.count <= 1, "no helper for a scene that can't be shown: \(controller.sceneDrawer.log)")
     }
 
     /// With `behind`, the paused frame's mask is made right after its graphics, and the picture shows the words behind
@@ -261,3 +338,4 @@ import VoxClipSceneClient
         print("preview build after an edit (load \(SceneDrawTests.load())): " + lines.joined(separator: "; "))
     }
 }
+#endif

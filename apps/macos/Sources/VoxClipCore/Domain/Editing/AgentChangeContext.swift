@@ -56,7 +56,7 @@ public struct AgentChangeContext: Equatable, Sendable {
             case .part(let id):
                 guard let clipID else { return false }
                 prefix = [.key("edits"), .key("clips"), .member(clipID), .key("parts"), .member(id)]
-            case .contextDemo, .voice: return false
+            case .contextDemo, .voice, .scene: return false
             }
             return tokens.starts(with: prefix) || prefix.starts(with: tokens)
         }
