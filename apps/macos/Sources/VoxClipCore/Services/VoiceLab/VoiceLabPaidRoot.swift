@@ -48,6 +48,17 @@ package enum VoiceLabPaidRoot {
         return fd
     }
 
+    /// Opens the lock file `name` in `root`, creating it with mode 0600 when it is missing; -1 with `errno` set on failure.
+    /// While several writers create the same file, macOS can answer one of them ENOENT although `root` exists: the file is
+    /// there a moment later, so try again. A `root` that was really deleted still fails, after 100 tries.
+    package static func openLock(_ name: String, in root: Int32) -> Int32 {
+        for _ in 0..<100 {
+            let fd = Darwin.openat(root, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            if fd >= 0 || (errno != ENOENT && errno != EINTR) { return fd }
+        }
+        return -1
+    }
+
     /// Flushes through the drive's own write cache, which `fsync` alone does not (`man 2 fsync`). A volume that refuses
     /// `F_FULLFSYNC` with ENOTSUP or EINVAL falls back to `fsync`.
     package static func fullSync(_ fd: Int32) -> Bool {

@@ -313,7 +313,7 @@ enum VoiceLabAssetRecovery {
         return (record, Identity(info))
     }
     static func lock(_ root: Int32) throws -> Int32 {
-        let descriptor = openat(root, ".asset-write.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let descriptor = VoiceLabPaidRoot.openLock(".asset-write.lock", in: root)
         guard descriptor >= 0 else { throw VoiceLabAssetStoreError.unwritable("VoiceLab") }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else {
