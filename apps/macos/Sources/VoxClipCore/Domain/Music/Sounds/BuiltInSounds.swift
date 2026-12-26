@@ -114,6 +114,14 @@ package enum BuiltInSounds {
 
     package static func make(_ settings: SoundSettings) -> SynthesizedSound {
         let values = settings.clamped
+        let samples = samples(values)
+        return SynthesizedSound(settings: values, samples: samples, levels: SoundLevels.measure(samples))
+    }
+
+    /// The sound's samples alone, as `make` has them, without measuring its levels: a preview or export only mixes them
+    /// (package 6c, decision 4).
+    package static func samples(_ settings: SoundSettings) -> [Float] {
+        let values = settings.clamped
         let count = values.frames
         var noise = SplitMix64(seed: seed(values))
         let pitch = pow(2, values.pitchSemitones / 12)
@@ -205,7 +213,7 @@ package enum BuiltInSounds {
             samples[2 * index] = Float(left[index] * scale)
             samples[2 * index + 1] = Float(right[index] * scale)
         }
-        return SynthesizedSound(settings: values, samples: samples, levels: SoundLevels.measure(samples))
+        return samples
     }
 
     /// Equal-power pan, 1 per channel at the centre.

@@ -61,7 +61,7 @@ enum EffectAudio {
             #if DEBUG
             making.withLock { $0 }?(values)
             #endif
-            made[values] = BuiltInSounds.make(values).samples
+            made[values] = BuiltInSounds.samples(values)
         }
         return made
     }

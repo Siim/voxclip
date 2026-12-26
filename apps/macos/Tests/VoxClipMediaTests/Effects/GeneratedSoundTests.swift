@@ -166,6 +166,46 @@ import VoxClipCore
         let plain = try await CompositionBuilder(scratchRoot: root).build(EffectRenderTests.request(source, effects: []))
         #expect(plain.effectsTrack == nil && plain.effectsLease == nil)
     }
+
+    // MARK: Cost
+
+    /// What making a sound costs a preview (decision 4), measured: a 30 s riser made alone (the recipe's longest; a
+    /// project holds at most 10 s), and a preview's composition with a 10 s riser beside the same without it, each the
+    /// median of 7 runs after a warm-up, with the load. Runs with VOXCLIP_SOUND_COST=1; an optimized build expects the
+    /// 10 s riser to add at most 50 ms.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_SOUND_COST"] == "1"))
+    func whatALongRiserCostsAPreview() async throws {
+        func median(_ body: () async throws -> Void) async rethrows -> Double {
+            try await body()
+            var times: [Double] = []
+            for _ in 0..<7 {
+                let start = ContinuousClock.now
+                try await body()
+                let spent = ContinuousClock.now - start
+                times.append(Double(spent.components.seconds) + Double(spent.components.attoseconds) / 1e18)
+            }
+            return times.sorted()[3]
+        }
+        let root = try Self.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let thirty = SoundSettings(.riser, lengthSeconds: 30)
+        let made = await median { _ = BuiltInSounds.samples(thirty) }
+        let measured = await median { _ = BuiltInSounds.make(thirty) }
+        #expect(BuiltInSounds.samples(thirty) == BuiltInSounds.make(thirty).samples)
+        let source = try await NativeMediaFixtures.shared.file()
+        var plain = EffectRenderTests.request(source, effects: [])
+        var riser = EffectRenderTests.request(source, effects: [Self.generated("fx-riser", .riser, at: 0.1, seconds: 10)])
+        plain.forPreview = true; riser.forPreview = true
+        let without = try await median { _ = try await CompositionBuilder(scratchRoot: root).build(plain) }
+        let with = try await median { _ = try await CompositionBuilder(scratchRoot: root).build(riser) }
+        var load = [Double](repeating: 0, count: 3)
+        getloadavg(&load, 3)
+        print(String(format: "sound cost: a 30 s riser made in %.1f ms (%.1f ms with its levels measured); a preview built in %.1f ms without and %.1f ms with a 10 s riser (%+.1f ms); load %.0f %.0f %.0f",
+                     made * 1000, measured * 1000, without * 1000, with * 1000, (with - without) * 1000, load[0], load[1], load[2]))
+        #if !DEBUG
+        #expect(with - without <= 0.05)
+        #endif
+    }
 }
 
 #if DEBUG
