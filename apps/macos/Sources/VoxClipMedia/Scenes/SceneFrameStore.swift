@@ -13,6 +13,18 @@ public enum SceneStoredFrame: Sendable, Equatable {
     case pixels(x: Int, y: Int, width: Int, height: Int, bytes: Data)
 }
 
+/// What reading one frame of the cache found.
+public enum SceneFrameRead: Sendable, Equatable {
+    case frame(SceneStoredFrame)
+    /// Its chunk is not drawn.
+    case notDrawn
+    /// Its chunk was there but is not what was asked for, or damaged: it is removed, to be drawn again.
+    case damaged
+
+    /// The frame, or nil when there is none to show.
+    public var stored: SceneStoredFrame? { if case .frame(let frame) = self { frame } else { nil } }
+}
+
 /// The drawn frames of scenes (scene plan package 4b, decision 1): lossless and premultiplied, one file per 30 frames and
 /// layer, always written whole and never changed, like the person masks. Under `<cache>/scenes/<key>/`, where the key
 /// holds everything that changes a pixel (`SceneFrameKey`). Preview, stills and export only read it.
@@ -33,6 +45,8 @@ public final class SceneFrameStore: Sendable {
 
     public let root: URL
     public let codec: Codec
+    /// Writes a finished chunk's bytes to a new file (tests: a write that fails half way).
+    let writeFile: @Sendable (Data, URL) throws -> Void
     private let state = Mutex(State())
     private struct State {
         /// The most recently read chunk files, mapped.
@@ -44,9 +58,10 @@ public final class SceneFrameStore: Sendable {
 
     /// LZFSE by default: on the `graphics` test page it read a 1080x1920 layer faster than LZ4 (smaller files to map
     /// and fewer bytes to touch) and took 42 % of the room (doc/spec/scenes.md section 18).
-    public init(cache: URL, codec: Codec = .lzfse) {
+    public convenience init(cache: URL, codec: Codec = .lzfse) { self.init(cache: cache, codec: codec, writeFile: { try $0.write(to: $1) }) }
+    init(cache: URL, codec: Codec, writeFile: @escaping @Sendable (Data, URL) throws -> Void) {
         root = cache.appendingPathComponent(Self.folderName, isDirectory: true)
-        self.codec = codec
+        self.codec = codec; self.writeFile = writeFile
     }
     public convenience init(locations: DataLocations, codec: Codec = .lzfse) { self.init(cache: locations.cache, codec: codec) }
 
@@ -59,9 +74,10 @@ public final class SceneFrameStore: Sendable {
     /// The keys in use in this folder, shared with every other store of it in the process.
     public var keysInUse: CacheKeyRegistry { CacheKeyRegistry.shared(cache: root) }
 
-    /// Keeps `key` from eviction until the lease is released or dropped (a preview, a still or an export needs it).
-    public func retain(_ key: String) -> CacheKeyLease {
-        let lease = keysInUse.leaseNow(key)
+    /// Keeps `key` from eviction until the lease is released or dropped (a preview, a still or an export needs it). While
+    /// eviction is removing the key this waits until that is done, so the holder finds it whole or gone (review 4b, 14).
+    public func lease(_ key: String) async -> CacheKeyLease {
+        let lease = await keysInUse.lease(key)
         touch(key)
         return lease
     }
@@ -82,22 +98,23 @@ public final class SceneFrameStore: Sendable {
         FileManager.default.fileExists(atPath: file(key, layer, chunk: chunk).path)
     }
 
-    /// Frame `frame` of `layer`, or nil when its chunk is not drawn. A damaged file is removed, to be drawn again.
-    public func frame(_ key: String, _ layer: SceneLayer, _ frame: Int) -> SceneStoredFrame? {
-        guard frame >= 0 else { return nil }
-        let chunk = frame / Self.framesPerFile, url = file(key, layer, chunk: chunk)
-        guard let data = mapped(url) else { return nil }
-        do { return try SceneFrameChunk.read(data, frame: frame) }
+    /// Frame `frame` (of the key's group, 0 first) of `layer`. A file that is not the chunk asked for (its frames, size and
+    /// layer, review 4b, 13), or damaged, is removed, to be drawn again.
+    public func frame(_ key: SceneFrameKey, _ layer: SceneLayer, _ frame: Int) -> SceneFrameRead {
+        guard frame >= 0, frame < key.frameCount else { return .notDrawn }
+        let chunk = frame / Self.framesPerFile, url = file(key.value, layer, chunk: chunk)
+        guard let data = mapped(url) else { return .notDrawn }
+        do { return .frame(try SceneFrameChunk.read(data, frame: frame, expected: Self.expected(key, layer, chunk: chunk))) }
         catch {
             remove(url)
-            return nil
+            return .damaged
         }
     }
 
     /// The frame drawn into `buffer` (32BGRA of the chunk's size): zero outside its rectangle. False when not drawn.
     @discardableResult
-    public func decode(_ key: String, _ layer: SceneLayer, _ frame: Int, into buffer: CVPixelBuffer) -> Bool {
-        guard let stored = self.frame(key, layer, frame) else { return false }
+    public func decode(_ key: SceneFrameKey, _ layer: SceneLayer, _ frame: Int, into buffer: CVPixelBuffer) -> Bool {
+        guard let stored = self.frame(key, layer, frame).stored else { return false }
         return SceneFrameChunk.draw(stored, into: buffer)
     }
 
@@ -120,17 +137,28 @@ public final class SceneFrameStore: Sendable {
 
     // MARK: Writing
 
-    /// Writes one chunk whole: `encoded` are the chunk's frames in order (at most 30; frames not drawn are `.empty`).
-    /// Replaces nothing: a chunk that exists already stays as it is.
-    public func write(_ key: String, _ layer: SceneLayer, chunk: Int, width: Int, height: Int, encoded: [SceneFrameChunk.Encoded]) throws {
-        let url = file(key, layer, chunk: chunk)
+    /// What chunk `chunk` of `key`'s `layer` must say it is.
+    static func expected(_ key: SceneFrameKey, _ layer: SceneLayer, chunk: Int) -> SceneFrameChunk.Expected {
+        let first = chunk * framesPerFile
+        return .init(first: first, count: min(framesPerFile, key.frameCount - first), width: key.width, height: key.height, layer: layer)
+    }
+
+    /// Writes one chunk whole: `encoded` are the chunk's frames in order, every frame of it (30, fewer only at the group's
+    /// end; frames not drawn are `.empty`). Replaces nothing: a chunk that exists already stays as it is. A write that
+    /// fails leaves no file.
+    public func write(_ key: SceneFrameKey, _ layer: SceneLayer, chunk: Int, encoded: [SceneFrameChunk.Encoded]) throws {
+        let expected = Self.expected(key, layer, chunk: chunk)
+        guard chunk >= 0, expected.count > 0, encoded.count == expected.count else {
+            throw VoxClipError.exportFailed("A chunk of drawn graphics has \(encoded.count) frames, not \(max(0, expected.count)).")
+        }
+        let url = file(key.value, layer, chunk: chunk)
         let manager = FileManager.default
         if manager.fileExists(atPath: url.path) { return }
-        try manager.createDirectory(at: folder(key), withIntermediateDirectories: true)
-        let data = SceneFrameChunk.file(width: width, height: height, first: chunk * Self.framesPerFile, codec: codec, frames: encoded)
-        let temporary = folder(key).appendingPathComponent(".\(UUID().uuidString).partial")
-        try data.write(to: temporary)
+        try manager.createDirectory(at: folder(key.value), withIntermediateDirectories: true)
+        let data = SceneFrameChunk.file(expected, codec: codec, frames: encoded)
+        let temporary = folder(key.value).appendingPathComponent(".\(UUID().uuidString).partial")
         defer { try? manager.removeItem(at: temporary) }
+        try writeFile(data, temporary)
         // link(2) fails when the name exists, so a chunk is never changed once it is there.
         if link(temporary.path, url.path) != 0 && errno != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
@@ -202,16 +230,26 @@ public final class SceneFrameStore: Sendable {
 
 /// The chunk file: a header, one entry per frame, then the payloads.
 ///
-///     "VXSF", version u16 = 1, codec u16, width u32, height u32, first frame u32, count u32
+///     "VXSF", version u16 = 2, codec u16, width u32, height u32, first frame u32, count u32, layer u32, header tag 8 bytes
 ///     count × { x u16, y u16, width u16, height u16, offset u64, length u32, flags u32, tag 8 bytes }   (flags bit 0: stored raw)
 ///     payloads: the rectangle's rows, compressed
 ///
-/// All little endian. An empty frame has width 0. A frame's tag is the first 8 bytes of the SHA-256 of its entry's
-/// first 24 bytes and its payload, checked on every read: a damaged frame is never shown, and costs only what is read
-/// (a whole-file check made the first read of a 46 MB `under` chunk take about 100 ms).
+/// All little endian. The layer is its place in `SceneLayer.allCases`. An empty frame has width 0. The header's tag is
+/// the first 8 bytes of the SHA-256 of the 28 bytes before it; a frame's tag the first 8 bytes of the SHA-256 of its
+/// entry's first 24 bytes and its payload. Both are checked on every read, and the header must say the chunk asked for
+/// (`Expected`): a damaged or misplaced frame is never shown, and a read costs only what it reads (a whole-file check
+/// made the first read of a 46 MB `under` chunk take about 100 ms).
 public enum SceneFrameChunk {
     static let magic: [UInt8] = Array("VXSF".utf8)
-    static let headerBytes = 24, entryBytes = 32, tagBytes = 8
+    static let version = 2
+    static let headerBytes = 36, entryBytes = 32, tagBytes = 8
+
+    /// What a chunk must say it is: its first frame and count in the group, the size it was drawn at, and its layer.
+    public struct Expected: Sendable, Equatable {
+        public let first: Int, count: Int, width: Int, height: Int
+        public let layer: SceneLayer
+    }
+    static func code(_ layer: SceneLayer) -> Int { SceneLayer.allCases.firstIndex(of: layer)! }
 
     public struct Encoded: Sendable, Equatable {
         public let x: Int, y: Int, width: Int, height: Int
@@ -261,11 +299,12 @@ public enum SceneFrameChunk {
         return Encoded(x: left, y: top, width: w, height: h, payload: packed, raw: false)
     }
 
-    static func file(width: Int, height: Int, first: Int, codec: SceneFrameStore.Codec, frames: [Encoded]) -> Data {
+    static func file(_ chunk: Expected, codec: SceneFrameStore.Codec, frames: [Encoded]) -> Data {
         var data = Data(capacity: headerBytes + entryBytes * frames.count + frames.reduce(0) { $0 + $1.payload.count })
         func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-        data.append(contentsOf: magic); put(UInt16(1)); put(codec.rawValue)
-        put(UInt32(width)); put(UInt32(height)); put(UInt32(first)); put(UInt32(frames.count))
+        data.append(contentsOf: magic); put(UInt16(version)); put(codec.rawValue)
+        put(UInt32(chunk.width)); put(UInt32(chunk.height)); put(UInt32(chunk.first)); put(UInt32(frames.count)); put(UInt32(code(chunk.layer)))
+        data.append(contentsOf: data.withUnsafeBytes { tag(header: UnsafeRawBufferPointer(rebasing: $0[0..<(headerBytes - tagBytes)])) })
         var offset = UInt64(headerBytes + entryBytes * frames.count)
         for frame in frames {
             let start = data.count
@@ -280,6 +319,9 @@ public enum SceneFrameChunk {
         return data
     }
 
+    /// The first 8 bytes of the SHA-256 of a header's first 28 bytes.
+    static func tag(header: UnsafeRawBufferPointer) -> [UInt8] { Array(SHA256.hash(data: header).prefix(tagBytes)) }
+
     /// The first 8 bytes of the SHA-256 of an entry's first 24 bytes and its payload.
     static func tag(entry: UnsafeRawBufferPointer, payload: UnsafeRawBufferPointer) -> [UInt8] {
         var hash = SHA256()
@@ -288,8 +330,8 @@ public enum SceneFrameChunk {
         return Array(hash.finalize().prefix(tagBytes))
     }
 
-    /// Frame `frame` of a chunk file.
-    static func read(_ data: Data, frame: Int) throws -> SceneStoredFrame {
+    /// Frame `frame` of a chunk file that must be `expected`.
+    static func read(_ data: Data, frame: Int, expected: Expected) throws -> SceneStoredFrame {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> SceneStoredFrame in
             func u16(_ at: Int) throws -> Int { guard at + 2 <= bytes.count else { throw Damaged() }; return Int(UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: at, as: UInt16.self))) }
             func u32(_ at: Int) throws -> Int { guard at + 4 <= bytes.count else { throw Damaged() }; return Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: at, as: UInt32.self))) }
@@ -300,9 +342,13 @@ public enum SceneFrameChunk {
                 return Int(value)
             }
             let end = bytes.count
-            guard end >= headerBytes, Array(bytes[0..<4]) == magic, try u16(4) == 1,
+            guard end >= headerBytes, Array(bytes[0..<4]) == magic, try u16(4) == version,
+                  Array(bytes[(headerBytes - tagBytes)..<headerBytes]) == tag(header: UnsafeRawBufferPointer(rebasing: bytes[0..<(headerBytes - tagBytes)])),
                   let codec = SceneFrameStore.Codec(rawValue: UInt16(try u16(6))) else { throw Damaged() }
             let width = try u32(8), height = try u32(12), first = try u32(16), count = try u32(20)
+            // The chunk asked for, or nothing: another moment, size or layer is never read as this one.
+            guard width == expected.width, height == expected.height, first == expected.first, count == expected.count,
+                  try u32(24) == code(expected.layer) else { throw Damaged() }
             let index = frame - first
             guard index >= 0, index < count, count <= SceneFrameStore.framesPerFile, headerBytes + count * entryBytes <= end else { throw Damaged() }
             let at = headerBytes + index * entryBytes

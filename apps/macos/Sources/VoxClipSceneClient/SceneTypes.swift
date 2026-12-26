@@ -22,11 +22,14 @@ public struct SceneSpec: Sendable {
     public var layers: [SceneLayer]
     /// Offscreen web views drawing in parallel: 1 for preview, 2 to 4 for export.
     public var views: Int
+    /// The folder's digest this drawing may use (`ProjectScene.asset`), or nil for a folder nobody checked yet (the
+    /// checker's). The session reads the folder once and refuses, before a helper starts, when those bytes have another.
+    public var digest: String?
 
     public init(folder: URL, width: Int, height: Int, fps: Double = 30, frameCount: Int,
-                sceneJSON: Data? = nil, layers: [SceneLayer] = [.behind, .front], views: Int = 1) {
+                sceneJSON: Data? = nil, layers: [SceneLayer] = [.behind, .front], views: Int = 1, digest: String? = nil) {
         self.folder = folder; self.width = width; self.height = height; self.fps = fps; self.frameCount = frameCount
-        self.sceneJSON = sceneJSON; self.layers = layers; self.views = views
+        self.sceneJSON = sceneJSON; self.layers = layers; self.views = views; self.digest = digest
     }
 
     /// The four output sizes VoxClip exports.

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Synchronization
 import VoxClipCore
@@ -36,17 +35,7 @@ public struct SceneAssets: Sendable {
     /// with "." are skipped), sorted by path, each as its UTF-8 path, a zero byte, its length as 8 bytes little endian
     /// and its bytes. `scene.json` counts too.
     public static func digest(of folder: URL) throws -> String {
-        let read: SceneFolder
-        do { read = try SceneFolder.read(folder, limits: .standard) } catch let error as SceneError { throw SceneAssetProblem.invalid("\(error)") }
-        var files = read.files.map { ($0.path, $0.data) }
-        if let data = read.sceneJSON { files.append(("scene.json", data)) }
-        var hash = SHA256()
-        for (path, data) in files.sorted(by: { Array($0.0.utf8).lexicographicallyPrecedes(Array($1.0.utf8)) }) {
-            hash.update(data: Data(path.utf8)); hash.update(data: Data([0]))
-            withUnsafeBytes(of: UInt64(data.count).littleEndian) { hash.update(bufferPointer: $0) }
-            hash.update(data: data)
-        }
-        return SceneFrameKey.hex(hash.finalize())
+        do { return try SceneFolder.read(folder, limits: .standard).digest } catch let error as SceneError { throw SceneAssetProblem.invalid("\(error)") }
     }
 
     public func folder(_ digest: String) -> URL { root.appendingPathComponent(digest, isDirectory: true) }

@@ -31,6 +31,8 @@ public final class SceneFrames: @unchecked Sendable {
     private let leases: (frames: [CacheKeyLease], masks: [CacheKeyLease])
     /// Frames drawn alone for stills (look change 2), never written as chunks: the newest few, by rendered frame.
     private let loose = Mutex<(frames: [Int: [SceneLayer: SceneStoredFrame]], order: [Int])>(([:], []))
+    /// Told, from whichever thread read it (the compositor's among them), that a drawn chunk was damaged and is gone.
+    private let damaged = Mutex<(@Sendable () -> Void)?>(nil)
     static let looseFrames = 4
 
     /// A recording's masks and where its pictures sit on the project's source clock.
@@ -42,11 +44,12 @@ public final class SceneFrames: @unchecked Sendable {
     }
 
     private init(input: SceneRenderInput, store: SceneFrameStore, keys: [SceneFrameKey], forPreview: Bool, helper: URL?,
-                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, masksLeases: [CacheKeyLease], blocked: String? = nil) {
+                 recordings: [Masked], timeline: RenderTimeline, speed: ClipSpeedTiming, leases: (frames: [CacheKeyLease], masks: [CacheKeyLease]),
+                 blocked: String? = nil) {
         self.input = input; self.store = store; self.keys = keys; self.forPreview = forPreview; self.helper = helper; self.blocked = blocked
         self.recordings = recordings; self.timeline = timeline; self.speed = speed
         layers = input.layers.map(Self.layer)
-        leases = (keys.map { store.retain($0.value) }, masksLeases)
+        self.leases = leases
     }
 
     public static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
@@ -118,7 +121,7 @@ public final class SceneFrames: @unchecked Sendable {
             // A preview plays as without the scene and says why; an export fails here.
             guard request.forPreview else { throw VoxClipError.exportFailed(error.description) }
             return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: [], forPreview: true, helper: nil,
-                               recordings: [], timeline: request.timeline, speed: request.speedTiming, masksLeases: [], blocked: error.description)
+                               recordings: [], timeline: request.timeline, speed: request.speedTiming, leases: ([], []), blocked: error.description)
         }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         var blocked = input.problem
@@ -131,7 +134,10 @@ public final class SceneFrames: @unchecked Sendable {
             SceneFrameKey(asset: input.asset, data: group.data, width: input.width, height: input.height, fps: input.fps,
                           frameCount: group.frames.count, layers: input.layers.map(Self.layer), helper: identity)
         }
-        let registry = CacheKeyRegistry.shared(cache: input.cache)
+        let registry = CacheKeyRegistry.shared(cache: input.cache), store = SceneFrameStore(cache: input.cache)
+        // Each key is held before anything reads it: a key eviction is removing now is waited for, then found whole or gone.
+        var frameLeases: [CacheKeyLease] = []
+        for key in keys { frameLeases.append(await store.lease(key.value)) }
         var recordings: [Masked] = [], leases: [CacheKeyLease] = []
         // A scene that can't be shown needs no masks.
         if blocked == nil, input.layers.contains(where: { $0 != .front }) {
@@ -150,9 +156,9 @@ public final class SceneFrames: @unchecked Sendable {
                 recordings.append(Masked(key: contentKey, start: source.start, end: source.end, masks: masks))
             }
         }
-        return SceneFrames(input: input, store: SceneFrameStore(cache: input.cache), keys: keys, forPreview: request.forPreview,
-                           helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming, masksLeases: leases,
-                           blocked: blocked)
+        return SceneFrames(input: input, store: store, keys: keys, forPreview: request.forPreview,
+                           helper: helper, recordings: recordings, timeline: request.timeline, speed: request.speedTiming,
+                           leases: (frameLeases, leases), blocked: blocked)
     }
 
     /// Recordings' person masks as opened last, newest last: a preview is built again after every edit, and opening reads
@@ -351,11 +357,17 @@ public final class SceneFrames: @unchecked Sendable {
         case image(CIImage)
     }
 
+    /// `action` runs when a read finds a drawn chunk damaged (it is removed then): the preview's drawer draws it again
+    /// (review 4b, 14). From any thread; nil stops it.
+    func whenDamaged(_ action: (@Sendable () -> Void)?) { damaged.withLock { $0 = action } }
+
     /// One layer of frame `n` as a premultiplied picture over `output` (code values, no colour management), scaled from
     /// the size it was drawn at.
     func image(_ layer: SceneLayer, frame n: Int, output: CGSize) -> LayerImage {
         guard layers.contains(layer), let g = input.group(of: n), keys.indices.contains(g) else { return .none }
-        switch store.frame(keys[g].value, layer, n - input.groups[g].frames.lowerBound) ?? loose.withLock({ $0.frames[n]?[layer] }) {
+        let read = store.frame(keys[g], layer, n - input.groups[g].frames.lowerBound)
+        if read == .damaged, let action = damaged.withLock({ $0 }) { action() }
+        switch read.stored ?? loose.withLock({ $0.frames[n]?[layer] }) {
         case nil: return .missing
         case .empty?: return .none
         case .pixels(let x, let y, let w, let h, let bytes)?:

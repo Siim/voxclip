@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -12,6 +13,20 @@ package struct SceneFolder: Sendable {
     package var skipped: [String]
     package var skippedCount = 0
     package var totalBytes: Int { files.reduce(0) { $0 + $1.data.count } }
+
+    /// The folder's digest (`ProjectScene.asset`): the SHA-256 over its files and `scene.json`, sorted by UTF-8 path, each
+    /// as its path, a zero byte, its length as 8 bytes little endian, and its bytes. Of exactly the bytes read here.
+    package var digest: String {
+        var entries = files.map { ($0.path, $0.data) }
+        if let sceneJSON { entries.append(("scene.json", sceneJSON)) }
+        var hash = SHA256()
+        for (path, data) in entries.sorted(by: { Array($0.0.utf8).lexicographicallyPrecedes(Array($1.0.utf8)) }) {
+            hash.update(data: Data(path.utf8)); hash.update(data: Data([0]))
+            withUnsafeBytes(of: UInt64(data.count).littleEndian) { hash.update(bufferPointer: $0) }
+            hash.update(data: data)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 
     /// Types a scene may contain. Video and audio are refused: VoxClip draws the video, and a scene makes no sound.
     package static let types: [String: String] = [

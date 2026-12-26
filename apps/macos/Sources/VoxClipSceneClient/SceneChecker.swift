@@ -94,8 +94,7 @@ public enum SceneChecker {
         let data: [String: Any]
         do {
             try SceneSession.validate(spec)
-            let url = spec.folder, readData = spec.sceneJSON == nil, lim = limits.clamped
-            folder = try await offExecutor { try SceneFolder.read(url, limits: lim, readData: readData) }
+            folder = try await SceneSession.readFolder(spec, limits: limits.clamped)
             data = try JSONSerialization.jsonObject(with: Data(try SceneSession.data(spec, folder: folder).utf8)) as? [String: Any] ?? [:]
         } catch {
             add(.error, code(for: error), describe(error)); stop("the scene can't be opened"); return

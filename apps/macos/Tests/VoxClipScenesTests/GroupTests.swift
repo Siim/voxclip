@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import Synchronization
 import Testing
 import VoxClipCore
 @testable import VoxClipMedia
@@ -47,6 +48,29 @@ struct SceneGroupTests {
         return (data, digest)
     }
 
+    /// A scene holds its keys before anything reads them (review 4b, 14): while eviction is removing one, opening a
+    /// composition that needs it waits until that is done, so it finds the key whole or gone, never half removed.
+    @Test func openingASceneWaitsForAnEvictionOfItsKey() async throws {
+        let (data, digest) = try Self.dataFolder()
+        let project = try Self.project(asset: digest)
+        let key = try #require(try await Self.scene(project, data: data).keys.first).value
+        let registry = SceneFrameStore(cache: data.appendingPathComponent("Cache", isDirectory: true)).keysInUse
+        await registry.beginEviction()
+        #expect(registry.claim(key, unless: []))
+        let opened = Mutex(false)
+        let opening = Task {
+            let scene = try await Self.scene(project, data: data)
+            opened.withLock { $0 = true }
+            return scene
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(!opened.withLock { $0 }, "it waits while its key is being removed")
+        registry.endClaim()
+        registry.endEviction()
+        let scene = try await opening.value
+        #expect(scene.store.isRetained(key))
+    }
+
     @Test func aCutDrawsOnlyTheGroupItChanges() async throws {
         let (data, digest) = try Self.dataFolder()
         let project = try Self.project(asset: digest)
@@ -75,8 +99,8 @@ struct SceneGroupTests {
         var compared = 0
         for (group, key) in zip(kept.input.groups, kept.keys) {
             for frame in 0..<group.frames.count {
-                let a = kept.store.frame(key.value, .front, frame), b = new.store.frame(key.value, .front, frame)
-                #expect(a != nil && a == b, "group \(group.frames) frame \(frame)")
+                let a = kept.store.frame(key, .front, frame), b = new.store.frame(key, .front, frame)
+                #expect(a.stored != nil && a == b, "group \(group.frames) frame \(frame)")
                 compared += 1
             }
         }
