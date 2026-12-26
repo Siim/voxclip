@@ -116,6 +116,26 @@ import Testing
         #expect(Self.close(try Self.beats(Self.project()), [("intro", 0.3, 2.3), ("chart", 4.0, 6.5)]))
     }
 
+    /// The pictures the masks are made for are the ones the compositor shows (second review, G): one revoiced 0–6 s piece
+    /// played in 4 s with its video cut from 1 s to 3 s. Rendered 2.2–2.4 s (frames 66 to 71) shows source 4.2–4.4 s
+    /// through the timeline's `sourceTime`, as the compositor finds it, not 3.3–3.6 s across the uncut piece.
+    @Test func theMasksPicturesAreTheOnesTheCompositorShows() throws {
+        let piece = VoiceLabOutputPiece(kind: .synth, sourceStartSample: 0, sourceEndSample: 288_000, outputStartSample: 0,
+                                        outputEndSample: 192_000, segmentId: "s", assetId: "a", audio: nil)
+        var plan = VoiceLabOutputPlan(sampleRate: 48_000, totalSourceSamples: 288_000, pieces: [piece], captions: [], scope: .full)
+        plan.videoCuts["s"] = [VoiceLabVideoCut(startSample: 48_000, endSample: 144_000)]
+        let timeline = RenderTimeline.voiceLab(plan)
+        let root = URL(fileURLWithPath: "/data")
+        let input = SceneRenderInput(sceneId: "scene", asset: String(repeating: "a", count: 64), folder: root, cache: root, layers: [.behind],
+                                     shape: .portrait, beats: [SceneBeatTime(id: "b", start: 2.2, end: 2.4)],
+                                     groups: [SceneGroup(frames: 66..<72, beats: [SceneBeatTime(id: "b", start: 0, end: 0.2)], data: Data("{}".utf8))],
+                                     fps: 30, frameCount: 120, width: 1080, height: 1920, captions: .shown)
+        let ranges = input.sourceRanges(timeline: timeline, speed: ClipSpeedTiming(speed: 1))
+        #expect(ranges.count == 1 && abs((ranges.first?.lowerBound ?? 0) - 4.2) < 1e-6 && abs((ranges.first?.upperBound ?? 0) - 4.4) < 1e-6,
+                "\(ranges)")
+        for n in 66..<72 { #expect(ranges.contains { $0.contains(timeline.sourceTime(Double(n) / 30)) }, "frame \(n)") }
+    }
+
     static func fields(_ group: SceneGroup) -> [String: JSONValue] {
         guard case .object(let fields) = try? JSONDecoder().decode(JSONValue.self, from: group.data) else { return [:] }
         return fields

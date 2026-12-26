@@ -356,7 +356,7 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         guard under != nil || behind != nil else { return image }
         let layer = [under, behind].compactMap { $0 }.reduce(CIImage.empty()) { $1.composited(over: $0) }
         let shown: CIImage
-        switch try scene.person(at: framed.sourceTime) {
+        switch try scene.person(atEdited: framed.editedTime) {
         case .notMade:
             scene.noteLacking(n)
             return image
