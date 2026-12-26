@@ -117,16 +117,23 @@ import AppKit
         #expect(took >= 4.9, "stopped after \(took) s: earlier than 5 s of processor time is possible")
     }
 
-    /// A ready that never resolves uses no processor time: the wall-clock backstop (6x ready) ends it.
-    /// The limit is lowered to keep it short, but not under what opening a page costs a hosted runner (more than 0.4 s).
+    /// A ready that never resolves uses no processor time: the wall-clock backstop (6x ready) ends it. The limit is
+    /// lowered to keep it short, to three times what opening a page costs here: the web process's own start counts, more
+    /// than a second on a hosted runner, a fifth of one on a fast Mac.
     @Test func readyThatNeverResolvesTimesOut() async throws {
-        var l = SceneLimits.standard; l.ready = .seconds(1)
+        let normal = try await runaway("wait")
+        let cost = normal.core.readyCPUUsed ?? 0
+        await normal.close()
+        let ready = max(1, Int((3 * cost).rounded(.up)))
+        print("opening a page used \(cost) s of processor time (load \(loadAverage())); ready limit \(ready) s")
+        try #require(ready < 10, "opening a page alone comes near the app's own limit of 10 s")
+        var l = SceneLimits.standard; l.ready = .seconds(ready)
         let t0 = Date()
-        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: 6)) {
+        await #expect(throws: SceneError.stalled(phase: "ready", frame: nil, seconds: Double(6 * ready))) {
             _ = try await SceneSession.open(SceneSpec(folder: Fixture.page("never"), width: 1080, height: 1920, frameCount: 1, layers: [.front]),
                                             helper: Fixture.helper, limits: l)
         }
-        #expect(Date().timeIntervalSince(t0) < 9)
+        #expect(Date().timeIntervalSince(t0) < Double(6 * ready) + 3)
     }
 
     /// The helper crashes in the middle of an export; the next session starts clean.
