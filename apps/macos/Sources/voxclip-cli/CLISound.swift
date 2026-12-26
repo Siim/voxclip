@@ -14,7 +14,7 @@ struct SoundAdd: AsyncParsableCommand {
         discussion: """
         --align start starts the sound where the word starts; --align end ends it there as the clip plays, its cuts and its \
         speed included, so a riser leads into the word. The sound plays its own length and its item on the timeline is at \
-        least 0.05 s.
+        least 0.05 s. As in the app, a sound may run past the clip's end: the export ends it with the clip.
         """)
     @Option(help: "The project file.") var project: String
     @Option(help: "The clip: its number in the project's clip list (1 is the first) or its ID.") var clip: String
