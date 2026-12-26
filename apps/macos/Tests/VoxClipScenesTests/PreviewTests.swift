@@ -449,14 +449,17 @@ import VoxClipSceneClient
         #expect(titled, "the paused picture gets its graphic: \(controller.sceneDrawer.log)")
     }
 
-    /// An exact seek counts the frame it lands on (second review, I): 0.999996 s is sample 48,000 at 48 kHz, so the
-    /// drawer is told frame 30, not frame 29 of the unrounded time.
+    /// An exact seek tells the drawer the frame the player shows (second review, I): the frame of the whole sample it
+    /// seeks to. CMTime keeps 0.999996 s as sample 47,999 (it cuts, it doesn't round), so the player and the drawer are
+    /// both on frame 29, as they were before; the review's frame 30 assumed rounding.
     @Test func anExactSeekCountsTheFrameItLandsOn() async throws {
         let request = try await SceneCompositeTests.request(layers: [.front], dataFolder: try Self.data().root)
         let (controller, _, _) = try await Self.paused(request, at: 10)
         defer { controller.close() }
         try await controller.seek(to: 0.999996, exact: true)
-        #expect(controller.sceneDrawer.paused == 30, "\(String(describing: controller.sceneDrawer.paused))")
+        let shown = RenderFrames.frame(at: controller.player.currentTime().seconds, fps: 30, count: request.frameCount)
+        #expect(controller.sceneDrawer.paused == shown && shown == 29,
+                "drawer \(String(describing: controller.sceneDrawer.paused)), player \(shown)")
     }
 
     /// What a scene adds to building the preview's composition after an edit, with and without `under`/`behind` (whose

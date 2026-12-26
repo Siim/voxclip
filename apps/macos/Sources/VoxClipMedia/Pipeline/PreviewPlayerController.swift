@@ -251,8 +251,8 @@ final class LeasedPlayerItem: AVPlayerItem {
         guard finished, current == seekRevision, player.currentItem === item, !Task.isCancelled else { return false }
         self.editedTime = time
         continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
-        // The picture is where the player landed (review 4b, 12): an exact seek on the whole sample it was given (second
-        // review, I: 0.999996 s is sample 48,000, frame 30), a tolerant one where the player stopped.
+        // The picture is where the player landed (review 4b, 12): an exact seek on the whole sample it was given (CMTime
+        // cuts 0.999996 s to sample 47,999, frame 29, the frame the player shows), a tolerant one where the player stopped.
         if player.rate == 0 { sceneDrawer.pause(at: Self.renderedFrame(exact ? landing.seconds : player.currentTime().seconds, request)) }
         return true
     }
