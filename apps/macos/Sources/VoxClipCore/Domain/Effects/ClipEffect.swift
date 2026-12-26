@@ -147,6 +147,11 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
             return sound
         }
 
+        /// The longest a timeline item of this sound may be from where the sound starts: its own length, and for a sound
+        /// VoxClip makes at least the shortest item (package 6c: a 0.01 s tick lies in a 0.05 s item and plays its own
+        /// length from the start).
+        public var itemSeconds: Double { source == .generated ? max(durationSeconds, ClipEffect.shortestSoundItemSeconds) : durationSeconds }
+
         /// The values a generated sound is made from (`BuiltInSounds.make`); nil for a file.
         package var builtIn: SoundSettings? {
             guard source == .generated, let kind, let settings, let sound = BuiltInSound(rawValue: kind.rawValue) else { return nil }
@@ -245,6 +250,8 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
     public static let maximumSeconds = 600.0
     public static let maximumFreezeSeconds = 5.0
     public static let maximumSoundSeconds = 10.0
+    /// The shortest a sound's timeline item may be.
+    public static let shortestSoundItemSeconds = 0.05
     public static let maximumWords = 200
     public static let maximumTitleScalars = 80
     public static let maximumStickerScalars = 16
@@ -491,8 +498,8 @@ public enum ClipEffects {
             if timelineEdits {
                 let offset = effect.mediaOffsetSeconds ?? 0
                 let tolerance = min(1e-9, effect.end.ulp)
-                try require(offset >= 0 && offset < sound.durationSeconds && length >= 0.05 - tolerance
-                            && length <= sound.durationSeconds - offset + tolerance, "sound range")
+                try require(offset >= 0 && offset < sound.durationSeconds && length >= ClipEffect.shortestSoundItemSeconds - tolerance
+                            && length <= sound.itemSeconds - offset + tolerance, "sound range")
             } else {
                 try require(abs(length - sound.durationSeconds) < 1e-6, "sound range")
             }

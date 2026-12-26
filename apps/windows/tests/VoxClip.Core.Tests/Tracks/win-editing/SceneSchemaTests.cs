@@ -96,6 +96,22 @@ public sealed class SceneSchemaTests
         }
     }
 
+    /// <summary>Both readers read each accepted edit (a tick in the shortest timeline item, package 6c).</summary>
+    [Fact]
+    public void AcceptedScenesAndSoundsAreRead()
+    {
+        var cases = Vectors()["accepted"]!["cases"]!.AsArray();
+        Assert.NotEmpty(cases);
+        foreach (var vector in cases)
+        {
+            var document = JsonNode.Parse(Golden())!;
+            foreach (var pointer in vector!["remove"]!.AsArray().Select(item => item!.GetValue<string>())) Edit(document, pointer, null);
+            foreach (var (pointer, value) in vector["set"]!.AsObject()) Edit(document, pointer, value!.DeepClone());
+            var exception = Record.Exception(() => ProjectSerialization.Deserialize(document.ToJsonString()));
+            Assert.True(exception is null, $"{vector["name"]!.GetValue<string>()}: {exception?.Message}");
+        }
+    }
+
     [Fact]
     public void TheHeaviestVariantIsReadAndOneMoreCharacterIsNot()
     {

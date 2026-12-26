@@ -198,7 +198,7 @@ internal sealed record TimelineEntry(TimelineItemId Id, string Kind, TimelineLan
             };
             result.Add(new(new(TimelineItemType.Effect, effect.Id), effect.Kind, lane, new(effect.Start, effect.End),
                 effect.Kind == "sound", effect.ClipId == scope && effect.Kind is not ("bleep" or "mute"),
-                effect.MediaOffsetSeconds, effect.Sound?.DurationSeconds, effect.GainPoints));
+                effect.MediaOffsetSeconds, effect.Sound?.ItemSeconds, effect.GainPoints));
         }
         foreach (var footage in (project.Media.Footage ?? []).Where(value => value.ClipId == scope))
         {

@@ -248,7 +248,9 @@ public static class ClipEffects
             {
                 var offset = effect.TryGetProperty("mediaOffsetSeconds", out var mediaOffset) ? mediaOffset.GetDouble() : 0;
                 var tolerance = Math.Min(1e-9, Math.BitIncrement(end) - end);
-                Require(offset >= 0 && offset < duration && length >= 0.05 - tolerance && length <= duration - offset + tolerance);
+                // A sound VoxClip makes may be shorter than the shortest item: it lies in a 0.05 s item (package 6c).
+                var item = sound.GetProperty("source").GetString() == "generated" ? Math.Max(duration, 0.05) : duration;
+                Require(offset >= 0 && offset < duration && length >= 0.05 - tolerance && length <= item - offset + tolerance);
             }
             else Require(Math.Abs(length - duration) < 1e-6);
             if (sound.GetProperty("source").GetString() == "bundled")

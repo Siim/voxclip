@@ -22,6 +22,10 @@ public readonly record struct ClipEffectTrackSample(double T, ClipEffectRect Rec
 /// v11) a sound the Mac makes from its kind and settings, which renders silent here.</summary>
 public sealed record ClipEffectSound(string Source, string? Id, string? File, double DurationSeconds)
 {
+    /// <summary>The longest a timeline item of this sound may be from where the sound starts: its own length, and for a sound
+    /// the Mac makes at least the shortest item, 0.05 s (a 0.01 s tick lies in a 0.05 s item).</summary>
+    public double ItemSeconds => Source == "generated" ? Math.Max(DurationSeconds, 0.05) : DurationSeconds;
+
     /// <summary>A generated sound's kind (hit, riser, whoosh, tick, pop, chime); null otherwise.</summary>
     public string? Kind { get; init; }
     /// <summary>Display title for the sound.</summary>

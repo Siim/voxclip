@@ -90,6 +90,23 @@ import Testing
         }
     }
 
+    /// Both readers read each accepted edit (a tick in the shortest timeline item, package 6c), and save it unchanged.
+    @Test func acceptedScenesAndSoundsAreRead() throws {
+        let all = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/scenes/v11-cases.json")) as? [String: Any])
+        let cases = try #require((all["accepted"] as? [String: Any])?["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for vector in cases {
+            var document: Any = try Self.golden()
+            for path in vector["remove"] as? [String] ?? [] { document = Self.editing(document, Self.pointer(path), nil) }
+            for (path, value) in vector["set"] as? [String: Any] ?? [:] { document = Self.editing(document, Self.pointer(path), value) }
+            let data = try JSONSerialization.data(withJSONObject: document)
+            #expect(throws: Never.self, "\(vector["name"] ?? "")") {
+                let read = try ProjectJSON.decode(data)
+                #expect(try ProjectJSON.decode(ProjectJSON.encode(read)) == read)
+            }
+        }
+    }
+
     /// A variant weighs at most 262,144 (`ProjectScenes.weight`, UTF-8 bytes): the limit is read and saved, one more
     /// two-byte character is refused.
     @Test func theHeaviestVariantIsReadAndOneMoreCharacterIsNot() throws {
