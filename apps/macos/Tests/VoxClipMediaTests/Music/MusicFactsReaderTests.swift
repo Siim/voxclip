@@ -31,7 +31,9 @@ import VoxClipTestSupport
         let url = scratch.file("drop.\(format.fileExtension)")
         try SyntheticFiles.write(Self.dropTrack, to: url, format: format)
         let facts = try await facts(url)
-        #expect(abs(facts.durationSeconds - 32) <= 0.05, "\(format) duration \(facts.durationSeconds)")
+        // macOS 26 hands out the last FLAC block whole (4,608 frames), so a file of ours is up to a block longer there.
+        let tolerance = format == .flac ? 4_608.0 / 48_000 : 0.05
+        #expect(abs(facts.durationSeconds - 32) <= tolerance, "\(format) duration \(facts.durationSeconds)")
         #expect(facts.cutOff == nil, "\(format)")
         #expect(facts.sha256 == (try Self.sha256(url)))
         #expect(facts.frames > 0 && abs(Double(facts.frames) / 48_000 - facts.durationSeconds) <= 0.001)
