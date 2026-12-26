@@ -540,4 +540,30 @@ import VoxClipTestSupport
             #expect(again != id, "\(again) is the undone page's id")
         }
     }
+
+    /// Review 5, cause 3 (later point 4): a quick edit that removes a beat or reorders the beats checks every beat left,
+    /// never "nothing drawn changed": the groups the page is drawn in, or the order a page reads its beats in, changed.
+    @Test func removedOrReorderedBeatsAreAChange() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let project = try SceneToolCallTests.project(), host = PageHost()
+            func beatsData(_ ids: [String], shape: String) throws -> JSONValue {
+                let all = try #require(project.scenes[0].variants[shape]?[ai: "beats"].aiArray)
+                return .array(ids.compactMap { id in all.first { $0[ai: "id"].aiString == id } })
+            }
+            func beats(_ ids: [String]) -> JSONValue {
+                .array(ids.compactMap { id in project.scenes[0].beats.first { $0.id == id } }.map { beat in
+                    .object(["id": .string(beat.id), "name": .string(beat.name), "firstWordId": .string(beat.firstWordId),
+                             "lastWordId": .string(beat.lastWordId), "startOffset": .number(beat.startOffset), "endOffset": .number(beat.endOffset)])
+                })
+            }
+            for (name, ids) in [("a removed beat", ["intro"]), ("reordered beats", ["chart", "intro"])] {
+                let arguments: JSONValue = .object(["clipId": .string("clip-main"), "beats": beats(ids),
+                                                    "set": .array(try ["9:16", "16:9"].map { shape in
+                                                        .object(["shape": .string(shape), "pointer": .string("/beats"), "value": try beatsData(ids, shape: shape)])
+                                                    })])
+                _ = try await SceneTools.call(.editScene, arguments: arguments, project: project, shared: SharedResources.locate(), host: host.host)
+                #expect(host.drafts.withLock { $0.last?.check } == .beats(Set(ids)), "\(name)")
+            }
+        }
+    }
 }

@@ -66,6 +66,17 @@ public enum ScenePageEdit {
         return changed
     }
 
+    /// Whether a beat of `old` is gone from `new`, or the beats or any shape's beat data come in another order (review 5,
+    /// cause 3): the groups the page is drawn in, or the order it reads its beats in, changed, so every beat is a change.
+    public static func beatsRemovedOrReordered(_ old: ProjectScene, _ new: ProjectScene) -> Bool {
+        func changed(_ before: [String], _ after: [String]) -> Bool {
+            before.contains { !after.contains($0) } || after.filter(before.contains) != before
+        }
+        func ids(_ variant: JSONValue?) -> [String] { (variant?[ai: "beats"].aiArray ?? []).compactMap { $0[ai: "id"].aiString } }
+        return changed(old.beats.map(\.id), new.beats.map(\.id))
+            || Set(old.variants.keys).union(new.variants.keys).contains { changed(ids(old.variants[$0]), ids(new.variants[$0])) }
+    }
+
     /// Whether `old` and `new` differ outside their beats in any shape's data: such a value can show in every beat.
     public static func dataOutsideBeatsChanged(_ old: ProjectScene, _ new: ProjectScene) -> Bool {
         func outside(_ scene: ProjectScene) -> [String: JSONValue] {

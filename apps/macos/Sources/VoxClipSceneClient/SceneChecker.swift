@@ -9,6 +9,8 @@ public struct SceneCheckFinding: Sendable, Codable, Equatable {
     public var code: String
     public var message: String
     public var frame: Int?
+    /// The scene.json value an `unusedValue` finding is about, as its path ("colors.accent", "beats[0].text").
+    public var path: String? = nil
 }
 
 public struct SceneCheckReport: Sendable, Codable {
@@ -59,8 +61,10 @@ public struct SceneCheckOptions: Sendable {
     public var minTextFraction = 0.025
     /// Pause before the second capture of a frame (0 to 2000 ms); a page that draws later than `seek` shows up as a difference.
     public var settleMs = 300
-    /// The frames to check in place of the spread ones (an edit that changed only some beats); nil: spread them.
+    /// The frames to check in place of the spread ones (an edit that changed only some beats); nil: spread them. At most
+    /// `maxFrames` are checked.
     public var frames: [Int]?
+    public static let maxFrames = 48
     public init() {}
 
     var valid: SceneCheckOptions {
@@ -69,7 +73,7 @@ public struct SceneCheckOptions: Sendable {
         o.maxValues = max(0, min(40, maxValues))
         o.minTextFraction = minTextFraction.isFinite ? max(0, min(0.2, minTextFraction)) : 0.025
         o.settleMs = max(0, min(2000, settleMs))
-        o.frames = frames.map { Array($0.prefix(48)) }
+        o.frames = frames.map { Array($0.prefix(Self.maxFrames)) }
         return o
     }
 }
@@ -100,8 +104,10 @@ public enum SceneChecker {
     }
 
     private static func run(_ spec: SceneSpec, helper: URL, options: SceneCheckOptions, limits: SceneLimits, into r: inout SceneCheckReport) async {
-        func add(_ s: SceneCheckFinding.Severity, _ code: String, _ msg: String, frame: Int? = nil) {
-            if !r.findings.contains(where: { $0.code == code && $0.message == msg }) { r.findings.append(SceneCheckFinding(severity: s, code: code, message: msg, frame: frame)) }
+        func add(_ s: SceneCheckFinding.Severity, _ code: String, _ msg: String, frame: Int? = nil, path: String? = nil) {
+            if !r.findings.contains(where: { $0.code == code && $0.message == msg }) {
+                r.findings.append(SceneCheckFinding(severity: s, code: code, message: msg, frame: frame, path: path))
+            }
         }
         func stop(_ why: String) { r.stoppedBecause = r.stoppedBecause ?? why }
 
@@ -199,7 +205,7 @@ public enum SceneChecker {
                 if (probe.dom["running"] as? Int ?? 0) > 0 {
                     add(.error, "forbidden.cssAnimation", "At frame \(n), CSS animations or transitions are running. They follow the clock, not the frame number; compute every value from the frame in seek(frame).", frame: n)
                 }
-                if let c = probe.counters { mergeCounters(c, add: add) }
+                if let c = probe.counters { mergeCounters(c) { add($0, $1, $2, frame: $3) } }
                 for u in probe.refused { add(.error, "missingFile", "The page asked for \(q(Self.folderPath(u))), which is not a file in the scene folder.") }
                 for d in probe.denied { add(.error, "navigation", "The page tried to leave or open something: \(q(d)).") }
                 for v in (probe.dom["violations"] as? [String] ?? []) { add(.error, "blocked", "The page tried to load something that isn't allowed (\(q(v))). A scene can only use files in its own folder.") }
@@ -245,7 +251,7 @@ public enum SceneChecker {
                     r.valuesChecked += 1
                     trying = nil
                     if !differs {
-                        add(.error, "unusedValue", "Changing \(q(leaf.path)) in scene.json (\(leaf.display)) made no difference in frames \(candidates.map(String.init).joined(separator: ", ")). If the page should use it, read it from init(data).")
+                        add(.error, "unusedValue", "Changing \(q(leaf.path)) in scene.json (\(leaf.display)) made no difference in frames \(candidates.map(String.init).joined(separator: ", ")). If the page should use it, read it from init(data).", path: leaf.path)
                     }
                 }
             }

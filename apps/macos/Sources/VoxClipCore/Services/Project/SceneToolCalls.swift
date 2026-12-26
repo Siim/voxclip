@@ -516,10 +516,10 @@ extension SceneTools {
         if let captions = fields[SceneToolArguments.Key.captions.rawValue]?.aiString.flatMap(ProjectScene.Captions.init(rawValue:)) { scene.captions = captions }
         try SceneToolArguments.checkData(scene.variants, beats: scene.beats.map(\.id))
         // A changed page file checks everything again. Data, beats, pictures or captions check only the frames of the beats
-        // they changed, without the pass that changes values one by one (lead, step 2): a new picture may show in any beat.
-        let check: SceneDraft.Check = !files.isEmpty ? .everything
-            : .beats(!pictures.isEmpty || ScenePageEdit.dataOutsideBeatsChanged(present, scene) ? Set(scene.beats.map(\.id))
-                     : ScenePageEdit.changedBeats(present, scene))
+        // they changed, without the pass that changes values one by one (lead, step 2): a new picture may show in any beat, and
+        // a removed or reordered beat changes how the others are drawn (review 5, cause 3).
+        let everyBeat = !pictures.isEmpty || ScenePageEdit.dataOutsideBeatsChanged(present, scene) || ScenePageEdit.beatsRemovedOrReordered(present, scene)
+        let check: SceneDraft.Check = !files.isEmpty ? .everything : .beats(everyBeat ? Set(scene.beats.map(\.id)) : ScenePageEdit.changedBeats(present, scene))
         guard files.isEmpty == false || !pictures.isEmpty || scene != present else {
             throw HarnessError.invalid("The edit changes nothing.")
         }

@@ -225,4 +225,90 @@ struct SceneToolHostTests {
         #expect(edited == .refused(report: SceneFrames.needsOK), "\(edited)")
         #expect(!assets.isAllowed(digest))
     }
+
+    /// A draft of `clip` with one beat a `(id, first word, last word, start offset, end offset)`, each beat's text its id.
+    static func draft(clip: String, beats: [(String, String, String, Double, Double)], page: String = Self.page, base: String? = nil,
+                      check: SceneDraft.Check = .everything, text: (String) -> String = { $0.uppercased() }) -> SceneDraft {
+        let data: JSONValue = .object(["colors": .object(["text": .string("#ffffff")]),
+                                       "beats": .array(beats.map { beat in
+                                           .object(["id": .string(beat.0), "text": .string(text(beat.0)), "rect": .array([60, 700, 960, 300].map { .number($0) })])
+                                       })])
+        let scene = ProjectScene(id: "scene-\(clip)", clipId: clip, title: "Beats", asset: base ?? "", layers: [.front], captions: .shown,
+                                 beats: beats.map { .init(id: $0.0, name: $0.0, firstWordId: $0.1, lastWordId: $0.2, startOffset: $0.3, endOffset: $0.4) },
+                                 variants: ["9:16": data])
+        return SceneDraft(base: base, files: base == nil ? ["index.html": page] : [:], pictures: [], fonts: [], scene: scene, check: check)
+    }
+
+    /// Review 5, cause 3 (finding 10): a page is checked as the renderer draws it, each group of beats by itself from its own
+    /// frame 0. A page that needs both of its beats on load works on the whole clip's data but not on one group's, so it
+    /// is refused before it is stored.
+    @Test func aPageIsCheckedGroupByGroupAsItIsDrawn() async throws {
+        let root = ScenesFixture.temporary("data")
+        let both = Self.page.replacingOccurrences(of: "init(data, info) {",
+                                                  with: "init(data, info) { if (data.beats.length < 2) throw new Error('This page draws both beats together.');")
+        let made = try await Self.host(root).make(Self.draft(clip: "clip-two", beats: [("start", "w5", "w5", 0, 0), ("ship", "w11", "w12", 0, 0)], page: both),
+                                                 try Self.project())
+        guard case .refused(let report) = made else { Issue.record("expected a refusal, got \(made)"); return }
+        #expect(report.contains("both beats together"), "\(report)")
+        #expect(Self.stored(root).isEmpty)
+    }
+
+    /// Review 5, cause 3: a value outside the beats is drawn with every group, so it is unused only when no group uses it.
+    /// An accent colour only the second beat shows is in use; a colour no beat shows is still refused.
+    @Test func aValueOutsideTheBeatsIsUnusedOnlyWhenNoGroupUsesIt() async throws {
+        let root = ScenesFixture.temporary("data")
+        let accent = Self.page.replacingOccurrences(of: "e.style.color = data.colors.text;",
+                                                    with: "e.style.color = b.id === 'ship' ? data.colors.accent : data.colors.text;")
+        func draft(_ colors: JSONValue) -> SceneDraft {
+            var draft = Self.draft(clip: "clip-two", beats: [("start", "w5", "w5", 0, 0), ("ship", "w11", "w12", 0, 0)], page: accent)
+            draft.scene.variants["9:16"] = draft.scene.variants["9:16"].map { variant in
+                guard case .object(var fields) = variant else { return variant }
+                fields["colors"] = colors
+                return .object(fields)
+            }
+            return draft
+        }
+        let used = try await Self.host(root).make(draft(.object(["text": .string("#ffffff"), "accent": .string("#ffb84d")])), try Self.project())
+        guard case .made = used else { Issue.record("expected a page, got \(used)"); return }
+        let unused = try await Self.host(root).make(draft(.object(["text": .string("#ffffff"), "accent": .string("#ffb84d"), "spare": .string("#123456")])),
+                                                   try Self.project())
+        guard case .refused(let report) = unused else { Issue.record("expected a refusal, got \(unused)"); return }
+        #expect(report.contains("colors.spare"), "\(report)")
+    }
+
+    /// Review 5, cause 3: how long the check of a page drawn in eight groups takes (reported, never asserted).
+    @Test func aPageInEightGroupsIsTimed() async throws {
+        let root = ScenesFixture.temporary("data")
+        let beats = stride(from: 1, through: 15, by: 2).map { ("w\($0)", "w\($0)", "w\($0)", 0.0, 0.0) }
+        let started = ContinuousClock.now
+        let made = try await Self.host(root).make(Self.draft(clip: "clip-main", beats: beats), try Self.project())
+        print("CHECK-TIME eight groups: \(started.duration(to: .now))")
+        guard case .made = made else { Issue.record("expected a page, got \(made)"); return }
+    }
+
+    /// Review 5, cause 3: a quick edit checks each changed beat at its own first, middle and last frame, counted in its
+    /// group as it is drawn, so two touching beats are each seen; frames past the checker's limit are said to be left out.
+    @Test func aQuickEditSamplesEachChangedBeatByItself() async throws {
+        let root = ScenesFixture.temporary("data")
+        let host = Self.host(root)
+        let beats = [("hours", "w7", "w8", 0.0, 0.0), ("week", "w9", "w10", 0.0, 0.0)]
+        guard case .made(let digest, _) = try await host.make(Self.draft(clip: "clip-two", beats: beats), try Self.project()) else {
+            Issue.record("expected a page"); return
+        }
+        let edited = try await host.make(Self.draft(clip: "clip-two", beats: beats, base: digest, check: .beats(["hours", "week"]), text: { $0 + "!" }),
+                                         try Self.project())
+        guard case .made(_, let report) = edited else { Issue.record("expected a page, got \(edited)"); return }
+        #expect(report.contains("Checked frames 0, 14, 29, 30, 44, 59;"), "\(report)")
+
+        // Nineteen touching beats, three frames each, past the 48 one check takes.
+        let many = (1...15).map { ("w\($0)", "w\($0)", "w\($0)", 0.0, 0.0) }
+            + [("w1a", "w1", "w1", 0, -0.25), ("w1b", "w1", "w1", 0.25, 0), ("w2a", "w2", "w2", 0, -0.25), ("w2b", "w2", "w2", 0.25, 0)]
+        guard case .made(let page, _) = try await host.make(Self.draft(clip: "clip-main", beats: many), try Self.project()) else {
+            Issue.record("expected a page"); return
+        }
+        let all = try await host.make(Self.draft(clip: "clip-main", beats: many, base: page, check: .beats(Set(many.map(\.0))), text: { $0 + "!" }),
+                                      try Self.project())
+        guard case .made(_, let left) = all else { Issue.record("expected a page, got \(all)"); return }
+        #expect(left.contains("frames of the changed beats were not checked"), "\(left)")
+    }
 }

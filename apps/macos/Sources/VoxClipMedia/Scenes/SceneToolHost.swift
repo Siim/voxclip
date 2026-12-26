@@ -264,28 +264,54 @@ public enum SceneToolHost {
                                             fps: fps)
         let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), cut: Set(project.edits.cutWordIds),
                                       timeline: clock.timeline, speed: clock.timing, duration: duration, fps: fps)
-        var options = SceneCheckOptions()
-        var frames: [Int]? = nil
-        if case .beats(let ids) = check {
-            options.maxValues = 0
-            frames = SceneTiming.frames(beats.filter { ids.contains($0.id) }, fps: fps, frameCount: frameCount).flatMap { range in
-                [range.lowerBound, (range.lowerBound + range.upperBound - 1) / 2, range.upperBound - 1]
-            }
-        }
+        // The page is checked as the renderer draws it (review 5, cause 3): each group of beats by itself, from its own frame
+        // 0, with its own data and frame count (`SceneTiming.groups`). The frames and values one check takes are shared out
+        // among the groups. A quick edit checks only the groups with a changed beat, each changed beat at its own first,
+        // middle and last frame, without the pass that changes values one by one.
+        let changed: Set<String>? = if case .beats(let ids) = check { ids } else { nil }
         var lines: [String] = []
         var problems: [(shape: String, report: SceneCheckReport)] = []
         for shape in scene.shapes {
             try Task.checkCancellation()
-            guard let data = timed(scene, shape: shape, beats: beats) else { continue }
-            if let frames, frames.isEmpty { lines.append("\(shape.rawValue): Nothing drawn changed."); continue }
-            options.frames = frames
-            let spec = SceneSpec(folder: staging, width: shape.size.width, height: shape.size.height, fps: fps, frameCount: max(1, frameCount),
-                                 sceneJSON: try SceneTiming.encoded(data), layers: scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
-            let report = await SceneChecker.check(spec, helper: helper, options: options)
-            try Task.checkCancellation()
-            if !report.passed { problems.append((shape.rawValue, report)); continue }
-            lines.append("\(shape.rawValue): \(short(report))")
-            lines += smallText(report, beats: beats, scene: scene, shape: shape, fps: fps, named: scene.shapes.count > 1)
+            guard let found = SceneTiming.groups(scene, shape: shape, beats: beats, fps: fps, frameCount: frameCount),
+                  let empty = timed(scene, shape: shape, beats: []) else { continue }
+            // A page none of whose beats plays is still opened once, on its data without beats.
+            let groups = found.isEmpty ? [SceneGroup(frames: 0..<1, beats: [], data: try SceneTiming.encoded(empty))] : found
+            let checks = groups.enumerated().compactMap { index, group -> (index: Int, group: SceneGroup, frames: [Int]?)? in
+                guard let changed else { return (index, group, nil) }
+                let frames = Array(Set(group.beats.filter { changed.contains($0.id) }.flatMap { Self.sample($0, fps: fps) })).sorted()
+                return frames.isEmpty ? nil : (index, group, frames)
+            }
+            if checks.isEmpty { lines.append("\(shape.rawValue): Nothing drawn changed."); continue }
+            var options = SceneCheckOptions()
+            options.sampleFrames = max(2, Int((Double(options.sampleFrames) / Double(groups.count)).rounded(.up)))
+            options.maxValues = changed == nil ? max(4, Int((Double(options.maxValues) / Double(groups.count)).rounded(.up))) : 0
+            var reports: [(name: String, beats: [SceneBeatTime], frames: [Int]?, report: SceneCheckReport)] = []
+            for item in checks {
+                let name = groups.count == 1 ? shape.rawValue
+                    : "\(shape.rawValue), group \(item.index + 1) of \(groups.count) (clip frames \(item.group.frames.lowerBound) to \(item.group.frames.upperBound - 1))"
+                options.frames = item.frames
+                let spec = SceneSpec(folder: staging, width: shape.size.width, height: shape.size.height, fps: fps, frameCount: item.group.frames.count,
+                                     sceneJSON: item.group.data, layers: scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
+                reports.append((name, item.group.beats, item.frames, await SceneChecker.check(spec, helper: helper, options: options)))
+                try Task.checkCancellation()
+            }
+            // A value outside the beats is drawn with every group: it is unused only when no group uses it, and said once.
+            let unusedInEach = reports.map { Set($0.report.findings.compactMap(Self.sharedUnused)) }
+            let unused = unusedInEach.dropFirst().reduce(unusedInEach.first ?? []) { $0.intersection($1) }
+            for index in reports.indices {
+                reports[index].report.findings.removeAll { finding in
+                    Self.sharedUnused(finding).map { !unused.contains($0) || index > 0 } ?? false
+                }
+            }
+            if let failed = reports.first(where: { !$0.report.passed }) { problems.append((failed.name, failed.report)); continue }
+            for item in reports {
+                lines.append("\(item.name): \(short(item.report))")
+                if let frames = item.frames, frames.count > SceneCheckOptions.maxFrames {
+                    lines.append("\(item.name): \(frames.count - SceneCheckOptions.maxFrames) frames of the changed beats were not checked; a check takes \(SceneCheckOptions.maxFrames).")
+                }
+                lines += smallText(item.report, beats: item.beats, scene: scene, shape: shape, fps: fps, named: scene.shapes.count > 1)
+            }
         }
         if let first = problems.first {
             return .refused(report: refusal(first.shape, first.report, more: problems.count - 1))
@@ -297,7 +323,7 @@ public enum SceneToolHost {
         if let record, !record.pictures.isEmpty {
             try JSONEncoder().encode(record).write(to: recordURL(digest, assets: assets), options: .atomic)
         }
-        return .admitted(digest: digest, report: lines.joined(separator: "\n") + (frames == nil ? "" : "\nValues not checked again: only the frames of the changed beats."),
+        return .admitted(digest: digest, report: lines.joined(separator: "\n") + (changed == nil ? "" : "\nValues not checked again: only the frames of the changed beats."),
                          project: placed)
     }
 
@@ -313,6 +339,18 @@ public enum SceneToolHost {
             let name = PageText.quote(scene.beats.first { $0.id == beat.id }?.name ?? beat.id)
             return "\(named ? "\(shape.rawValue): " : "")Beat \(name): its biggest text is \(Int(size.rounded())) px high, small on a phone."
         }
+    }
+
+    /// The path of a value outside the beats that a check found unused, or nil.
+    static func sharedUnused(_ finding: SceneCheckFinding) -> String? {
+        guard finding.code == "unusedValue", let path = finding.path, path != "beats", !path.hasPrefix("beats["), !path.hasPrefix("beats.") else { return nil }
+        return path
+    }
+
+    /// A changed beat's own first, middle and last frame, in the frames of its group (review 5, cause 3).
+    static func sample(_ beat: SceneBeatTime, fps: Double) -> [Int] {
+        let lower = Int((beat.start * fps).rounded()), upper = max(lower + 1, Int((beat.end * fps).rounded()))
+        return [lower, (lower + upper - 1) / 2, upper - 1]
     }
 
     /// The report as the model reads it when nothing is wrong: the warnings, then what was checked.

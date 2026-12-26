@@ -32,7 +32,7 @@
     {"file": "index.html", "find": "<div data-layer=\"front\" id=\"front\"></div>",
      "with": "<div data-layer=\"front\" id=\"front\"></div><img src=\"logo.png\"><div style=\"position:absolute;left:0;top:0;width:200px;height:200px;background:#e11\"></div>"}
   ],
-  "report": ["Nothing was proposed: the page has problems at 9:16.", "Fix this first: ", "Also: ", "logo.png", "outside every data-layer"],
+  "report": ["Nothing was proposed: the page has problems at 9:16", "Fix this first: ", "Also: ", "logo.png", "outside every data-layer"],
   "looks": [[2.2, 3.7, 4.4, 5.5], [4.4, 5.5]],
   "edit": {"pointer": "/colors/accent", "value": "#7cf29a"},
   "music": {"wordId": "w9", "trackSeconds": 10},
