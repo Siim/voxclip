@@ -476,8 +476,9 @@ public final class SceneFrames: @unchecked Sendable {
     /// The person in the camera picture shown at `edited` seconds of the edited timeline, found as the compositor finds the
     /// picture (`RenderTimeline.sourceTime`, a Voice Lab piece's video cuts included): the held picture's during a freeze
     /// the composition applied, the first or last picture's where the track is shorter (review 4b, 7; second review, C
-    /// and G). An export that finds a mask not made (a damaged file, say) makes it again before it goes on; if that
-    /// fails, the frame fails.
+    /// and G). An export made every mask it shows before it draws (`prepare`, and `prepare(still:)` for a cover or a
+    /// still), in a task Stop reaches; one lost since fails the frame instead of waiting for a repair here (second
+    /// review, F).
     func person(atEdited edited: Double) throws -> Person {
         let shown = held(atEdited: edited) ?? timeline.sourceTime(edited)
         let sourceTime = shown
@@ -492,23 +493,7 @@ public final class SceneFrames: @unchecked Sendable {
         }
         if let found = lookup() { return found }
         if forPreview { return .notMade }
-        guard Self.prepareNow(recording.masks, CMTimeRange(start: time, duration: CMTime(seconds: 1 / max(1, input.fps), preferredTimescale: 600_000))),
-              let found = lookup() else {
-            throw VoxClipError.exportFailed("The person mask at \(String(format: "%.2f", sourceTime)) s could not be made.")
-        }
-        return found
-    }
-
-    /// Makes masks for `range` and waits: an export's compositor queue may wait, preview's never does. The work runs on
-    /// the masks' own queues, never this one.
-    private static func prepareNow(_ masks: PersonMasks, _ range: CMTimeRange) -> Bool {
-        let done = DispatchSemaphore(value: 0)
-        let made = Mutex(false)
-        Task.detached(priority: .userInitiated) {
-            if (try? await masks.prepare([range])) != nil { made.withLock { $0 = true } }
-            done.signal()
-        }
-        return done.wait(timeout: .now() + 300) == .success && made.withLock { $0 }
+        throw VoxClipError.exportFailed("The person mask at \(String(format: "%.2f", sourceTime)) s is gone since it was made. Export again.")
     }
 }
 
