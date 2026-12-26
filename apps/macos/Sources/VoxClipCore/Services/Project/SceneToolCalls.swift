@@ -231,15 +231,48 @@ extension SceneTools {
 
     static let musicChanged = "The clip or its music changed while the moment was placed. Place it again."
 
-    /// A placed moment on the live project, as a page is (step 3): the clip must still be there, with the bed clock and the
-    /// music it was placed on.
+    /// A placed moment on the live project, as a page is (step 3): the clip must still be there, with the stamp it was
+    /// placed on (its music and its bed clock among the rest).
     package static func rebaseMusic(_ entry: ProjectMusic, clipID: String, from snapshot: Project, onto live: Project) throws -> Project {
         guard live.edits.clips.contains(where: { $0.id == clipID }) else { throw HarnessError.invalid("The clip was removed while the moment was placed.") }
-        guard MusicProject.entry(for: clipID, in: live) == MusicProject.entry(for: clipID, in: snapshot),
-              (try? MusicBedClock.of(project: live, clipId: clipID)) == (try? MusicBedClock.of(project: snapshot, clipId: clipID)) else {
-            throw HarnessError.invalid(musicChanged)
-        }
+        guard Stamp(snapshot, clipID: clipID) == Stamp(live, clipID: clipID) else { throw HarnessError.invalid(musicChanged) }
         return try MusicProject.setting(entry, clipId: clipID, in: live)
+    }
+
+    /// What one clip's graphics rest on (review 5, cause 1): its scene and its music, the words its beats can use with their
+    /// times, its timing, the size and shape it renders at, its framing and motion, the captions the free areas leave room
+    /// for, and the pictures a page may use. A write is checked against the stamp of the project the model last read or
+    /// wrote before anything is made, and placed only while the live project still has the stamp it was made on, so its
+    /// answer (notes, shape line) holds for what it lands on. A difference is refused, never written over. Anything else,
+    /// such as another clip, a clip's title or which clip is open, leaves the stamp as it is.
+    struct Stamp: Equatable {
+        let scene: ProjectScene?
+        let music: ProjectMusic?
+        let timing: MusicBedClock?
+        let words: [SceneTiming.Word]
+        let output: PixelSize?
+        let framing: ProjectClipControls?
+        let motion: [MotionCue]
+        let captions: CaptionSettings
+        let captionPick: ClipCaptionPick?
+        let illustrations: [ClipEffect]
+        let ownPictures: [ContextDemoAsset]
+
+        init(_ project: Project, clipID: String) {
+            scene = ProjectScenes.scene(of: clipID, in: project)
+            music = MusicProject.entry(for: clipID, in: project)
+            timing = try? MusicBedClock.of(project: project, clipId: clipID)
+            let kept = timing.map { SceneTiming.merged(TimelinePieces($0.timeline).pieces.map(\.source)) } ?? []
+            words = SceneTiming.words(of: project).filter { SceneTiming.plays($0, in: kept) }
+            framing = RenderCallerInputs.clipControls(project: project, clipID: clipID)
+            let source = project.media.source.video.map(OutputSizing.orientedSize) ?? PixelSize(width: 1920, height: 1080)
+            output = try? OutputSizing.outputSize(source: source, aspect: project.export.aspect, controls: framing)
+            motion = project.motionCues.filter { $0.clipID == clipID }
+            captions = project.captions
+            captionPick = project.clipStyle?.captionPicks[clipID]
+            illustrations = project.clipEffects.filter { $0.clipId == clipID && $0.kind == .illustration }
+            ownPictures = project.contextDemo?.assets ?? []
+        }
     }
 
     /// `scene` as the clip's graphics in `project`, as a `SceneEdit` like any change to a clip's graphics: in the place of the
@@ -391,18 +424,18 @@ extension SceneTools {
 
     static let clipRemoved = "The clip was removed while the page was checked."
     static let changedWhileChecked = "The graphics changed while the page was checked. Read them again."
+    static let changedSinceRead = "The clip changed since you read it: its graphics, music, words, shape or pictures. Read them again."
 
     /// A made scene on the live project (lead, step 3): a check takes minutes and the project moves on meanwhile, so the scene
     /// is placed on `live`, not on the `snapshot` it was made from. The clip and its beats' words must still be there, and
-    /// the clip's graphics must be as they were when the page was made: changed by hand meanwhile, the edit is refused.
+    /// the clip must have the stamp the page was made on: changed meanwhile, the edit is refused.
     package static func rebase(_ scene: ProjectScene, from snapshot: Project, onto live: Project) throws -> Project {
         guard let clip = live.edits.clips.first(where: { $0.id == scene.clipId }) else { throw HarnessError.invalid(clipRemoved) }
-        guard ProjectScenes.scene(of: scene.clipId, in: live) == ProjectScenes.scene(of: scene.clipId, in: snapshot) else {
-            throw HarnessError.invalid(changedWhileChecked)
-        }
+        // The words first: their refusal says which beat lost them.
         do { try check(scene.beats, clip: clip, project: live) } catch let error as HarnessError {
             throw HarnessError.invalid("The words changed while the page was checked: \(error.localizedDescription)")
         }
+        guard Stamp(snapshot, clipID: scene.clipId) == Stamp(live, clipID: scene.clipId) else { throw HarnessError.invalid(changedWhileChecked) }
         return try placing(scene, in: live)
     }
 
@@ -433,8 +466,8 @@ extension SceneTools {
                 throw HarnessError.invalid("fonts/\(offset): no bundled font of that family and weight.")
             }
             let name = entry[ai: "name"].aiString ?? ""
-            guard URL(fileURLWithPath: name).pathExtension == URL(fileURLWithPath: file).pathExtension else {
-                throw HarnessError.invalid("fonts/\(offset)/name: the bundled file is .\(URL(fileURLWithPath: file).pathExtension).")
+            guard URL(fileURLWithPath: name, isDirectory: false).pathExtension == URL(fileURLWithPath: file, isDirectory: false).pathExtension else {
+                throw HarnessError.invalid("fonts/\(offset)/name: the bundled file is .\(URL(fileURLWithPath: file, isDirectory: false).pathExtension).")
             }
             return .init(file: file, name: name)
         }

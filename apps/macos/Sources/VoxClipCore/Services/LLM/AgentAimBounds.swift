@@ -31,6 +31,9 @@ enum AgentAimBounds {
 
     static let changeRefusal = "Outside what the creator pointed at (this change). Change only inside it, or ask."
 
+    /// A write on another clip than the one the request aims at, `label` naming that clip ("Clip 1").
+    static func clipRefusal(_ label: String) -> String { "Outside what the creator pointed at (\(label)). Change only inside it, or ask." }
+
     static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?, appliesStyleKit: Bool) throws {
         if let aim, aim.kind == .change {
             let change = project.agentThread?.turns.first { $0.id == aim.turnId }?.changes.first { $0.id == aim.changeId }

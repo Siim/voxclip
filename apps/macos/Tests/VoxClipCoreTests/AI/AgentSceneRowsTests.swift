@@ -20,8 +20,19 @@ import VoxClipTestSupport
         /// The facts of a track by its digest, as the app would measure them; the digests asked for, in order.
         let music = Mutex<[String: MusicFacts]>([:])
         let measured = Mutex<[String]>([])
+        /// Runs once while the person or a track is measured: a read that takes time.
+        let measuring = Mutex<(@Sendable () async -> Void)?>(nil)
 
         init(folders: [String: [String: Data]] = [:]) { self.folders.withLock { $0 = folders } }
+
+        /// The measuring hook, once.
+        func takeMeasuring() -> (@Sendable () async -> Void)? {
+            measuring.withLock { value in
+                let hook = value
+                value = nil
+                return hook
+            }
+        }
 
         var host: HarnessSceneHost {
             var host = HarnessSceneHost(files: { [self] digest in
@@ -42,8 +53,12 @@ import VoxClipTestSupport
                     .map { String(format: "%02x", $0) }.joined()
                 folders.withLock { $0[digest] = files }
                 return .made(digest: digest, report: "9:16: Passes.")
-            }, person: person.withLock { $0 } == nil ? nil : { @Sendable [self] _, _ in person.withLock { $0 } ?? [] })
+            }, person: person.withLock { $0 } == nil ? nil : { @Sendable [self] _, _ in
+                await takeMeasuring()?()
+                return person.withLock { $0 } ?? []
+            })
             host.musicFacts = { @Sendable [self] asset in
+                await takeMeasuring()?()
                 measured.withLock { $0.append(asset.sha256) }
                 guard let facts = music.withLock({ $0[asset.sha256] }) else { throw MusicFactsError.unreadable("no such file") }
                 return facts
@@ -57,6 +72,8 @@ import VoxClipTestSupport
     final class Box: @unchecked Sendable {
         var session: AgentChatSession?
         var seen: [Project] = []
+        /// By step: what the creator does while the model writes that step's reply, after its request went out.
+        var composing: [Int: @MainActor (AgentChatSession) throws -> Void] = [:]
     }
 
     static func step(_ tool: String, _ arguments: JSONValue) -> JSONValue {
@@ -93,7 +110,11 @@ import VoxClipTestSupport
     static func session(_ project: Project, _ host: PageHost, _ replies: [JSONValue], box: Box = Box()) throws -> (AgentChatSession, ScriptedConnector) {
         let connector = ScriptedConnector(script: replies.map { reply in
             { _, model in
-                await MainActor.run { if let project = box.session?.project { box.seen.append(project) } }
+                try await MainActor.run {
+                    guard let session = box.session else { return }
+                    box.seen.append(session.project)
+                    try box.composing[box.seen.count - 1]?(session)
+                }
                 return RawCompletion(object: reply, model: model, stop: .complete)
             }
         })
@@ -184,8 +205,8 @@ import VoxClipTestSupport
     /// the check refuses the edit; a removed clip or cut words refuse it; any other change made meanwhile stays.
     @Test func theSceneIsPlacedOnTheLiveProject() async throws {
         try await AgentScenes.$override.withValue(true) {
-            @MainActor func run(_ call: JSONValue, tool: String = "write_scene", change: @escaping @Sendable @MainActor (inout Project) -> Void)
-                async throws -> (AgentChatSession, [LLMRequest]) {
+            @MainActor func run(_ call: JSONValue, tool: String = "write_scene", aim: AgentAim? = nil,
+                                change: @escaping @Sendable @MainActor (inout Project) -> Void) async throws -> (AgentChatSession, [LLMRequest]) {
                 let host = PageHost(), box = Box()
                 let (session, connector) = try Self.session(try SceneToolCallTests.project(), host, [Self.step(tool, call), Self.done], box: box)
                 host.during.withLock { $0 = { await MainActor.run { guard let session = box.session else { return }
@@ -193,10 +214,12 @@ import VoxClipTestSupport
                     change(&live)
                     session.updateProject(live)
                 } } }
-                await Self.send(session, "Put the hours on screen.")
+                await Self.send(session, "Put the hours on screen.", aim: aim)
                 return (session, await connector.requests)
             }
-            let (handEdited, handRequests) = try await run(Self.set("clip-main", "/beats/0/text", .string("NEW")), tool: "edit_scene") {
+            // Sent from the clip it edits: a request sent from clip-two writes only there (review 5, cause 1).
+            let (handEdited, handRequests) = try await run(Self.set("clip-main", "/beats/0/text", .string("NEW")), tool: "edit_scene",
+                                                           aim: .clip("clip-main")) {
                 $0.scenes[0].title = "Renamed by hand"
             }
             #expect(handRequests.last?.instruction.contains(SceneTools.changedWhileChecked) == true)
@@ -315,6 +338,125 @@ import VoxClipTestSupport
             let undone = try AgentTurns.undoHandEdit(logged, turnId: turn.id, at: index, event: turn.events[index])
             #expect(undone.edits.clips.map(\.id) == before.edits.clips.map(\.id))
             #expect(undone.scenes == before.scenes)
+        }
+    }
+
+    /// Review 5, cause 1 (finding 1): a read writes back nothing but its own step. A word the creator cuts while read_scene
+    /// measures the person, or while music_facts measures the track, stays cut.
+    @Test(arguments: ["read_scene", "music_facts"])
+    func aReadWritesBackOnlyItsOwnStep(tool: String) async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let host = try AgentSceneMusicTests.host(), box = Box()
+            host.person.withLock { $0 = [] }
+            let (session, _) = try Self.session(try AgentSceneMusicTests.project(), host,
+                                                [Self.step(tool, .object(["clipId": .string("clip-two")])), Self.done], box: box)
+            host.measuring.withLock { $0 = { await MainActor.run {
+                guard let session = box.session else { return }
+                var live = session.project
+                live.edits.cutWordIds.append("w7")
+                session.updateProject(live)
+            } } }
+            await Self.send(session, "Where can the graphics go?")
+            #expect(session.project.edits.cutWordIds.contains("w7"), "the cut made during the read stays")
+            #expect(try Self.turn(session).steps.first?.tool == tool && Self.turn(session).steps.first?.ok == true)
+        }
+    }
+
+    /// Review 5, cause 1 (finding 3): a write rests on what the model last read or wrote of its clip. A chart the creator adds
+    /// by hand after read_scene, while the model writes its page, refuses the page before it is checked, and the chart stays;
+    /// music the creator changes after the read refuses a moment the same way, before the track is measured.
+    @Test func aChangeSinceTheReadRefusesTheWriteBeforeItIsChecked() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let read = Self.step("read_scene", .object(["clipId": .string("clip-two")]))
+            let chart = ProjectScene(id: "scene-hand", clipId: "clip-two", title: "My new chart", asset: String(repeating: "c", count: 64),
+                                     layers: [.front], captions: .shown, beats: [.init(id: "chart", name: "Chart", firstWordId: "w9", lastWordId: "w10")],
+                                     variants: ["9:16": .object(["beats": .array([.object(["id": .string("chart")])])])])
+            let pageHost = try AgentSceneMusicTests.host(), pageBox = Box()
+            pageBox.composing[1] = { session in session.updateProject(try ProjectScenes.apply(.add(chart), to: session.project).project) }
+            let (page, pageConnector) = try Self.session(try AgentSceneMusicTests.project(), pageHost,
+                                                         [read, Self.step("write_scene", SceneToolCallTests.page), Self.done], box: pageBox)
+            await Self.send(page, "Put the hours on screen.")
+            #expect(await pageConnector.requests.last?.instruction.contains(SceneTools.changedSinceRead) == true)
+            #expect(pageHost.drafts.withLock { $0 }.isEmpty, "never checked")
+            #expect(page.project.scenes.filter { $0.clipId == "clip-two" }.map(\.title) == ["My new chart"])
+            #expect(try Self.turn(page).changes.isEmpty)
+
+            let musicHost = try AgentSceneMusicTests.host(), musicBox = Box()
+            musicBox.composing[1] = { session in
+                var live = session.project
+                live.music[0].gainDb = -12
+                session.updateProject(live)
+            }
+            let (music, musicConnector) = try Self.session(try AgentSceneMusicTests.project(), musicHost,
+                                                           [read, Self.step("place_music_moment", AgentSceneMusicTests.moment("w7", 10)), Self.done],
+                                                           box: musicBox)
+            await Self.send(music, "Put the music's strongest moment on 'saves'.")
+            #expect(await musicConnector.requests.last?.instruction.contains(SceneTools.changedSinceRead) == true)
+            #expect(musicHost.measured.withLock { $0 }.isEmpty, "never measured")
+            #expect(music.project.music.map(\.gainDb) == [-12] && music.project.music.first?.startOffsetSeconds == 0)
+            #expect(try Self.turn(music).changes.isEmpty)
+        }
+    }
+
+    /// Review 5, cause 1 (finding 9): a request aimed at one clip writes only there. Aimed at clip-main, a page and a music
+    /// moment for clip-two are refused before anything is made or measured, and clip-two's music stays where it was. A
+    /// request that aims at no clip stays free to choose.
+    @Test func aWriteLandsOnlyOnTheAimedClip() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let steps = [Self.step("write_scene", SceneToolCallTests.page), Self.step("place_music_moment", AgentSceneMusicTests.moment("w7", 9)), Self.done]
+            let project = try AgentSceneMusicTests.project(), host = try AgentSceneMusicTests.host()
+            let (aimed, connector) = try Self.session(project, host, steps)
+            await Self.send(aimed, "Change just clip one.", aim: .clip("clip-main"))
+            let requests = await connector.requests
+            try #require(requests.count == 3)
+            for request in requests.dropFirst() {
+                #expect(request.instruction.contains("Outside what the creator pointed at (Clip 1). Change only inside it, or ask."))
+            }
+            #expect(host.drafts.withLock { $0 }.isEmpty && host.measured.withLock { $0 }.isEmpty)
+            #expect(MusicProject.entry(for: "clip-two", in: aimed.project) == MusicProject.entry(for: "clip-two", in: project))
+            #expect(!aimed.project.scenes.contains { $0.clipId == "clip-two" })
+            #expect(try Self.turn(aimed).changes.isEmpty)
+
+            // As the composer sends from Full Take: aimed at no clip.
+            let (free, _) = try Self.session(project, try AgentSceneMusicTests.host(), steps)
+            free.context = .init(clipID: nil)
+            await Self.send(free, "Put the hours on screen.", aim: .clip(nil))
+            #expect(try Self.turn(free).changes.map(\.clipId) == ["clip-two", "clip-two"])
+        }
+    }
+
+    /// Review 5, cause 1 (finding 13): a page is placed only on the clip it was checked on. The output turned to 16:9, or a
+    /// cut of one of its beat's two words, while the page is checked refuses it, so no answer reports an old shape or an old
+    /// time as current; a cut in another clip's words or a new clip title refuses nothing.
+    @Test func aPageIsPlacedOnlyOnWhatItWasCheckedOn() async throws {
+        try await AgentScenes.$override.withValue(true) {
+            @MainActor func run(_ change: @escaping @Sendable @MainActor (inout Project) -> Void) async throws -> (AgentChatSession, [LLMRequest]) {
+                let host = PageHost(), box = Box()
+                let (session, connector) = try Self.session(try SceneToolCallTests.project(), host,
+                                                            [Self.step("write_scene", SceneToolCallTests.page), Self.done], box: box)
+                host.during.withLock { $0 = { await MainActor.run {
+                    guard let session = box.session else { return }
+                    var live = session.project
+                    change(&live)
+                    session.updateProject(live)
+                } } }
+                await Self.send(session, "Put the hours on screen.")
+                return (session, await connector.requests)
+            }
+            typealias Change = @Sendable @MainActor (inout Project) -> Void
+            let refused: [(String, Change)] = [("16:9", { $0.export.aspect = .landscape }), ("a cut of w7", { $0.edits.cutWordIds.append("w7") })]
+            for (name, change) in refused {
+                let (session, requests) = try await run(change)
+                #expect(requests.last?.instruction.contains(SceneTools.changedWhileChecked) == true, "\(name)")
+                #expect(!session.project.scenes.contains { $0.clipId == "clip-two" }, "\(name)")
+            }
+            let kept: [(String, Change)] = [("a cut in clip-main only", { $0.edits.cutWordIds.append("w2") }),
+                                            ("a clip title", { $0.edits.clips[1].title = "Renamed clip" })]
+            for (name, change) in kept {
+                let (session, _) = try await run(change)
+                #expect(session.project.scenes.contains { $0.clipId == "clip-two" }, "\(name)")
+                #expect(try Self.turn(session).changes.count == 1, "\(name)")
+            }
         }
     }
 }
