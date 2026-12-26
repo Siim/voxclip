@@ -264,8 +264,11 @@ struct SceneCompositeTests {
         let instructions = graph.videoComposition.instructions.compactMap { $0 as? RenderInstruction }
         #expect(!instructions.isEmpty && instructions.allSatisfy { $0.scene == nil })
         #expect(!FileManager.default.fileExists(atPath: data.appendingPathComponent("Cache").path))
+        // The page is on this Mac and allowed, so the scene can be shown (look change 4); still no masks for `front`.
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        try assets.allow(try assets.store(ScenesFixture.page("good")))
         let front = try await CompositionBuilder().build(Self.request(layers: [.front], dataFolder: data))
-        #expect(front.scene != nil && front.scene?.needsMasks == false)
+        #expect(front.scene != nil && front.scene?.needsMasks == false && front.scene?.problem == nil)
         #expect(!FileManager.default.fileExists(atPath: data.appendingPathComponent("Cache/\(Self.contentKey)").path), "no masks for front")
         // A render in another shape has no scene frame to show.
         #expect(front.scene?.frame(at: CMTime(value: 30, timescale: 30), size: CGSize(width: 960, height: 540)) == nil)
