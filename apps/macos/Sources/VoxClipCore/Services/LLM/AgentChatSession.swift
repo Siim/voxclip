@@ -2472,7 +2472,7 @@ public enum BillingRecency {
                 if case .stopped = adopted { break }
                 if case .finishTurn = adopted {
                     guard let reply = carriedReply else { break }
-                    let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
+                    let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims, projects: [project])
                     next = reply.next
                     guard await finalizeChecks(live, mismatch: mismatch) else { break }
                     if let learn = reply.learn { recordLearning(learn, turn: live.run.turn) }
@@ -2590,7 +2590,7 @@ public enum BillingRecency {
                     carriedReply = reply
                     continue
                 }
-                let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
+                let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims, projects: [project])
                 if let mismatch, !harness, !live.run.didMatchRetry {
                     live.run.didMatchRetry = true
                     live.run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."

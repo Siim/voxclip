@@ -2439,7 +2439,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (adopted == SteeredStep.FinishTurn)
                 {
                     if (carriedReply is not { } earlier) break;
-                    var earlyMismatch = AgentChatMatch.Missing(earlier.Say, live.Run.Turn.Changes, live.Run.Claims);
+                    var earlyMismatch = AgentChatMatch.Missing(earlier.Say, live.Run.Turn.Changes, live.Run.Claims, [Project]);
                     Next = earlier.Next;
                     FinalizeChecks(live.Run, ct, earlyMismatch);
                     if (live.Stopping || ct.IsCancellationRequested) break;
@@ -2564,7 +2564,7 @@ public sealed partial class AgentChatSession : IDisposable
                     carriedReply = reply;
                     continue;
                 }
-                var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims);
+                var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims, [Project]);
                 if (mismatch is not null && !harness && !live.Run.DidMatchRetry)
                 {
                     live.Run.DidMatchRetry = true;

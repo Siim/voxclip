@@ -916,7 +916,7 @@ public sealed partial class AgentChatSession
         if (Mode == AgentMode.Claude && !revisionChosenUnbound) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true, pinned: PinnedTurnIds)
             : revisionAlternates is { Count: > 1 } ? AgentTurns.KeepVersions(revised, revision, replacingChangeId, PinnedTurnIds)
             : AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true, pinned: PinnedTurnIds), turn);
-        run.Claims.AddRange(AgentChatMatch.Kinds(changes));
+        run.Claims.AddRange(AgentChatMatch.Kinds(changes, [live, revised]));
         return (revised, turn);
 
         string? ReviewCheck(ClipProject checkpoint)
@@ -1110,21 +1110,43 @@ internal static class AgentChatMatch
     private static readonly string[] Negations = ["no ", "not ", "didn't", "couldn't", "can't", "offered", "suggested", "can add"];
     private static readonly string[] Claims = ["added", "set ", "applied", "changed", "updated", "picked", "selected", "removed"];
 
-    internal static IEnumerable<string> Kinds(IReadOnlyList<AgentChange> changes)
+    /// <summary>The categories an effect of an unknown kind may be.</summary>
+    private static readonly string[] EffectCategories = ["title", "look", "punch-in"];
+
+    /// <summary>The categories the changes show, as on the Mac. A path names its own (music, captions, a zoom's keyframes),
+    /// and a change inside an effect counts as that effect (review 2 of the finished picture, finding J): its kind comes from
+    /// the patch's own value or, by its id, from <paramref name="projects"/>, the project before or after the change. An
+    /// effect whose kind can't be found counts as every effect category, so a truthful summary never costs a second
+    /// request.</summary>
+    internal static IEnumerable<string> Kinds(IReadOnlyList<AgentChange> changes, IReadOnlyList<ClipProject>? projects = null)
     {
         var patches = changes.Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
-        var paths = patches.Select(patch => patch.Path.ToLowerInvariant()).ToArray();
-        // An effect's path names only its id, so a title effect added, changed or removed counts as a title by its kind.
-        var title = patches.Any(patch => patch.Path.StartsWith("/clipEffects[", StringComparison.Ordinal) && (IsTitle(patch.Before) || IsTitle(patch.After)));
-        return Categories.Where(category => paths.Any(path => category.Paths.Any(path.Contains)) || category.Name == "title" && title)
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new List<string>();
+        foreach (var patch in patches)
+        {
+            if (AgentPatchPath.Tokens(patch.Path) is not [{ Name: "clipEffects", Member: false }, { Member: true, Name: var id }, ..])
+            {
+                paths.Add(patch.Path.ToLowerInvariant());
+                continue;
+            }
+            var kind = Kind(patch.Before) ?? Kind(patch.After) ?? (projects ?? [])
+                .Select(project => project.ClipEffects.FirstOrDefault(effect => Id(effect) == id)).Select(Kind).FirstOrDefault(value => value is not null);
+            if (kind is null) found.UnionWith(EffectCategories);
+            else if (kind switch { "title" => "title", "colourLook" => "look", _ => null } is { } category) found.Add(category);
+        }
+        return Categories.Where(category => found.Contains(category.Name) || paths.Any(path => category.Paths.Any(path.Contains)))
             .Select(category => category.Name);
-        static bool IsTitle(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("kind", out var kind) &&
-            kind.ValueKind == JsonValueKind.String && kind.GetString() == "title";
+        static string? Kind(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("kind", out var kind) &&
+            kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
+        static string? Id(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("id", out var id) &&
+            id.ValueKind == JsonValueKind.String ? id.GetString() : null;
     }
 
-    internal static string? Missing(string summary, IReadOnlyList<AgentChange> changes, IReadOnlyList<string> revised)
+    internal static string? Missing(string summary, IReadOnlyList<AgentChange> changes, IReadOnlyList<string> revised,
+        IReadOnlyList<ClipProject>? projects = null)
     {
-        var existing = Kinds(changes).Concat(revised).ToHashSet(StringComparer.Ordinal);
+        var existing = Kinds(changes, projects).Concat(revised).ToHashSet(StringComparer.Ordinal);
         var clauses = summary.ToLowerInvariant().Split('.', ';', '!', '?', '\n');
         return Categories.FirstOrDefault(category => !existing.Contains(category.Name) &&
             clauses.Any(clause => !Negations.Any(clause.Contains) && Claims.Any(clause.Contains) && category.Mentions.Any(clause.Contains))).Name;

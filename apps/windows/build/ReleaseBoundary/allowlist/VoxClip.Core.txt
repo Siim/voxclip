@@ -21723,9 +21723,10 @@ member VoxClip.Core.Services.LLM.AgentChatBinding :: method public set_Model(str
 member VoxClip.Core.Services.LLM.AgentChatJsonContext :: field private InstanceMemberBindingFlags
 member VoxClip.Core.Services.LLM.AgentChatMatch :: field private Categories
 member VoxClip.Core.Services.LLM.AgentChatMatch :: field private Claims
+member VoxClip.Core.Services.LLM.AgentChatMatch :: field private EffectCategories
 member VoxClip.Core.Services.LLM.AgentChatMatch :: field private Negations
-member VoxClip.Core.Services.LLM.AgentChatMatch :: method internal Kinds(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>)
-member VoxClip.Core.Services.LLM.AgentChatMatch :: method internal Missing(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>,System.Collections.Generic.IReadOnlyList`1<string>)
+member VoxClip.Core.Services.LLM.AgentChatMatch :: method internal Kinds(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.Project>)
+member VoxClip.Core.Services.LLM.AgentChatMatch :: method internal Missing(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>,System.Collections.Generic.IReadOnlyList`1<string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.Project>)
 member VoxClip.Core.Services.LLM.AgentChatMatch :: method private .cctor()
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: field private headings
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: field private pendingHeading

@@ -504,7 +504,7 @@ extension AgentChatSession {
                 if !change.offers.isEmpty {
                     fields["offers"] = AgentChatPrompt.json(change.offers)
                 }
-                if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes) }
+                if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes, projects: [change.project, live]) }
             }
             if tool == .offer {
                 let offerID = "\(turn.id)-o\(turn.offers.count + 1)"
@@ -1072,20 +1072,40 @@ enum AgentChatMatch {
         ("title", ["title", "headline"], ["title"])
     ]
 
-    static func kinds(in changes: [AgentChange]) -> [String] {
+    /// The categories an effect of an unknown kind may be.
+    private static let effectCategories: Set<String> = ["title", "look", "punch-in"]
+
+    /// The categories the changes show. A path names its own (music, captions, a zoom's keyframes), and a change inside an
+    /// effect counts as that effect (review 2 of the finished picture, finding J): its kind comes from the patch's own value
+    /// or, by its id, from `projects`, the project before or after the change. An effect whose kind can't be found counts as
+    /// every effect category, so a truthful summary never costs a second request.
+    static func kinds(in changes: [AgentChange], projects: [Project] = []) -> [String] {
         let patches = changes.filter { $0.state == .applied }.flatMap(\.patch)
-        let paths = patches.map { $0.path.lowercased() }
-        // An effect's path names only its id, so a title effect added, changed or removed counts as a title by its kind.
-        let title = patches.contains { patch in
-            patch.path.hasPrefix("/clipEffects[") && [patch.before, patch.after].contains { $0[ai: "kind"] == .string(ClipEffect.Kind.title.rawValue) }
+        var found = Set<String>(), paths: [String] = []
+        for patch in patches {
+            guard let tokens = AgentPatchPath.tokens(patch.path), tokens.count >= 2, tokens[0] == .key("clipEffects"),
+                  case .member(let id) = tokens[1] else {
+                paths.append(patch.path.lowercased())
+                continue
+            }
+            let own = [patch.before, patch.after].lazy.compactMap { $0[ai: "kind"].aiString.flatMap(ClipEffect.Kind.init(rawValue:)) }.first
+            guard let kind = own ?? projects.lazy.compactMap({ $0.clipEffects.first { $0.id == id }?.kind }).first else {
+                found.formUnion(effectCategories)
+                continue
+            }
+            switch kind {
+            case .title: found.insert("title")
+            case .colourLook: found.insert("look")
+            default: break
+            }
         }
         return categories.filter { category in
-            paths.contains { path in category.paths.contains { path.contains($0) } } || category.name == "title" && title
+            found.contains(category.name) || paths.contains { path in category.paths.contains { path.contains($0) } }
         }.map(\.name)
     }
 
-    static func missing(in summary: String, changes: [AgentChange], revised: [String]) -> String? {
-        let existing = Set(kinds(in: changes) + revised)
+    static func missing(in summary: String, changes: [AgentChange], revised: [String], projects: [Project] = []) -> String? {
+        let existing = Set(kinds(in: changes, projects: projects) + revised)
         let clauses = summary.lowercased().components(separatedBy: CharacterSet(charactersIn: ".;!?\n"))
         return categories.first { category in
             !existing.contains(category.name) && clauses.contains { clause in
