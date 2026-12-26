@@ -2722,7 +2722,7 @@ enum ScrubEnd {
     func renderRequest(target: ExportTarget? = nil, snapshot: EditorRenderSnapshot? = nil, labelPosition: VoiceLabLabelPosition? = nil,
                        previewBaseline: Project? = nil,
                        checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity,
-                       previewIsCurrent: (() -> Bool)? = nil) async throws -> RenderRequest {
+                       previewIsCurrent: (() -> Bool)? = nil, bindsFilesLater: Bool = false) async throws -> RenderRequest {
         let snapshot = snapshot ?? renderSnapshot()
         let project = snapshot.project
         let state = snapshot.state
@@ -2774,7 +2774,9 @@ enum ScrubEnd {
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },
             projectURL: document.fileURL, recordingResolutions: recordingResolutions,
             reduceMotion: snapshot.reduceMotion, isCancelled: { Task.isCancelled })
-        if project.agentThread != nil {
+        // A look at the finished picture checks each file once, off the main actor (`HarnessMedia.binding`): its footage
+        // isn't opened and hashed here.
+        if project.agentThread != nil, !bindsFilesLater {
             prepared.footage = try prepared.footage.map { input in
                 guard let source = project.media.additionalSources.first(where: { $0.footageKey == input.entry.footage.sourceKey }),
                       let url = JSONProjectStore.recordingURL(source, beside: primaryURL, projectURL: document.fileURL) else {

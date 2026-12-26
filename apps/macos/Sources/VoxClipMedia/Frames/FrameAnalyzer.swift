@@ -223,7 +223,7 @@ public struct FrameAnalyzer: Sendable {
 enum FrameJPEG {
     static let quality = 0.7
 
-    static func encode(_ image: CGImage, edge: Int, overlay: ((CGContext, CGSize) -> Void)? = nil) throws -> Data {
+    static func encode(_ image: CGImage, edge: Int, quality: Double = FrameJPEG.quality, overlay: ((CGContext, CGSize) -> Void)? = nil) throws -> Data {
         let longest = max(image.width, image.height)
         let scale = longest > edge ? Double(edge) / Double(longest) : 1
         let width = max(1, Int((Double(image.width) * scale).rounded()))

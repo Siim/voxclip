@@ -5,6 +5,8 @@ import VoxClipCore
 struct FootageLayer: Sendable {
     let output: CMTimeRange
     let kind: ClipFootage.Kind
+    /// The companion recording's footage key, so a harness read can tell footage a source read can't show.
+    let sourceKey: String
     let trackID: CMPersistentTrackID?
     let orientation: CGImagePropertyOrientation
     let still: CGImage?
@@ -27,7 +29,7 @@ struct FootageLayer: Sendable {
             if let key = input.expectedKey, (try? JSONProjectStore.contentKey(for: input.url)) != key {
                 throw VoxClipError.mediaMissing("Companion recording")
             }
-            let asset = AVURLAsset(url: input.url)
+            let asset = MediaSupport.asset(input.url, restricted: request.restrictsReferences)
             let start = time(entry.footage.start)
             if entry.kind == .screenshot {
                 let generator = AVAssetImageGenerator(asset: asset)
@@ -36,13 +38,14 @@ struct FootageLayer: Sendable {
                 generator.requestedTimeToleranceBefore = .positiveInfinity
                 generator.requestedTimeToleranceAfter = .zero
                 let image = try await generator.image(at: start).image
-                layers.append(.init(output: output, kind: entry.kind, trackID: nil, orientation: .up, still: image,
+                layers.append(.init(output: output, kind: entry.kind, sourceKey: entry.footage.sourceKey, trackID: nil, orientation: .up, still: image,
                                     fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0, region: entry.region))
                 continue
             }
             guard let source = try await asset.loadTracks(withMediaType: .video).first else {
                 throw VoxClipError.decodeFailed("A companion recording has no video track")
             }
+            if request.restrictsReferences { try await MediaSupport.requireSelfContained([source]) }
             let (range, transform) = try await source.load(.timeRange, .preferredTransform)
             func rendered(_ edited: CMTime) -> CMTime {
                 if timing.isIdentity { return edited }
@@ -60,7 +63,8 @@ struct FootageLayer: Sendable {
             }
             try track.insertTimeRange(CMTimeRange(start: sourceStart, duration: length), of: source, at: placement)
             let end = length < available ? time(timing.edited((placement + length).seconds)) : output.end
-            layers.append(.init(output: CMTimeRange(start: output.start, end: end), kind: entry.kind, trackID: track.trackID,
+            layers.append(.init(output: CMTimeRange(start: output.start, end: end), kind: entry.kind, sourceKey: entry.footage.sourceKey,
+                                trackID: track.trackID,
                                 orientation: MediaSupport.orientation(transform), still: nil,
                                 fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0, region: entry.region))
         }

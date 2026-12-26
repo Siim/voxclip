@@ -98,9 +98,14 @@ extension HarnessTool {
             description = "Read the clip's saved title context, framing, cover, captions, effects and music choices."
             schema = object(["clipId": .object(["type": .string("string")])], required: ["clipId"])
         case .readFrames:
-            description = "Decode one to four unedited JPEG thumbnails from the project's local video at source seconds."
+            description = "Decode one to four JPEG frames at project seconds: unedited source thumbnails, or with picture finished and a clipId, the clip as its export draws it (crop, look, captions, titles, stickers, B-roll), also with a proposal before anyone keeps it."
             schema = object(["times": .object(["type": .string("array"), "minItems": .number(1), "maxItems": .number(4),
-                                               "items": .object(["type": .string("number"), "minimum": .number(0)])])], required: ["times"])
+                                               "items": .object(["type": .string("number"), "minimum": .number(0)])]),
+                             "picture": .object(["type": .string("string"), "enum": .array([.string("source"), .string("finished")]),
+                                                 "description": .string("source (the default): the recording as filmed. finished: the clip's finished frames.")]),
+                             "clipId": .object(["type": .string("string"), "description": .string("With picture finished, the clip to draw; it may be left out for a proposal of one clip.")]),
+                             "proposal": .object(["type": .string("string"), "description": .string("With picture finished, a proposal nobody has kept yet: a change id from this turn's propose_timeline, or on the command line the staged proposal's id (id#index for one of several timelines on one clip).")])],
+                            required: ["times"])
         case .proposeTimeline:
             description = "Stage one timeline, or up to six in timelines, for individual Keep or Undo. Use newClip and ordered parts to make a story. A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Never sends, spends or captures consent."
             func load(_ file: String) throws -> JSONValue {

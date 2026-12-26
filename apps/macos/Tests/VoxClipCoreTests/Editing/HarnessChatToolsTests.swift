@@ -25,6 +25,18 @@ import Testing
         #expect(advertised.sorted() == expected.sorted())
     }
 
+    /// The finished picture's schema and description are the shared vector's, word for word, as on Windows.
+    @Test func readFramesOffersTheFinishedPictureAsTheSharedVectorSays() throws {
+        let (fixture, _, shared) = try setup()
+        let vector = fixture[ai: "readFramesFinished"]
+        for definitions in [try HarnessTool.agentDefinitions(shared: shared), try HarnessTool.mcpDefinitions(shared: shared),
+                            [try HarnessTool.readFrames.definition(shared: shared)]] {
+            let frames = try #require(definitions.first { $0[ai: "name"].aiString == "read_frames" })
+            #expect(frames[ai: "inputSchema"] == vector[ai: "inputSchema"])
+            #expect(frames[ai: "description"] == vector[ai: "description"])
+        }
+    }
+
     private func setup() throws -> (JSONValue, Project, SharedResources) {
         let root = try FixtureLoader.sharedRoot()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: root.appendingPathComponent("fixtures/agent-chat/tool-cases.json")))

@@ -505,6 +505,16 @@ class HarnessContract(unittest.TestCase):
         self.assertEqual(cli.returncode, 0, cli.stderr)
         self.assertEqual([frame["actual"] for frame in json.loads(cli.stdout)["frames"]], [0, 0.5])
 
+    def test_frames_take_the_finished_choice_in_the_tools_words(self):
+        refused = self.run_cli("frames", None, "--time", "6", "--clip", "clip-2f1c")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Give clipId and proposal only with picture finished.", refused.stderr)
+        unknown = self.run_cli("frames", None, "--time", "6", "--picture", "final")
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("Choose source or finished for picture.", unknown.stderr)
+        self.assertEqual(self.project.read_bytes(), self.original)
+        self.assertFalse(self.pending.exists())
+
     def test_frames_resolve_the_recording_on_the_project_clock(self):
         project = json.loads((ROOT / "shared/fixtures/recordings/two-recordings.voxclip").read_text())
         sources = [project["media"]["source"], project["media"]["additionalSources"][0]]

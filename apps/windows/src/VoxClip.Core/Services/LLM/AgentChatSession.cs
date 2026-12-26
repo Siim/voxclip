@@ -772,6 +772,8 @@ public sealed partial class AgentChatSession : IDisposable
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
         internal IReadOnlyList<LlmImage> Images = [];
+        /// <summary>The results of the looks whose pictures wait in <see cref="Images"/>.</summary>
+        internal List<JsonObject> WaitingLooks { get; } = [];
         /// <summary>The steers that went out in this run, rendered into each request after their marks are checked again.</summary>
         internal List<AgentRequest> Steering { get; } = [];
         /// <summary>Steers accepted for this run that the next step hasn't taken yet, each with its aimed row (#112, #114 V3).</summary>
@@ -1394,6 +1396,20 @@ public sealed partial class AgentChatSession : IDisposable
         return null;
     }
 
+    /// <summary>A look's result once Continue dropped its pictures, which never went out (review 2 of the finished picture,
+    /// finding H), as on the Mac.</summary>
+    internal const string NotShownAfterContinue = "Not shown: the request was continued, so these frames were never sent. Look again to see them.";
+
+    /// <summary>Continue starts without pictures, as on the Mac: a look's pictures that waited for the next request may show a
+    /// project the creator changed while the turn was paused, so they are dropped and each such look's result says it
+    /// wasn't shown.</summary>
+    private static void DropWaitingPictures(LiveRun live)
+    {
+        foreach (var look in live.Run.WaitingLooks) look["notShown"] = NotShownAfterContinue;
+        live.Run.Images = [];
+        live.Run.WaitingLooks.Clear();
+    }
+
     /// <summary>Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of
     /// every queued request. One whose row left the history is refused as a stale Resume, as <see cref="ResumeAsync"/>
     /// refuses it.</summary>
@@ -1411,6 +1427,7 @@ public sealed partial class AgentChatSession : IDisposable
                 continue;
             }
             live.Run.Turn = current;
+            DropWaitingPictures(live);
             SyncResumeScopeLocked(live);
             resumes.Add(live);
         }
@@ -1459,6 +1476,7 @@ public sealed partial class AgentChatSession : IDisposable
                         continue;
                     }
                     live.Run.Turn = current;
+                    DropWaitingPictures(live);
                     SyncResumeScopeLocked(live);
                     valid.Add(live);
                 }
@@ -2421,7 +2439,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (adopted == SteeredStep.FinishTurn)
                 {
                     if (carriedReply is not { } earlier) break;
-                    var earlyMismatch = AgentChatMatch.Missing(earlier.Say, live.Run.Turn.Changes, live.Run.Claims);
+                    var earlyMismatch = AgentChatMatch.Missing(earlier.Say, live.Run.Turn.Changes, live.Run.Claims, [Project]);
                     Next = earlier.Next;
                     FinalizeChecks(live.Run, ct, earlyMismatch);
                     if (live.Stopping || ct.IsCancellationRequested) break;
@@ -2480,6 +2498,9 @@ public sealed partial class AgentChatSession : IDisposable
                             told = counts;
                             return (request, revision);
                         }, live, ct);
+                        // The look's pictures went out with this request and its retries; they never go again.
+                        live.Run.Images = [];
+                        live.Run.WaitingLooks.Clear();
                     }
                     usage.Add(raw.Usage);
                     if (live.Stopping || ct.IsCancellationRequested) break;
@@ -2533,6 +2554,8 @@ public sealed partial class AgentChatSession : IDisposable
                     if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");
                     continue;
                 }
+                // A look in the same reply as done waits until its pictures were seen: the next request carries them.
+                if (!harness && live.Run.Images.Count > 0 && index < stepBudget) continue;
                 bool hasSteering;
                 lock (gate) hasSteering = live.Run.PendingSteering.Count > 0;
                 if (!harness && hasSteering && index < stepBudget)
@@ -2541,7 +2564,7 @@ public sealed partial class AgentChatSession : IDisposable
                     carriedReply = reply;
                     continue;
                 }
-                var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims);
+                var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims, [Project]);
                 if (mismatch is not null && !harness && !live.Run.DidMatchRetry)
                 {
                     live.Run.DidMatchRetry = true;
@@ -2968,6 +2991,9 @@ public sealed partial class AgentChatSession : IDisposable
                 if (result["ok"]?.GetValue<bool>() != true)
                     throw new HarnessException(AgentChatPrompt.String(output["refusal"]) ?? AgentChatPrompt.Text(output));
                 var frames = tool == HarnessTool.ReadFrames ? live.Run.Images.Select(image => new HarnessFrame(0, 0, Convert.ToBase64String(image.Data))).ToArray() : null;
+                // A live session gets a look's pictures in that tool's own result, once.
+                live.Run.Images = [];
+                live.Run.WaitingLooks.Clear();
                 return new HarnessResult(output.DeepClone().AsObject(), frames);
             }
             finally { FinishActivityStep(live); }
@@ -3790,7 +3816,10 @@ public sealed partial class AgentChatSession : IDisposable
             var targets = timelines.OfType<JsonObject>().Select(ClipTarget).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).ToArray();
             target = targets.Length == 1 ? targets[0] : null;
         }
-        lock (gate) live.ActiveStep = new(live.FinishedSteps.Length + 1, kind, call.Tool, target, now());
+        // A look at the finished picture has its own label (scene plan, package 2): "Checking the finished picture".
+        var labelKey = kind == HarnessTool.ReadFrames && call.Args["picture"]?.GetValueKind() == System.Text.Json.JsonValueKind.String
+            && call.Args["picture"]!.GetValue<string>() == "finished" ? "read_frames.finished" : call.Tool;
+        lock (gate) live.ActiveStep = new(live.FinishedSteps.Length + 1, kind, labelKey, target, now());
         RefreshStatusAndNotify();
     }
 
@@ -4084,7 +4113,8 @@ public sealed partial class AgentChatSession : IDisposable
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3")
         {
-            Images = pictures.Images.Count > 0 ? pictures.Images.Select(picture => picture.Image).ToArray() : run.Images,
+            // A marked message's pictures and a look's go together; neither replaces the other.
+            Images = [.. pictures.Images.Select(picture => picture.Image), .. run.Images],
             AgentChatKeyApproved = keyApproved,
         };
     }

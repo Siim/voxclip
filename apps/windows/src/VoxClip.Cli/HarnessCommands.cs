@@ -20,6 +20,9 @@ internal static class HarnessCommands
         var recording = new Option<string?>("--recording-key") { Description = "Preview a cached local companion transcript." };
         var clip = new Option<string>("--clip") { Required = true, Description = "Clip id from clips." };
         var times = new Option<string[]>("--time") { Required = true, Description = "Source seconds. Repeat up to four times." };
+        var picture = new Option<string?>("--picture") { Description = "source (the default): the recording as filmed. finished: the clip's finished frames." };
+        var framesClip = new Option<string?>("--clip") { Description = "With --picture finished, the clip to draw; it may be left out for a proposal of one clip." };
+        var proposal = new Option<string?>("--proposal") { Description = "With --picture finished, the staged proposal's id, drawn before anyone keeps it." };
 
         Add("mcp", "Serve local tools over stdio for one saved .voxclip project.", null, null);
         Add("transcript", "Read a page of a project's timed transcript as JSON.", HarnessTool.ReadTranscript,
@@ -30,8 +33,15 @@ internal static class HarnessCommands
         Add("takes", "Read matched takes across recordings as JSON.", HarnessTool.ReadTakes, (_, _) => Arguments(new { }));
         Add("decisions", "Read a clip's saved decisions as JSON.", HarnessTool.ReadDecisions,
             (result, _) => Arguments(new { clipId = result.GetValue(clip) }), clip);
-        Add("frames", "Read local JPEG thumbnails at project times as JSON.", HarnessTool.ReadFrames,
-            (result, _) => Arguments(new { times = result.GetValue(times)!.Select(SourceTime).ToArray() }), times);
+        Add("frames", "Read local JPEG frames at project times as JSON: source thumbnails, or a clip's finished picture.", HarnessTool.ReadFrames,
+            (result, _) =>
+            {
+                var fields = new JsonObject { ["times"] = new JsonArray([.. result.GetValue(times)!.Select(text => JsonValue.Create(SourceTime(text)))]) };
+                if (result.GetValue(picture) is { } choice) fields["picture"] = choice;
+                if (result.GetValue(framesClip) is { } clipId) fields["clipId"] = clipId;
+                if (result.GetValue(proposal) is { } id) fields["proposal"] = id;
+                return Arguments(fields);
+            }, times, picture, framesClip, proposal);
         Add("propose-timeline", "Read a JSON timeline on stdin and stage it for review in VoxClip.", HarnessTool.ProposeTimeline,
             (_, ct) => ReadTimelineAsync(ct));
 

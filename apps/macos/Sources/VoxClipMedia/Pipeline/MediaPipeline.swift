@@ -102,10 +102,13 @@ public struct CompositionBuilder: Sendable {
     /// `allowsFractionalFrameRate` is only for the lip-sync mezzanine and result conform, which keep the source's own rate
     /// (29.97 fps and similar); exports keep whole frame rates.
     /// `previewFailures` hears about a preview's failed or degraded frames (design.md §5.4.4 g); exports pass none.
+    /// `pictureOnly` builds the picture alone, for stills that never play (a look at the finished picture, the check's
+    /// text-over-face note): no sound is read, mixed, staged or written, and the timing is the full build's.
     public func build(_ request: RenderRequest, includeDisclosure: Bool = true,
                       colorCorrection: (scale: Double, bias: Double)? = nil, allowsFractionalFrameRate: Bool = false,
-                      previewFailures: PreviewFrameFailures? = nil, includesSourceAudio: Bool = true,
+                      previewFailures: PreviewFrameFailures? = nil, includesSourceAudio: Bool = true, pictureOnly: Bool = false,
                       isolation: isolated (any Actor)? = #isolation) async throws -> RenderGraph {
+        let includesSourceAudio = includesSourceAudio && !pictureOnly
         try Task.checkCancellation()
         let plan = request.plan
         let sourceOrdered = plan.kept.sorted { $0.startSample < $1.startSample }
@@ -135,12 +138,14 @@ public struct CompositionBuilder: Sendable {
         var sources: [String: CompositionRecording] = [:]
         let primaryKey = request.sourceContentKey ?? ""
         if request.recordings.isEmpty {
-            sources[primaryKey] = try await CompositionRecording(url: request.sourceURL, includesAudio: includesSourceAudio)
+            sources[primaryKey] = try await CompositionRecording(url: request.sourceURL, includesAudio: includesSourceAudio,
+                                                                  restricted: request.restrictsReferences)
         }
         for recording in request.recordings {
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: recording.url.path) else { throw VoxClipError.recordingMissing(recording.region.label) }
-            sources[recording.key] = try await CompositionRecording(url: recording.url, includesAudio: includesSourceAudio)
+            sources[recording.key] = try await CompositionRecording(url: recording.url, includesAudio: includesSourceAudio,
+                                                                    restricted: request.restrictsReferences)
         }
         let orientation = (sources[primaryKey] ?? sources.values.first)?.orientation ?? .up
         let composition = AVMutableComposition()
@@ -200,7 +205,7 @@ public struct CompositionBuilder: Sendable {
         let demos = try await ContextDemoCompositionRoute.insert(request, into: composition, scratchRoot: scratchRoot)
         let lipsync = try await LipsyncComposition.insert(request, into: composition, scratchRoot: scratchRoot)
         var lease: VoiceLabRenderLease?
-        if synthetic {
+        if synthetic, !pictureOnly {
             guard let audio, let voicePlan else { throw VoxClipError.noAudioTrack }
             lease = try await VoiceLabAudioRenderer.stage(request: request, scratchRoot: scratchRoot)
             let mixed = AVURLAsset(url: lease!.mixedAudioURL)
@@ -265,7 +270,7 @@ public struct CompositionBuilder: Sendable {
         let frameDuration = videoComposition.frameDuration
         var musicTrack: AVMutableCompositionTrack?
         var musicLease: MusicBedLease?
-        if let music = request.music, music.entry.segments?.isEmpty != true {
+        if !pictureOnly, let music = request.music, music.entry.segments?.isEmpty != true {
             // The bed is fitted to the rendered length, never sped up, and ducks under the voice as it plays.
             let bed = try await MusicBedRenderer.stage(music, composition: composition, voiceTrack: voiceTrack,
                                                        durationSeconds: rendered.seconds, scratchRoot: scratchRoot,
@@ -283,7 +288,7 @@ public struct CompositionBuilder: Sendable {
         }
         var effectsTrack: AVMutableCompositionTrack?
         // Bleep tones and sounds are placed on the rendered timeline (a clip's speed moves them, never their pitch).
-        let effectsLease = try await EffectAudio.stage(request, durationSeconds: rendered.seconds, scratchRoot: scratchRoot)
+        let effectsLease = pictureOnly ? nil : try await EffectAudio.stage(request, durationSeconds: rendered.seconds, scratchRoot: scratchRoot)
         if let effectsLease {
             let effectsAsset = AVURLAsset(url: effectsLease.url) // Held while its track is inserted.
             guard let effectTrack = try await MediaSupport.audioTrack(in: effectsAsset),
@@ -400,8 +405,8 @@ struct CompositionRecording {
     let frameDuration: CMTime
     let firstFrame: CMTimeRange
 
-    init(url: URL, includesAudio: Bool, isolation: isolated (any Actor)? = #isolation) async throws {
-        let asset = AVURLAsset(url: url)
+    init(url: URL, includesAudio: Bool, restricted: Bool = false, isolation: isolated (any Actor)? = #isolation) async throws {
+        let asset = MediaSupport.asset(url, restricted: restricted)
         guard let video = try await asset.loadTracks(withMediaType: .video).first else { throw VoxClipError.decodeFailed("No video track") }
         let (transform, range, nominalRate, edits) = try await video.load(.preferredTransform, .timeRange, .nominalFrameRate, .segments)
         let firstPicture = edits.first { !$0.isEmpty }?.timeMapping.target ?? range
@@ -410,7 +415,9 @@ struct CompositionRecording {
         let frame = CMTime(seconds: 1 / max(1, Double(nominalRate)), preferredTimescale: 600_000)
         self.asset = asset
         self.video = video
-        audio = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
+        let audioTrack = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
+        if restricted { try await MediaSupport.requireSelfContained([video] + (audioTrack.map { [$0] } ?? [])) }
+        audio = audioTrack
         orientation = MediaSupport.orientation(transform)
         var makerProfile: String?
         for item in (try? await asset.load(.metadata)) ?? [] {

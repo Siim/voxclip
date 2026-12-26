@@ -234,6 +234,90 @@ extension AgentChatSession {
 
     static let proposalNotSaved = "This change couldn't be saved, so it wasn't made."
 
+    /// The looks a run takes at one clip's finished picture: the look after a proposal, and one after its correction.
+    static let looksPerClip = 2
+    static let finishNow = "Finish now: this request already looked at this clip's finished picture twice."
+    /// A look's result once Continue dropped its pictures, which never went out (review 2 of the finished picture, finding H).
+    static let notShownAfterContinue = "Not shown: the request was continued, so these frames were never sent. Look again to see them."
+
+    /// A proposal a look may draw (scene plan, package 2, review cause 2): propose_timeline and a revision hand one to the
+    /// run for each clip of each change they returned, and one for a clip whose pictures changed without a row (B-roll, a
+    /// screenshot, a stack). Every handle is bound to one clip: a row on one clip is its change id, and a row that names no
+    /// clip, such as a revision across clips, gives `<row>@<clip>` for each clip it touched (review 2 of the finished
+    /// picture, finding G).
+    struct LookHandle: Equatable {
+        let id: String
+        /// The row it reads in the thread: `id`, or the row a per-clip handle was made from.
+        let row: String
+        let clipID: String
+        /// The turn whose row it is: the run's own, or the earlier turn a revision changed.
+        let turnID: String
+        /// The row's patch and version as they were handed out.
+        let patch: [AgentPatch]
+        let version: Int?
+        /// For a change without a row, the clip's footage placements as they were handed out.
+        var footage: [ClipFootage]? = nil
+
+        init(id: String, row: String? = nil, clipID: String, turnID: String, patch: [AgentPatch], version: Int?,
+             footage: [ClipFootage]? = nil) {
+            self.id = id
+            self.row = row ?? id
+            self.clipID = clipID
+            self.turnID = turnID
+            self.patch = patch
+            self.version = version
+            self.footage = footage
+        }
+    }
+
+    /// The handle `id` that read_frames may show as the present state, checked against the saved rows and the project
+    /// before anything is drawn, never against the run's own copy: still in the thread, not undone, not changed since it was
+    /// handed out, not replaced by a later change whose patch overlaps it by `AgentPatchPath.overlaps`, and every field its
+    /// patch wrote still as it wrote it, so a hand edit counts as a change. Kept or waiting is fine; anything else is refused
+    /// with the reason.
+    static func lookable(_ id: String, clipID: String?, looks: [String: LookHandle], turn: AgentTurn, project: Project) throws -> LookHandle {
+        let turns = project.agentThread?.turns ?? []
+        // A turn resumed after a stop runs again from its checkpoint: its own saved rows stay its handles, as they are now.
+        let resumed = turns.first { $0.id == turn.id }?.changes.first { $0.id == id }.flatMap { row in
+            row.clipId.map { LookHandle(id: id, clipID: $0, turnID: turn.id, patch: row.patch, version: row.version) }
+        }
+        guard let handle = looks[id] ?? resumed else {
+            if turns.contains(where: { $0.id != turn.id && $0.changes.contains { $0.id == id } }) {
+                throw HarnessError.invalid("Change \(id) belongs to another turn. Look at a change from this turn, or without proposal at the clip as it is now.")
+            }
+            throw HarnessError.invalid("There is no change \(id) in this turn. Use an id from propose_timeline's changes.")
+        }
+        if let clipID, clipID != handle.clipID {
+            throw HarnessError.invalid("Change \(id) is on clip \(handle.clipID), not \(clipID). Leave clipId out to look at its clip.")
+        }
+        let changed = HarnessError.invalid("Change \(id) changed after propose_timeline returned it. Look without proposal at the clip as it is now.")
+        if let footage = handle.footage {
+            guard project.media.footage.filter({ $0.clipID == handle.clipID }) == footage else { throw changed }
+            return handle
+        }
+        let rows = turns.flatMap { owner in owner.changes.map { (turn: owner.id, change: $0) } }
+        let undone = HarnessError.invalid("Change \(id) was undone, so the picture can't show it.")
+        guard let index = rows.firstIndex(where: { $0.turn == handle.turnID && $0.change.id == handle.row }) else {
+            // The run's own row goes only when the editor's Undo brings back a project without it while the run goes on.
+            if handle.turnID == turn.id { throw undone }
+            throw HarnessError.invalid("Change \(id) is no longer in the chat, so the picture can't show it.")
+        }
+        let row = rows[index].change
+        guard row.state != .undone, row.review != .undone else { throw undone }
+        guard row.patch == handle.patch, row.reviewVersion == (handle.version ?? 1) else { throw changed }
+        if let later = rows[(index + 1)...].first(where: { later in
+            later.change.state != .undone && later.change.review != .undone
+                && later.change.patch.contains { patch in row.patch.contains { AgentPatchPath.overlaps($0, patch) } }
+        }) {
+            guard later.turn == turn.id else {
+                throw HarnessError.invalid("Change \(id) was replaced by a later change. Look without proposal at the clip as it is now.")
+            }
+            throw HarnessError.invalid("Change \(id) was replaced by \(later.change.id) in this turn. Look at \(later.change.id) instead.")
+        }
+        guard AgentTurns.holds(row.patch, in: project) else { throw changed }
+        return handle
+    }
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
         var bounded = toolBounds(run)
@@ -245,6 +329,7 @@ extension AgentChatSession {
         var appliedProposal = false
         var ok = false
         var scopedClipForStale: String? = nil
+        var handedOut: [LookHandle] = []
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
@@ -276,16 +361,30 @@ extension AgentChatSession {
             }
             let aim = bounded.turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
-            /// The project without the aimed change, where its revision is proposed. The tool runs on the snapshot's basis; the
-            /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
+            /// The project without the revised turn, or only its aimed change, where the revision is proposed, as on Windows
+            /// (review 2 of the finished picture, finding D): a whole-turn revision takes the turn's own title away instead of
+            /// adding a second one. The tool runs on the snapshot's basis; the proposal is then applied again on the live
+            /// project's, so a note or hand edit saved during the await survives.
             func revisionBasis(_ source: Project) throws -> Project {
-                guard let revision, let changeID = aim?.changeId else { return source }
-                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID),
+                guard let revision else { return source }
+                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: aim?.changeId),
                                                 pinned: pinnedTurnIDs)
-                // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it.
+                // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it,
+                // and one it doesn't name may go only without paid voice work.
                 if let timeline {
                     let existing = Set(basis.edits.clips.map(\.id))
                     let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
+                    let discarded = source.edits.clips.filter { !existing.contains($0.id) && !targets.contains($0.id) }
+                    if !discarded.isEmpty {
+                        let windows = StoryClips.lipsyncWindows(source)
+                        let words = windows.isEmpty ? [] : ProjectClock.build(source).words
+                        if discarded.contains(where: { clip in
+                            source.voiceLab.wholeClipRevoices?.contains { $0.clipId == clip.id } == true
+                                || StoryClips.times(clip, words: words).contains { span in windows.contains { StoryClips.overlaps(span, $0) } }
+                        }) {
+                            throw HarnessError.invalid("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.")
+                        }
+                    }
                     for (index, clip) in source.edits.clips.enumerated() where !existing.contains(clip.id) && targets.contains(clip.id) {
                         let previous = source.edits.clips[..<index].last { earlier in basis.edits.clips.contains { $0.id == earlier.id } }
                         let position = previous.flatMap { earlier in basis.edits.clips.firstIndex { $0.id == earlier.id } }.map { $0 + 1 } ?? 0
@@ -305,17 +404,37 @@ extension AgentChatSession {
                 }
             }
             try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: snapshot)
-            /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            /// The revision's new effects and cues take the aimed change's ids; others get ids outside it. A proposal that
+            /// revises nothing never lands on another item by its number, and its text replaces the same text this turn added.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
                       let original = applied.agentThread?.turns.first(where: { $0.id == revision })?.changes.first(where: { $0.id == changeID })
-                else { return nil }
+                else { return revision == nil ? AgentChangeContext.proposalIDs(addedThisTurn: AgentChangeContext.addedEffects(turn, in: applied)) : nil }
                 return AgentChangeContext.revisionIDs(original, basis: basis, applied: applied)
             }
             let toolBasis = try revisionBasis(snapshot)
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: toolBasis, shared: shared,
+            var arguments = call.args
+            var unbought: [AgentTurn.Offer.Kind] = []
+            if tool == .readFrames, call.args[ai: "picture"] == .string("finished") {
+                // The live project already holds the run's proposals; a named one must be a handle this run was given,
+                // still as it was handed out.
+                if case .string(let id)? = call.args.aiObject?["proposal"] {
+                    let handle = try Self.lookable(id, clipID: call.args[ai: "clipId"].aiString, looks: run.looks, turn: turn, project: snapshot)
+                    if call.args.aiObject?["clipId"] == nil, case .object(var fields) = arguments {
+                        fields["clipId"] = .string(handle.clipID)
+                        arguments = .object(fields)
+                    }
+                }
+                let clipID = arguments[ai: "clipId"].aiString
+                if let clipID, run.finishedLooks[clipID, default: 0] >= Self.looksPerClip { throw HarnessError.invalid(Self.finishNow) }
+                unbought = turn.offers.filter { offer in
+                    offer.state != .bought && (offer.target == nil || offer.target == clipID)
+                        && [.generateMusic, .revoice, .illustration, .lipSync].contains(offer.kind)
+                }.map(\.kind)
+            }
+            let result = try await HarnessTools.call(tool, arguments: arguments, project: toolBasis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
+                                                     finishedFrames: finishedFrames, music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
             guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
@@ -356,14 +475,36 @@ extension AgentChatSession {
                 try requireClipIsolation(run: run, changes: isolationChanges, in: live, candidate: change.project)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
-                fields["changes"] = .array(change.changes.map { change in
-                    .object(["id": .string(change.id), "label": .string(change.label),
-                             "paths": .array(change.patch.map { .string($0.path) })])
-                })
+                // One look handle for each clip of each change returned, bound to it, and one for each clip whose pictures
+                // changed without a row; read_frames accepts only these, checked again against the live state before it draws.
+                var listed: [JSONValue] = []
+                for row in change.changes {
+                    var clips: [String] = []
+                    for clip in row.clipId.map({ [$0] }) ?? change.clipIDs where !clips.contains(clip) { clips.append(clip) }
+                    let paths = JSONValue.array(row.patch.map { .string($0.path) })
+                    if clips.isEmpty { listed.append(.object(["id": .string(row.id), "label": .string(row.label), "paths": paths])) }
+                    for clip in clips {
+                        let id = clips.count == 1 ? row.id : "\(row.id)@\(clip)"
+                        handedOut.append(LookHandle(id: id, row: row.id, clipID: clip, turnID: revision ?? turn.id, patch: row.patch,
+                                                    version: row.version))
+                        listed.append(.object(["id": .string(id), "label": .string(clips.count == 1 ? row.label : "\(row.label), on clip \(clip)"),
+                                               "paths": paths]))
+                    }
+                }
+                var seen = Set<String>()
+                for clip in change.clipIDs where seen.insert(clip).inserted && !change.changes.contains(where: { $0.clipId == clip }) {
+                    let footage = change.project.media.footage.filter { $0.clipID == clip }
+                    guard footage != live.media.footage.filter({ $0.clipID == clip }) else { continue }
+                    run.pictureHandles += 1
+                    let id = "\(turn.id)-p\(run.pictureHandles)"
+                    handedOut.append(LookHandle(id: id, clipID: clip, turnID: turn.id, patch: [], version: nil, footage: footage))
+                    listed.append(.object(["id": .string(id), "label": .string("The pictures on clip \(clip)"), "paths": .array([])]))
+                }
+                fields["changes"] = .array(listed)
                 if !change.offers.isEmpty {
                     fields["offers"] = AgentChatPrompt.json(change.offers)
                 }
-                if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes) }
+                if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes, projects: [change.project, live]) }
             }
             if tool == .offer {
                 let offerID = "\(turn.id)-o\(turn.offers.count + 1)"
@@ -415,11 +556,20 @@ extension AgentChatSession {
                         targets: call.args[ai: "targets"].aiArray.compactMap(\.aiString), turnID: turn.id)
                 }
             }
+            if tool == .readFrames, let text = HarnessFinishedPicture.notInPicture(unbought) { fields["notInPicture"] = .string(text) }
             if tool == .readFrames {
-                run.images = Array(result.images.prefix(4)).compactMap { frame in
+                let finished = result.fields["picture"] == .string("finished")
+                if finished, let clipID = result.fields["clipId"]?.aiString { run.finishedLooks[clipID, default: 0] += 1 }
+                let clipTimes = result.fields["frames"]?.aiArray.filter { $0[ai: "shown"] != .bool(false) }.map { $0[ai: "clipSeconds"] } ?? []
+                let waiting = run.images.count
+                defer { if run.images.count > waiting { run.waitingLooks.append(run.results.count) } }
+                run.images += Array(result.images.prefix(4)).enumerated().compactMap { index, frame in
                     guard let jpeg = Data(base64Encoded: frame.jpeg) else { return nil }
-                    return LLMImage(label: "Source frame at \(frame.actual) seconds", mediaType: "image/jpeg",
-                                    data: jpeg, width: 0, height: 0)
+                    let label: String
+                    if finished, clipTimes.indices.contains(index), case .number(let seconds) = clipTimes[index] {
+                        label = "Finished frame of the clip at \(HarnessFinishedPicture.seconds(seconds)) seconds"
+                    } else { label = "Source frame at \(frame.actual) seconds" }
+                    return LLMImage(label: label, mediaType: "image/jpeg", data: jpeg, width: 0, height: 0)
                 }
             }
             if turn.offers.count > firstOffer {
@@ -447,6 +597,11 @@ extension AgentChatSession {
         let seconds = start.duration(to: .now).components
         let duration = Int(seconds.seconds * 1000 + seconds.attoseconds / 1_000_000_000_000_000)
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
+        // A look changes no row: its step keeps the saved row's changes, not the run's copy, so a look refused after the
+        // editor's Undo never writes the undone change back into the row (review 2 of the finished picture, finding F).
+        if call.tool == HarnessTool.readFrames.rawValue, let saved = project.agentThread?.turns.first(where: { $0.id == turn.id }) {
+            turn.changes = saved.changes
+        }
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
@@ -465,6 +620,7 @@ extension AgentChatSession {
             ])
             appliedProposal = false
         }
+        if appliedProposal { for handle in handedOut { run.looks[handle.id] = handle } }
         run.turn = turn
         if advanceOnRead, ok, call.tool.hasPrefix("read_") {
             return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot
@@ -916,13 +1072,40 @@ enum AgentChatMatch {
         ("title", ["title", "headline"], ["title"])
     ]
 
-    static func kinds(in changes: [AgentChange]) -> [String] {
-        let paths = changes.filter { $0.state == .applied }.flatMap(\.patch).map { $0.path.lowercased() }
-        return categories.filter { category in paths.contains { path in category.paths.contains { path.contains($0) } } }.map(\.name)
+    /// The categories an effect of an unknown kind may be.
+    private static let effectCategories: Set<String> = ["title", "look", "punch-in"]
+
+    /// The categories the changes show. A path names its own (music, captions, a zoom's keyframes), and a change inside an
+    /// effect counts as that effect (review 2 of the finished picture, finding J): its kind comes from the patch's own value
+    /// or, by its id, from `projects`, the project before or after the change. An effect whose kind can't be found counts as
+    /// every effect category, so a truthful summary never costs a second request.
+    static func kinds(in changes: [AgentChange], projects: [Project] = []) -> [String] {
+        let patches = changes.filter { $0.state == .applied }.flatMap(\.patch)
+        var found = Set<String>(), paths: [String] = []
+        for patch in patches {
+            guard let tokens = AgentPatchPath.tokens(patch.path), tokens.count >= 2, tokens[0] == .key("clipEffects"),
+                  case .member(let id) = tokens[1] else {
+                paths.append(patch.path.lowercased())
+                continue
+            }
+            let own = [patch.before, patch.after].lazy.compactMap { $0[ai: "kind"].aiString.flatMap(ClipEffect.Kind.init(rawValue:)) }.first
+            guard let kind = own ?? projects.lazy.compactMap({ $0.clipEffects.first { $0.id == id }?.kind }).first else {
+                found.formUnion(effectCategories)
+                continue
+            }
+            switch kind {
+            case .title: found.insert("title")
+            case .colourLook: found.insert("look")
+            default: break
+            }
+        }
+        return categories.filter { category in
+            found.contains(category.name) || paths.contains { path in category.paths.contains { path.contains($0) } }
+        }.map(\.name)
     }
 
-    static func missing(in summary: String, changes: [AgentChange], revised: [String]) -> String? {
-        let existing = Set(kinds(in: changes) + revised)
+    static func missing(in summary: String, changes: [AgentChange], revised: [String], projects: [Project] = []) -> String? {
+        let existing = Set(kinds(in: changes, projects: projects) + revised)
         let clauses = summary.lowercased().components(separatedBy: CharacterSet(charactersIn: ".;!?\n"))
         return categories.first { category in
             !existing.contains(category.name) && clauses.contains { clause in
