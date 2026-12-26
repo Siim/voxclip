@@ -229,7 +229,7 @@
       "items": {
         "$ref": "#/$defs/projectScene"
       },
-      "description": "Graphics clips own (doc/spec/scenes.md, editing.md §10.12): one scene page per clip at most, written in schema v11 when nonempty. Checked at runtime, beyond this schema: one scene per clip, unique ids, the clip exists, and each variant's weight (a string's UTF-8 bytes plus 2, a number 8, true and null 4, false 5, containers 2 plus items, commas and keys) is at most 262144."
+      "description": "Graphics clips own (doc/spec/scenes.md, editing.md §10.12): one scene page per clip at most, written in schema v11 when nonempty. Checked at runtime, beyond this schema: one scene per clip, unique ids, the clip exists, and each variant's weight (a string's UTF-8 bytes plus 2, a number 8, true and null 4, false 5, containers 2 plus items, commas and keys) is at most 262144, nesting at most 32 levels, its numbers finite and whole numbers within ±9007199254740991."
     },
     "styleKit": {
       "$ref": "#/$defs/styleKit"

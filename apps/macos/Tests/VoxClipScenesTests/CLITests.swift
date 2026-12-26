@@ -250,6 +250,27 @@ struct SceneCLITests {
         }
     }
 
+    /// A clip number is checked before anything is taken from it, and an add that is refused allows and stores no folder
+    /// (review 4b, 18 and "later").
+    @Test func aBadClipOrAnchorChangesNothing() async throws {
+        let folder = ScenesFixture.temporary("cli-bad")
+        let projectURL = try await Self.project(in: folder)
+        let page = ScenesFixture.page("story"), anchors = try Self.anchors(in: folder)
+        for clip in ["-9223372036854775808", "0", "3", "9223372036854775807"] {
+            let run = try await Self.cli(["scene", "add", "--project", projectURL.path, "--clip=\(clip)", "--folder", page.path, "--anchors", anchors.path], in: folder)
+            #expect(run.status != 0 && run.stderr.contains("The requested clip does not exist."), "clip \(clip): \(run)")
+        }
+        let wrong = folder.appendingPathComponent("wrong.json")
+        try ScenesFixture.json(["layers": ["front"], "beats": [["id": "words", "firstWordId": "w2", "lastWordId": "w99"]]]).write(to: wrong)
+        let refused = try await Self.cli(["scene", "add", "--project", projectURL.path, "--clip", "1", "--folder", page.path, "--anchors", wrong.path], in: folder)
+        #expect(refused.status != 0, "\(refused)")
+        let scenes = folder.appendingPathComponent("data/Scenes", isDirectory: true)
+        let digest = try SceneAssets.digest(of: page)
+        #expect(!SceneAssets(root: scenes).isAllowed(digest) && !FileManager.default.fileExists(atPath: SceneAssets(root: scenes).folder(digest).path),
+                "nothing allowed or stored: \(refused)")
+        #expect(try await JSONProjectStore().load(from: projectURL).scenes.isEmpty)
+    }
+
     /// A scene that can't be drawn: `scene check` and `check` say why, the export fails in plain words and leaves no file.
     @Test func aSceneThatCantBeDrawnSaysWhy() async throws {
         let folder = ScenesFixture.temporary("cli-gone")

@@ -46,6 +46,26 @@ public static class ProjectScenes
         _ => throw Problem("scenes", "invalid value")
     };
 
+    /// <summary>The largest whole number a variant's data may hold: the integers a double keeps exactly, the same for both
+    /// readers. 2^53 itself is refused, because a reader that parses numbers as doubles reads 2^53 + 1 as 2^53.</summary>
+    public const double MaximumWholeNumber = 9_007_199_254_740_991d;
+    /// <summary>How deep a variant's data may nest: the variant itself is level 1, each object or array inside it one more.</summary>
+    public const int MaximumDepth = 32;
+
+    /// <summary>Why both readers might not keep <paramref name="value"/> exactly, in words, or null: a number that is not
+    /// finite, a whole number beyond ±<see cref="MaximumWholeNumber"/>, or nesting deeper than <see cref="MaximumDepth"/>.</summary>
+    public static string? DataProblem(JsonElement value, int depth = 1) => value.ValueKind switch
+    {
+        JsonValueKind.Number => !value.TryGetDouble(out var number) || !double.IsFinite(number) ? "expected a finite number"
+            : Math.Round(number) == number && Math.Abs(number) > MaximumWholeNumber ? "a whole number beyond ±9007199254740991" : null,
+        JsonValueKind.Array => depth > MaximumDepth ? "nested deeper than 32 levels"
+            : value.EnumerateArray().Select(item => DataProblem(item, depth + 1)).FirstOrDefault(problem => problem is not null),
+        JsonValueKind.Object => depth > MaximumDepth ? "nested deeper than 32 levels"
+            : value.EnumerateObject().OrderBy(field => field.Name, StringComparer.Ordinal)
+                .Select(field => DataProblem(field.Value, depth + 1)).FirstOrDefault(problem => problem is not null),
+        _ => null,
+    };
+
     /// <summary>The wire shape before decoding: exact keys and JSON types, the limits, and one scene per clip.</summary>
     internal static void ValidateWire(JsonElement value)
     {
@@ -99,6 +119,7 @@ public static class ProjectScenes
                 Require(Shapes.Contains(variant.Name, StringComparer.Ordinal), path + "/variants", "unknown shape");
                 Require(variant.Value.ValueKind == JsonValueKind.Object, $"{path}/variants/{variant.Name}", "expected object");
                 Require(Weight(variant.Value) <= MaximumVariantWeight, $"{path}/variants/{variant.Name}", "variant over 256 KB");
+                if (DataProblem(variant.Value) is { } problem) throw Problem($"{path}/variants/{variant.Name}", problem);
             }
         }
     }

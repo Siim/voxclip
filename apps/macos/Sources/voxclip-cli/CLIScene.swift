@@ -111,7 +111,8 @@ struct SceneRemove: AsyncParsableCommand {
 enum CLIScene {
     static func clip(_ name: String, in project: Project) throws -> ClipRange {
         let clips = project.edits.clips
-        if let number = Int(name), clips.indices.contains(number - 1) { return clips[number - 1] }
+        // The bounds first: nothing is taken from a number that may be Int.min.
+        if let number = Int(name), number >= 1, number <= clips.count { return clips[number - 1] }
         if let named = clips.first(where: { $0.id == name }) { return named }
         throw ValidationError("The requested clip does not exist.")
     }
@@ -160,10 +161,9 @@ enum CLIScene {
             guard !file.contains("/"), !file.hasPrefix(".") else { throw ValidationError("A variant is a file in the folder: \(file).") }
             variants[shape] = try variant(folder.appendingPathComponent(file))
         }
-        let assets = assets()
+        // Everything else is checked before the folder is stored and this Mac allows it: a refused add changes nothing.
         let digest: String
-        do { digest = try assets.store(folder); try assets.allow(digest) }
-        catch let problem as SceneAssetProblem { throw ValidationError(problem.description) }
+        do { digest = try SceneAssets.digest(of: folder) } catch let problem as SceneAssetProblem { throw ValidationError(problem.description) }
         let beats = anchors.beats.map { beat in
             ProjectScene.Beat(id: beat.id, name: beat.name ?? beat.id, firstWordId: beat.firstWordId, lastWordId: beat.lastWordId,
                               startOffset: beat.startOffset ?? 0, endOffset: beat.endOffset ?? 0)
@@ -174,6 +174,11 @@ enum CLIScene {
                                  title: anchors.title ?? folder.lastPathComponent, asset: digest, layers: layers, captions: captions,
                                  beats: beats, variants: variants)
         project = try applying(existing == nil ? .add(scene) : .replace(scene), to: project)
+        let assets = assets()
+        do {
+            guard try assets.store(folder) == digest else { throw ValidationError("The folder changed while VoxClip stored it. Add it again.") }
+            try assets.allow(digest)
+        } catch let problem as SceneAssetProblem { throw ValidationError(problem.description) }
         try await JSONProjectStore().save(project, to: url)
         let shapes = scene.shapes.map(\.rawValue)
         let line = "\(existing == nil ? "Added" : "Replaced") the graphics of clip \(clip.id): \(beats.count) beat\(beats.count == 1 ? "" : "s"), "

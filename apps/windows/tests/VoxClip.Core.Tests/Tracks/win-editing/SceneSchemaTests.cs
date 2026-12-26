@@ -116,6 +116,27 @@ public sealed class SceneSchemaTests
         Assert.IsType<VoxClipException>(Record.Exception(() => ProjectSerialization.Deserialize(Project(length + 1))));
     }
 
+    /// <summary>What both readers keep exactly: whole numbers within ±(2^53 − 1), fractions and 32 levels are read, saved and
+    /// read back the same; a number no double holds is refused, and so is a save of 2^53.</summary>
+    [Fact]
+    public void TheKeptVariantComesBackTheSame()
+    {
+        var kept = Vectors()["keptVariant"]!;
+        var document = JsonNode.Parse(Golden())!;
+        Edit(document, kept["pointer"]!.GetValue<string>(), kept["value"]!.DeepClone());
+        var read = ProjectSerialization.Deserialize(document.ToJsonString());
+        var variant = read.Scenes[0].GetProperty("variants").GetProperty("1:1");
+        Assert.True(JsonNode.DeepEquals(kept["value"], JsonNode.Parse(variant.GetRawText())));
+        var reread = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(read));
+        Assert.True(JsonElement.DeepEquals(variant, reread.Scenes[0].GetProperty("variants").GetProperty("1:1")));
+        var tooBig = document.ToJsonString().Replace("9007199254740991", "1e400", StringComparison.Ordinal);
+        Assert.True(Record.Exception(() => ProjectSerialization.Deserialize(tooBig)) is VoxClipException or JsonException);
+        var scene = JsonNode.Parse(read.Scenes[0].GetRawText())!;
+        scene["variants"]!["1:1"] = new JsonObject { ["ref"] = 9_007_199_254_740_992L };
+        var edited = read with { Scenes = [JsonDocument.Parse(scene.ToJsonString()).RootElement.Clone()] };
+        Assert.True(Record.Exception(() => ProjectSerialization.Serialize(edited)) is VoxClipException);
+    }
+
     [Fact]
     public void WeightCountsLikeCompactJson()
     {

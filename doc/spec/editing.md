@@ -1085,7 +1085,7 @@ A clip can own one **scene**: graphics written as a page (doc/spec/scenes.md) an
 | `layers` | some of `under`, `behind`, `front`, in that order |
 | `captions` | `shown`, or `hidden` when the page draws the words itself |
 | `beats` | at most 64, in the page's order: `id` (unique within the scene, the beat's id in the page's data), `name`, `firstWordId`, `lastWordId`, `startOffset` and `endOffset` (seconds, −10 to 10, added to the first word's start and the last word's end) |
-| `variants` | the page's data per shape (`9:16`, `16:9`, `4:5`, `1:1`): `scene.json` without the times, an object of weight at most 262,144 |
+| `variants` | the page's data per shape (`9:16`, `16:9`, `4:5`, `1:1`): `scene.json` without the times, an object of weight at most 262,144, nested at most 32 levels (the variant is the first), its numbers finite and its whole numbers within ±9,007,199,254,740,991 (both readers keep exactly these; 2^53 is refused, since a reader of doubles reads 2^53 + 1 as 2^53) |
 
 A variant's **weight** is measured the same way on both platforms: a string counts its UTF-8 bytes plus 2, a number 8, `true` and `null` 4, `false` 5; an array or object counts 2 plus its items, one comma between items, and for an object each key as a string and one colon. It stays close to the length of the compact JSON without depending on how a writer prints numbers or escapes characters, and keeps Undo light.
 
