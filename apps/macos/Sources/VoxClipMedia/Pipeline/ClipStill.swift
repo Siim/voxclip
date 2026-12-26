@@ -102,6 +102,7 @@ public final class ClipStillFrame: @unchecked Sendable {
     public func markedImage(_ aim: AgentAim) async throws -> LLMImage? {
         guard let shape = aim.shape, let seconds = aim.seconds else { return nil }
         let shown = shape.mapped(controls: instruction.request.clipControls, crop: try markGeometry())
+        // A marked frame goes to the chat, which looks at the frame as it will be: it waits for the scene.
         try await prepareScene()
         let image = try await Self.image(request().rendered(by: Self.compositor, instruction: instruction))
         let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in Self.draw(shown, in: context, size: size) }
@@ -149,17 +150,19 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// The whole frame as preview and export draw it at this time, with the colour state of `colorOf` (its look, adjustments
     /// and grade) in place of the clip's: byte for byte the export's frame with that colour, captions and titles included.
     /// The framing stays the render's own (shape, flip, quarter turns, reframe), whatever `colorOf` holds; nil removes the
-    /// colour state, for Compare's As filmed.
-    public func still(colorOf controls: ProjectClipControls?) async throws -> CGImage {
+    /// colour state, for Compare's As filmed. A still that only helps the hand (hover, Compare, drags) shows the scene as
+    /// far as it is drawn; `waitsForScene` (the chat's finished frames, an exported still) draws what it lacks first.
+    public func still(colorOf controls: ProjectClipControls?, waitsForScene: Bool = false) async throws -> CGImage {
         var render = instruction.request
         render.clipControls = Self.colour(of: controls, over: render.clipControls)
-        try await prepareScene()
+        if waitsForScene { try await prepareScene() }
         let buffer = try await request().rendered(by: Self.compositor, instruction: instruction.forStill(request: render))
         return try Self.image(buffer)
     }
 
-    /// A still shows the clip's scene as the export does: the frame's chunk and person mask are made first. A preview's
-    /// still that can't make them shows what is drawn; an export's fails.
+    /// A still that waits shows the clip's scene as the export does (look change 2): its one frame is drawn if the cache
+    /// lacks it, and its person mask is made. A preview's still that can't make them shows what is drawn; an export's
+    /// fails.
     private func prepareScene() async throws {
         guard let scene = instruction.scene, let n = scene.frame(at: renderedTime, size: size) else { return }
         do { try await scene.prepare(still: n) } catch {

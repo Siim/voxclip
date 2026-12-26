@@ -222,8 +222,9 @@ public enum SceneFrameChunk {
 
     struct Damaged: Error {}
 
-    /// The smallest rectangle holding every non-zero byte of a 32BGRA buffer, compressed.
-    static func encode(_ buffer: CVPixelBuffer, codec: SceneFrameStore.Codec) throws -> Encoded {
+    /// The smallest rectangle holding every non-zero byte of a 32BGRA buffer, its rows packed: what the cache keeps,
+    /// before packing.
+    static func stored(_ buffer: CVPixelBuffer) throws -> SceneStoredFrame {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw Damaged() }
@@ -241,6 +242,12 @@ public enum SceneFrameChunk {
         plain.withUnsafeMutableBytes { out in
             for row in 0..<h { memcpy(out.baseAddress! + row * rowBytes, base + (top + row) * rowStride + left * 4, rowBytes) }
         }
+        return .pixels(x: left, y: top, width: w, height: h, bytes: plain)
+    }
+
+    /// The smallest rectangle holding every non-zero byte of a 32BGRA buffer, compressed.
+    static func encode(_ buffer: CVPixelBuffer, codec: SceneFrameStore.Codec) throws -> Encoded {
+        guard case .pixels(let left, let top, let w, let h, let plain) = try stored(buffer) else { return .empty }
         let capacity = plain.count + plain.count / 16 + 4096
         var packed = Data(count: capacity)
         let n = packed.withUnsafeMutableBytes { dst in

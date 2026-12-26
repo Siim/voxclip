@@ -72,13 +72,12 @@ public actor SceneDrawQueue {
         return missing.filter { $0 >= here } + missing.filter { $0 < here }.reversed()
     }
 
-    /// Draws every missing chunk of `job` (of `only` those chunks, when given) with `views` web views, in the order of
-    /// `missing(job, around:)`, reporting progress after each chunk. A chunk is always drawn whole, every frame of it
-    /// inside a beat, so a still's chunk serves the export too. Cancelling stops between frames; chunks written stay.
-    public func draw(_ job: SceneDrawJob, around frame: Int? = nil, only: Set<Int>? = nil, views: Int = 2,
+    /// Draws every missing chunk of `job` with `views` web views, in the order of `missing(job, around:)`, reporting
+    /// progress after each chunk. A chunk is always drawn whole. Cancelling stops between frames; chunks written stay.
+    public func draw(_ job: SceneDrawJob, around frame: Int? = nil, views: Int = 2,
                      progress: (@Sendable (SceneDrawProgress) -> Void)? = nil) async throws {
-        let todo = missing(job, around: frame).filter { only?.contains($0) ?? true }
-        let total = only.map { Set(job.chunks).intersection($0).count } ?? job.chunks.count
+        let todo = missing(job, around: frame)
+        let total = job.chunks.count
         var done = total - todo.count
         progress?(todo.isEmpty ? .ready : .drawing(done: done, of: total))
         guard !todo.isEmpty else { return }

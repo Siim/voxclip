@@ -201,6 +201,38 @@ struct SceneCompositeTests {
         #expect(try #require(graph.scene).store.hasChunk(graph.scene!.keys[0].value, .behind, chunk: 1))
     }
 
+    /// Look change 2: a still that waits for the scene (the chat's finished frames, a marked frame) draws only its own
+    /// frame, keeps it for that still and writes no chunk; it is the export's frame byte for byte. A still that only
+    /// helps the hand (hover, Compare) never waits: it shows what the cache has.
+    @Test func aStillDrawsOneFrameNotThirty() async throws {
+        let other = ScenesFixture.temporary("data")
+        let assets = SceneAssets(root: other.appendingPathComponent("Scenes", isDirectory: true))
+        try assets.allow(try assets.store(ScenesFixture.page("good")))
+        var request = try await Self.request(dataFolder: other)
+        var plain = request
+        plain.scene = nil
+        request.forPreview = true
+        plain.forPreview = true
+        let preview = try await CompositionBuilder().build(request)
+        let scene = try #require(preview.scene)
+        let still = try await ClipStillFrame.capture(preview, renderedSeconds: 45.0 / 30)
+        let withoutScene = try Self.bytes(await ClipStillFrame.capture(CompositionBuilder().build(plain), renderedSeconds: 45.0 / 30).still(colorOf: nil))
+        // For the hand: nothing drawn yet, so the frame as it is without the scene (its captions are shown anyway).
+        #expect(try Self.bytes(await still.still(colorOf: nil)) == withoutScene)
+        let started = Date()
+        let finished = try Self.bytes(await still.still(colorOf: nil, waitsForScene: true))
+        let took = Date().timeIntervalSince(started)
+        #expect(finished != withoutScene, "the still shows the scene")
+        let drawn = (try? FileManager.default.contentsOfDirectory(atPath: scene.store.folder(scene.keys[0].value).path)) ?? []
+        #expect(drawn.filter { $0.hasSuffix(".vxsf") }.isEmpty, "no chunk is written for a still: \(drawn)")
+        // The export's frame 45, from chunks drawn whole.
+        request.forPreview = false
+        let export = try await CompositionBuilder().build(request)
+        try await #require(export.scene).prepare()
+        #expect(try await Self.frames(export, [45])[45] == finished, "the same bytes")
+        print(String(format: "a still that waits: %.1f s for one frame (load %@)", took, SceneDrawTests.load()))
+    }
+
     /// No scene: no helper, no drawn frames, no masks. A scene with only `front` needs no masks.
     @Test func aClipWithoutASceneCostsNothing() async throws {
         let data = ScenesFixture.temporary("data")
