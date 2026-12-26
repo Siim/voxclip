@@ -203,13 +203,12 @@ struct TimelineEntries {
                                     ownLength: true))
             }
         }
-        // One item per beat of the clip's scene, on the titles' lane and drawn as they are: from its first word's start
-        // to its last word's end with its offsets, on the source clock.
-        if let scene = ProjectScenes.scene(of: scope, in: project), scene.enabled {
-            let words = Dictionary(clock.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for beat in scene.beats {
-                guard let first = words[beat.firstWordId], let last = words[beat.lastWordId] else { continue }
-                let start = max(0, first.start + beat.startOffset), end = last.end + beat.endOffset
+        // One item per beat of the clip's scene, on the titles' lane and drawn as they are: the beat the render draws (its
+        // surviving words, offsets in rendered seconds), brought back from rendered seconds to the editor's clock.
+        if let scope, let scene = ProjectScenes.scene(of: scope, in: project), scene.enabled,
+           let placed = SceneTiming.beats(of: scene, in: project, clipID: scope, fps: 30) {
+            for beat in placed.beats {
+                let start = clock.source(at: placed.speed.edited(beat.start)), end = clock.sourceEnd(at: placed.speed.edited(beat.end))
                 guard end > start else { continue }
                 result.append(.init(id: .scene(beat.id), kind: "scene", lane: .titles, span: .init(start: start, end: end)))
             }
@@ -295,6 +294,14 @@ struct TimelineClock {
     func source(at edited: Double) -> Double {
         if edited >= plan.duration, let last = pieces.last { return last.source.end }
         return plan.sourceTime(edited)
+    }
+
+    /// `source(at:)` for the end of a span: an edited time at the end of a piece stays in that piece, not the next one.
+    func sourceEnd(at edited: Double) -> Double {
+        if let piece = pieces.first(where: { $0.edited.start < edited && edited <= $0.edited.end }) {
+            return piece.source.start + edited - piece.edited.start
+        }
+        return source(at: edited)
     }
 
     func projected(_ span: TimeRange) -> [Piece] {

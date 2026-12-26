@@ -34,26 +34,65 @@ public enum SceneTiming {
     }
 
     /// The beats that play, in the scene's order, with rendered seconds. `words` are the project clock's words in order
-    /// (`ProjectClock.build(project).words`); `duration` is the clip's rendered length. A beat is left out when its first
-    /// or last word is unknown, when none of its words plays, or when less than one frame of it is left.
-    public static func beats(_ scene: ProjectScene, words: [Word], timeline: RenderTimeline, speed: ClipSpeedTiming,
+    /// (`ProjectClock.build(project).words`); `cut` the words cut by hand, which never count, even where a cut edge keeps
+    /// a few milliseconds of one (review 4b, 9); `duration` is the clip's rendered length. A beat is left out when its
+    /// first or last word is unknown, when none of its words plays, or when less than one frame of it is left. Each word
+    /// is placed once, however many beats name it.
+    public static func beats(_ scene: ProjectScene, words: [Word], cut: Set<String> = [], timeline: RenderTimeline, speed: ClipSpeedTiming,
                              duration: Double, fps: Double) -> [SceneBeatTime] {
         let index = Dictionary(words.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let pieces = TimelinePieces(timeline).pieces
-        func plays(_ word: Word) -> Bool {
-            word.end > word.start && pieces.contains { $0.source.lowerBound < word.end && word.start < $0.source.upperBound }
+        let kept = merged(TimelinePieces(timeline).pieces.map(\.source))
+        var placed: [Int: (start: Double, end: Double)?] = [:]
+        func rendered(_ i: Int) -> (start: Double, end: Double)? {
+            if let known = placed[i] { return known }
+            let word = words[i]
+            let result: (start: Double, end: Double)? = word.end > word.start && !cut.contains(word.id) && plays(word, in: kept)
+                ? (speed.rendered(timeline.mapTime(word.start)), speed.rendered(timeline.mapEndTime(word.end))) : nil
+            placed[i] = result
+            return result
         }
         return scene.beats.compactMap { beat -> SceneBeatTime? in
             guard let first = index[beat.firstWordId], let last = index[beat.lastWordId], first <= last else { return nil }
-            let kept = words[first...last].filter(plays)
-            guard !kept.isEmpty else { return nil }
             // Story parts may play words out of order: the beat runs from its earliest kept word to its latest.
-            let start = kept.map { speed.rendered(timeline.mapTime($0.start)) }.min()! + beat.startOffset
-            let end = kept.map { speed.rendered(timeline.mapEndTime($0.end)) }.max()! + beat.endOffset
-            let s = max(0, min(duration, start)), e = max(0, min(duration, end))
+            var start = Double.infinity, end = -Double.infinity
+            for i in first...last { if let time = rendered(i) { start = min(start, time.start); end = max(end, time.end) } }
+            guard start.isFinite else { return nil }
+            let s = max(0, min(duration, start + beat.startOffset)), e = max(0, min(duration, end + beat.endOffset))
             guard fps > 0, e - s >= 1 / fps - 1e-9 else { return nil }
             return SceneBeatTime(id: beat.id, start: s, end: e)
         }
+    }
+
+    /// The beats of `clipID`'s scene as a render of the clip places them, with the clip's speed timing: the timeline's
+    /// items and `voxclip-cli scene check` use the same beats the render draws. Nil when the clip has no timeline.
+    public static func beats(of scene: ProjectScene, in project: Project, clipID: String, fps: Double) -> (beats: [SceneBeatTime], speed: ClipSpeedTiming)? {
+        guard let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID) else { return nil }
+        let speed = ClipSpeedTiming(speed: ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1, timeline: timeline,
+                                    effects: ClipEffects.rendered(in: project, clipID: clipID))
+        let beats = beats(scene, words: words(of: project), cut: Set(project.edits.cutWordIds), timeline: timeline, speed: speed,
+                          duration: speed.rendered(timeline.duration), fps: fps)
+        return (beats, speed)
+    }
+
+    /// Source ranges sorted and merged where they overlap or touch.
+    static func merged(_ ranges: [Range<Double>]) -> [Range<Double>] {
+        var result: [Range<Double>] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) where !range.isEmpty {
+            if let last = result.last, range.lowerBound <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else { result.append(range) }
+        }
+        return result
+    }
+
+    /// Whether any of `word` plays: a sorted, merged range overlaps it (binary search).
+    static func plays(_ word: Word, in kept: [Range<Double>]) -> Bool {
+        var lower = 0, upper = kept.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if kept[middle].upperBound <= word.start { lower = middle + 1 } else { upper = middle }
+        }
+        return lower < kept.count && kept[lower].lowerBound < word.end
     }
 
     /// The project clock's words for `beats(_:...)`.

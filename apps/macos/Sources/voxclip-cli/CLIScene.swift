@@ -208,6 +208,7 @@ enum CLIScene {
         var groups: [JSONValue] = []
         var report: [JSONValue] = []
         if let input = render.scene {
+            if let problem = input.problem { problems.append(problem) }
             let playing = Set(input.beats.map(\.id))
             for beat in input.beats { lines.append(String(format: "  %@: %.2f to %.2f s", beat.id, beat.start, beat.end)) }
             for beat in scene.beats where !playing.contains(beat.id) { lines.append("  \(beat.id): not shown, its words are cut.") }

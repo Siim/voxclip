@@ -30,6 +30,8 @@ public struct SceneRenderInput: Sendable, Equatable {
     public let height: Int
     /// Whether VoxClip's own captions stay on this clip (the scene may draw its own words instead).
     public let captions: ProjectScene.Captions
+    /// Why the scene can't be shown though the project has it, in words, or nil (review 4b, 10).
+    public var problem: String?
 
     public init(sceneId: String, asset: String, folder: URL, cache: URL, layers: [ProjectScene.Layer], shape: ClipShape,
                 beats: [SceneBeatTime], groups: [SceneGroup], fps: Double, frameCount: Int, width: Int, height: Int,
@@ -59,18 +61,21 @@ public struct SceneRenderInput: Sendable, Equatable {
     public static func resolve(project: Project, clipID: String?, timeline: RenderTimeline, speed: ClipSpeedTiming,
                                output: OutputSpec, dataRoot: URL) -> SceneRenderInput? {
         guard let clipID, let scene = ProjectScenes.scene(of: clipID, in: project), scene.enabled,
-              let shape = shape(of: output.size), scene.variant(for: shape) != nil, output.fps > 0 else { return nil }
+              let shape = shape(of: output.size), let variant = scene.variant(for: shape), output.fps > 0 else { return nil }
         let duration = speed.rendered(timeline.duration)
         let frameCount = SceneTiming.frameCount(duration: duration, fps: output.fps)
         guard frameCount > 0 else { return nil }
-        let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), timeline: timeline, speed: speed,
-                                      duration: duration, fps: output.fps)
+        let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), cut: Set(project.edits.cutWordIds), timeline: timeline,
+                                      speed: speed, duration: duration, fps: output.fps)
         guard let groups = SceneTiming.groups(scene, shape: shape, beats: beats, fps: output.fps, frameCount: frameCount),
               !groups.isEmpty else { return nil }
-        return SceneRenderInput(sceneId: scene.id, asset: scene.asset, folder: folder(asset: scene.asset, dataRoot: dataRoot),
-                                cache: dataRoot.appendingPathComponent("Cache", isDirectory: true), layers: scene.layers, shape: shape,
-                                beats: beats, groups: groups, fps: output.fps, frameCount: frameCount,
-                                width: shape.size.width, height: shape.size.height, captions: scene.captions)
+        var input = SceneRenderInput(sceneId: scene.id, asset: scene.asset, folder: folder(asset: scene.asset, dataRoot: dataRoot),
+                                     cache: dataRoot.appendingPathComponent("Cache", isDirectory: true), layers: scene.layers, shape: shape,
+                                     beats: beats, groups: groups, fps: output.fps, frameCount: frameCount,
+                                     width: shape.size.width, height: shape.size.height, captions: scene.captions)
+        // A file from before the rule may have data whose beats don't match: the clip plays without the scene and says so.
+        input.problem = ProjectScenes.beatsProblem(scene, shape: shape.rawValue, data: variant)
+        return input
     }
 
     /// The shapes the scene of `clipID` has variants for, when it is switched on and a render of `output` gets none of

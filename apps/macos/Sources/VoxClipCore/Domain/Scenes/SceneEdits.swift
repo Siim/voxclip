@@ -48,7 +48,10 @@ extension ProjectScenes {
             name = "Replace graphics"
         case .setVariant(let clipId, let shape, let data):
             let i = try index(clipId)
-            if let data { result.scenes[i].variants[shape.rawValue] = data } else { result.scenes[i].variants.removeValue(forKey: shape.rawValue) }
+            if let data {
+                if let problem = beatsProblem(result.scenes[i], shape: shape.rawValue, data: data) { throw SceneEditRefusal(problem) }
+                result.scenes[i].variants[shape.rawValue] = data
+            } else { result.scenes[i].variants.removeValue(forKey: shape.rawValue) }
             name = "Change graphics"
         case .setEnabled(let clipId, let enabled):
             result.scenes[try index(clipId)].enabled = enabled
@@ -69,10 +72,14 @@ extension ProjectScenes {
         return (result, name)
     }
 
-    /// The scene's clip is in the project and every beat's words are in its transcript.
+    /// The scene's clip is in the project, every beat's words are among its recordings' words (the project clock's, a
+    /// second recording's prefixed), and each shape's data has its beats.
     private static func check(clipOf scene: ProjectScene, in project: Project) throws {
         guard project.edits.clips.contains(where: { $0.id == scene.clipId }) else { throw SceneEditRefusal("There is no such clip.") }
-        let words = Set((project.transcript?.words ?? []).map(\.id))
+        for (shape, data) in scene.variants.sorted(by: { $0.key < $1.key }) {
+            if let problem = beatsProblem(scene, shape: shape, data: data) { throw SceneEditRefusal(problem) }
+        }
+        let words = Set(ProjectClock.build(project).words.map(\.id))
         if let beat = scene.beats.first(where: { !words.contains($0.firstWordId) || !words.contains($0.lastWordId) }) {
             throw SceneEditRefusal("The beat \u{201C}\(beat.name)\u{201D} names a word this project doesn't have.")
         }

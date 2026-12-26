@@ -121,9 +121,11 @@ public final class SceneFrames: @unchecked Sendable {
                                recordings: [], timeline: request.timeline, speed: request.speedTiming, masksLeases: [], blocked: error.description)
         }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
-        var blocked: String?
-        if !assets.isAllowed(input.asset) { blocked = Self.needsOK }
-        else { do { _ = try assets.checkRemembered(input.asset) } catch let problem as SceneAssetProblem { blocked = problem.description } }
+        var blocked = input.problem
+        if blocked == nil {
+            if !assets.isAllowed(input.asset) { blocked = Self.needsOK }
+            else { do { _ = try assets.checkRemembered(input.asset) } catch let problem as SceneAssetProblem { blocked = problem.description } }
+        }
         // A group's key knows nothing of where the group lies in the clip (look change 1).
         let keys = input.groups.map { group in
             SceneFrameKey(asset: input.asset, data: group.data, width: input.width, height: input.height, fps: input.fps,
@@ -131,7 +133,8 @@ public final class SceneFrames: @unchecked Sendable {
         }
         let registry = CacheKeyRegistry.shared(cache: input.cache)
         var recordings: [Masked] = [], leases: [CacheKeyLease] = []
-        if input.layers.contains(where: { $0 != .front }) {
+        // A scene that can't be shown needs no masks.
+        if blocked == nil, input.layers.contains(where: { $0 != .front }) {
             let rate = request.timeline.sampleRate
             let sources: [(key: String?, url: URL, start: Double, end: Double)] = request.recordings.isEmpty
                 ? [(request.sourceContentKey, request.sourceURL, 0, .infinity)]
@@ -189,6 +192,7 @@ public final class SceneFrames: @unchecked Sendable {
         if let still, !input.shows(still) { progress?(1); return stats }
         let frames = still.map { [$0..<($0 + 1)] } ?? input.frames
         guard let helper else { throw VoxClipError.exportFailed(blocked ?? "The scene helper could not start.") }
+        if let problem = input.problem { throw VoxClipError.exportFailed(problem) }
         if let broken = problem, blocked == nil { throw VoxClipError.exportFailed(broken) }
         let assets = SceneAssets(root: input.folder.deletingLastPathComponent())
         guard assets.isAllowed(input.asset) else { throw VoxClipError.exportFailed(Self.needsOK) }

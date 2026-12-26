@@ -188,6 +188,22 @@ public enum ProjectScenes {
         }
     }
 
+    /// Why `data`, the scene's data for `shape`, doesn't go with its beats, in words with the shape and the id, or nil
+    /// (review 4b, 10): data that has `beats` needs one entry per beat of the scene, by id, no more and no fewer, or the
+    /// page would get no times for a beat (and hide the captions over nothing) or times for none.
+    public static func beatsProblem(_ scene: ProjectScene, shape: String, data: JSONValue) -> String? {
+        guard case .object(let fields) = data, let entries = fields["beats"] else { return nil }
+        guard case .array(let list) = entries else { return "The \(shape) data's beats are not a list." }
+        var seen = Set<String>()
+        for entry in list {
+            guard case .object(let beat) = entry, case .string(let id) = beat["id"] else { return "The \(shape) data has a beat without an id." }
+            guard scene.beats.contains(where: { $0.id == id }) else { return "The \(shape) data has a beat \u{201C}\(id)\u{201D} these graphics don't have." }
+            guard seen.insert(id).inserted else { return "The \(shape) data has the beat \u{201C}\(id)\u{201D} twice." }
+        }
+        if let missing = scene.beats.first(where: { !seen.contains($0.id) }) { return "The \(shape) data has no beat \u{201C}\(missing.id)\u{201D}." }
+        return nil
+    }
+
     /// What editable timelines (FCPXML) and subtitle files say when a clip in them has graphics: they leave them out.
     public static let leftOutNotice = "Graphics stay out of editable timelines and subtitles. Export a video to keep them."
 

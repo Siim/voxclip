@@ -67,6 +67,8 @@ import Testing
         var second = scene
         second.id = "scene-2"; second.clipId = "clip-two"
         second.beats = [ProjectScene.Beat(id: "intro", name: "Again", firstWordId: "w5", lastWordId: "w6")]
+        // Its data has its one beat (review 4b, 10).
+        second.variants = ["9:16": .object(["beats": .array([.object(["id": .string("intro"), "text": .string("AGAIN")])])])]
         let both = try apply(.add(second), golden).project
         #expect(try JSONProjectStore.decode(JSONProjectStore.encode(both)).scenes == [scene, second])
     }
@@ -98,6 +100,65 @@ import Testing
         var off = project
         off.scenes[0].enabled = false
         #expect(try items(off).isEmpty, "switched off: no items")
+    }
+
+    /// A beat is its words (review 4b, 9): words that are cut don't count, even when a cut edge keeps 80 ms of the first;
+    /// and the timeline shows the beat the render draws, in its rendered seconds brought back to the editor's clock, so at
+    /// 2× the chart's half second after its words is a second on the timeline.
+    @Test func aBeatIsItsSurvivingWords() throws {
+        var project = try Self.golden()
+        func items(_ project: Project) throws -> [TimelineItem] {
+            let plan = try RenderCallerInputs.editPlan(project: project, clipID: "clip-main")
+            return TimelineItems.layout(project: project, plan: plan, scope: "clip-main", axis: .edited).items.filter { if case .scene = $0.id { true } else { false } }
+        }
+        func rendered(_ project: Project) throws -> [String] {
+            let request = RenderRequest(sourceURL: URL(fileURLWithPath: "/synthetic/DJI_0007.MOV"), plan: try RenderCallerInputs.editPlan(project: project, clipID: "clip-main"),
+                                        output: OutputSpec(size: PixelSize(width: 1080, height: 1920), fps: 30, videoBitrate: 1))
+            return try RenderCallerInputs.prepare(request, project: project, clipID: "clip-main", dataRoot: URL(fileURLWithPath: "/data")).scene?.beats.map(\.id) ?? []
+        }
+        project.edits.cutWordIds = ["w9", "w10", "w11", "w12"]
+        project.edits.cutEdges = ["w9": 4.08]
+        #expect(try rendered(project) == ["intro"], "the chart's words are all cut")
+        #expect(try items(project).map(\.id) == [.scene("intro")])
+        var fast = try Self.golden()
+        fast.clipControls = [ProjectClipControls(clipId: "clip-main", speed: 2)]
+        let spans = try items(fast).map { $0.editedIntervals.map { [$0.start, $0.end] } }
+        // intro: 0.5 - 0.4 (0.2 rendered) to 2.0 + 0.6 (0.3 rendered); chart: 4.0 to 6.0 + 1.0 (0.5 rendered).
+        #expect(spans == [[[0.1, 2.6]], [[4.0, 7.0]]], "\(spans)")
+    }
+
+    /// Each shape's data with `beats` has one entry per beat of the scene, by id (review 4b, 10): an edit is refused with
+    /// the shape and the id; a file that has such data plays without the scene and says why. A second recording's word
+    /// is a valid anchor.
+    @Test func aShapesBeatsAreTheScenesBeats() throws {
+        let golden = try Self.golden()
+        func refusal(_ data: [[String: String]]) -> String? {
+            let value = JSONValue.object(["beats": .array(data.map { .object($0.mapValues(JSONValue.string)) })])
+            do { _ = try ProjectScenes.apply(.setVariant(clipId: "clip-main", shape: .portrait, data: value), to: golden); return nil }
+            catch let refusal as SceneEditRefusal { return refusal.copy } catch { return "\(error)" }
+        }
+        #expect(refusal([["id": "intro"], ["id": "chart"]]) == nil)
+        #expect(refusal([["id": "intro"]]) == "The 9:16 data has no beat \u{201C}chart\u{201D}.")
+        #expect(refusal([["id": "intro"], ["id": "chart"], ["id": "month"]]) == "The 9:16 data has a beat \u{201C}month\u{201D} these graphics don't have.")
+        #expect(refusal([["id": "intro"], ["id": "intro"], ["id": "chart"]]) == "The 9:16 data has the beat \u{201C}intro\u{201D} twice.")
+        var scene = try #require(golden.scenes.first)
+        scene.variants["16:9"] = .object(["beats": .array([.object(["id": .string("intro")])])])
+        #expect(throws: SceneEditRefusal("The 16:9 data has no beat \u{201C}chart\u{201D}.")) { try ProjectScenes.apply(.replace(scene), to: golden) }
+        // An older file with such data opens; the render leaves the scene out and says why.
+        var old = golden
+        old.scenes[0].variants["9:16"] = .object(["beats": .array([.object(["id": .string("intro")])])])
+        let request = RenderRequest(sourceURL: URL(fileURLWithPath: "/synthetic/DJI_0007.MOV"), plan: try RenderCallerInputs.editPlan(project: old, clipID: "clip-main"),
+                                    output: OutputSpec(size: PixelSize(width: 1080, height: 1920), fps: 30, videoBitrate: 1))
+        let input = try RenderCallerInputs.prepare(request, project: old, clipID: "clip-main", dataRoot: URL(fileURLWithPath: "/data")).scene
+        #expect(input?.problem == "The 9:16 data has no beat \u{201C}chart\u{201D}.")
+        #expect(try JSONProjectStore.decode(JSONProjectStore.encode(old)).scenes == old.scenes, "the file still opens")
+        // Two recordings: the second one's words, prefixed, are anchors too.
+        let two = try JSONProjectStore.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let second = ProjectScene(id: "scene-two", clipId: "clip-main", title: "Second take", asset: String(repeating: "a", count: 64),
+                                  layers: [.front], captions: .shown,
+                                  beats: [ProjectScene.Beat(id: "b", name: "Report", firstWordId: "r2.w1", lastWordId: "r2.w2", startOffset: 0, endOffset: 0)],
+                                  variants: ["9:16": .object([:])])
+        #expect(try ProjectScenes.apply(.add(second), to: two).project.scenes == [second])
     }
 
     @Test func aSceneEditThatCantBeMadeSaysWhy() throws {
