@@ -13,19 +13,25 @@ import VoxClipSceneClient
 enum SceneLookCard {
     /// The grey of the card: a mid grey, opaque.
     static let grey: CGFloat = 0.5
-    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    /// The picture types the folder reader takes (`SceneFolder.types`), AVIF and SVG among them (review 5, cause 2).
+    static let pictureExtensions = Set(SceneFolder.types.filter { $0.value.hasPrefix("image/") }.keys)
+
+    static func isPicture(_ path: String) -> Bool {
+        pictureExtensions.contains(URL(fileURLWithPath: path, isDirectory: false).pathExtension.lowercased())
+    }
 
     /// `request` with its scene drawn from the grey twin when the page holds a picture of the creator's own, and whether it
     /// was; the request unchanged otherwise. A picture counts as the creator's own unless the page's record names it as an
-    /// illustration, so a page without a record has only grey cards.
+    /// illustration, so a page without a record has only grey cards. A twin is made only from a page this Mac allows,
+    /// from the bytes its digest names (review 5, cause 2); any other page hears the preview's refusal. The twin keeps the
+    /// reason its page can't be drawn, if it has one.
     static func request(_ request: RenderRequest) throws -> (request: RenderRequest, grey: Bool) {
         guard !HarnessFinishedPicture.showsPrivatePictures, let scene = request.scene else { return (request, false) }
         let assets = SceneAssets(root: scene.folder.deletingLastPathComponent())
+        let folder = try SceneToolHost.allowedFolder(scene.asset, assets: assets)
         let record = SceneToolHost.record(scene.asset, assets: assets)
-        let folder = try SceneFolder.read(scene.folder, limits: .standard)
         let own = folder.files.filter { file in
-            imageExtensions.contains(URL(fileURLWithPath: file.path).pathExtension.lowercased())
-                && record?.pictures[file.path] != ScenePictureChoice.Kind.illustration.rawValue
+            isPicture(file.path) && record?.pictures[file.path] != ScenePictureChoice.Kind.illustration.rawValue
         }
         guard !own.isEmpty else { return (request, false) }
         let manager = FileManager.default
@@ -36,14 +42,17 @@ enum SceneLookCard {
         for file in folder.files {
             let url = staging.appendingPathComponent(file.path)
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try (cards.contains(file.path) ? card(like: file.data) : file.data).write(to: url)
+            let svg = URL(fileURLWithPath: file.path, isDirectory: false).pathExtension.lowercased() == "svg"
+            try (cards.contains(file.path) ? (svg ? svgCard(like: file.data) : card(like: file.data)) : file.data).write(to: url)
         }
         let twin = try assets.store(staging)
         try assets.allow(twin)
         var next = request
-        next.scene = SceneRenderInput(sceneId: scene.sceneId, asset: twin, folder: SceneRenderInput.folder(asset: twin, dataRoot: assets.root.deletingLastPathComponent()),
-                                      cache: scene.cache, layers: scene.layers, shape: scene.shape, beats: scene.beats, groups: scene.groups,
-                                      fps: scene.fps, frameCount: scene.frameCount, width: scene.width, height: scene.height, captions: scene.captions)
+        var input = SceneRenderInput(sceneId: scene.sceneId, asset: twin, folder: SceneRenderInput.folder(asset: twin, dataRoot: assets.root.deletingLastPathComponent()),
+                                     cache: scene.cache, layers: scene.layers, shape: scene.shape, beats: scene.beats, groups: scene.groups,
+                                     fps: scene.fps, frameCount: scene.frameCount, width: scene.width, height: scene.height, captions: scene.captions)
+        input.problem = scene.problem
+        next.scene = input
         return (next, true)
     }
 
@@ -69,5 +78,24 @@ enum SceneLookCard {
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw HarnessError.invalid("VoxClip couldn't draw the finished picture.") }
         return data as Data
+    }
+
+    /// A plain grey SVG in place of a drawing: the drawing's own `width`, `height` and `viewBox` when they are plain
+    /// numbers, else 64 x 64. Nothing else of the drawing is kept.
+    static func svgCard(like drawing: Data) -> Data {
+        let text = String(decoding: drawing.prefix(65_536), as: UTF8.self)
+        var sizes: [String] = []
+        if let tag = (try? Regex(#"<svg\b[^>]*>"#)).flatMap({ text.firstMatch(of: $0) }).map({ String(text[$0.range]) }) {
+            for (name, plain) in [("width", #"[0-9]+(\.[0-9]+)?(px)?"#), ("height", #"[0-9]+(\.[0-9]+)?(px)?"#), ("viewBox", #"[-0-9.eE, ]+"#)] {
+                guard let attribute = (try? Regex(#"\s\#(name)\s*=\s*"([^"]*)""#)).flatMap({ tag.firstMatch(of: $0) }),
+                      let value = attribute.output[1].substring.map(String.init),
+                      (try? Regex(plain)).flatMap({ value.wholeMatch(of: $0) }) != nil else { continue }
+                sizes.append("\(name)=\"\(value)\"")
+            }
+        }
+        if sizes.isEmpty { sizes = [#"width="64""#, #"height="64""#] }
+        let grey = Int((Self.grey * 255).rounded())
+        let colour = String(format: "#%02x%02x%02x", grey, grey, grey)
+        return Data(#"<svg xmlns="http://www.w3.org/2000/svg" \#(sizes.joined(separator: " "))><rect width="100%" height="100%" fill="\#(colour)"/></svg>"#.utf8)
     }
 }

@@ -149,11 +149,12 @@ import VoxClipSceneClient
     }
 
     /// A stored, allowed page with the creator's capture and an illustration, and a render request drawing it.
-    static func page(_ root: URL, record: Bool) throws -> (assets: SceneAssets, digest: String, request: RenderRequest, files: [String: Data]) {
+    static func page(_ root: URL, record: Bool, allow: Bool = true, more: [String: Data] = [:])
+        throws -> (assets: SceneAssets, digest: String, request: RenderRequest, files: [String: Data]) {
         let staging = root.appendingPathComponent("page", isDirectory: true)
         let files = ["index.html": Data("<!doctype html><html><body><div data-layer=\"front\"></div></body></html>".utf8),
                      "pictures/shot.png": try png(width: 256, height: 144, red: 0.9, green: 0.1, blue: 0.1),
-                     "logo.png": try png(width: 32, height: 32, red: 0.1, green: 0.1, blue: 0.9)]
+                     "logo.png": try png(width: 32, height: 32, red: 0.1, green: 0.1, blue: 0.9)].merging(more) { _, new in new }
         for (name, data) in files {
             let url = staging.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -161,7 +162,7 @@ import VoxClipSceneClient
         }
         let assets = SceneAssets(root: root.appendingPathComponent("data/Scenes", isDirectory: true))
         let digest = try assets.store(staging)
-        try assets.allow(digest)
+        if allow { try assets.allow(digest) }
         if record {
             let kinds = ["pictures/shot.png": ScenePictureChoice.Kind.own.rawValue, "logo.png": ScenePictureChoice.Kind.illustration.rawValue]
             try JSONEncoder().encode(SceneToolHost.PictureRecord(pictures: kinds)).write(to: SceneToolHost.recordURL(digest, assets: assets))
@@ -210,5 +211,64 @@ import VoxClipSceneClient
         try JSONEncoder().encode(SceneToolHost.PictureRecord(pictures: kinds)).write(to: SceneToolHost.recordURL(digest, assets: assets))
         let (same, grey) = try SceneLookCard.request(request)
         #expect(!grey && same.scene?.asset == digest)
+    }
+
+    /// Review 5, cause 2 (finding 6): every picture type the folder reader takes is a picture here, AVIF and SVG included.
+    /// The creator's own AVIF photo and own SVG become grey cards of their size; an SVG the model wrote stays as it is.
+    @Test func everyPictureTypeTheFolderReaderTakesIsCarded() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-look-card-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let svg = Data(##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect width="40" height="20" fill="#e01010"/></svg>"##.utf8)
+        let more = ["pictures/photo.avif": try Self.png(width: 120, height: 90, red: 0.9, green: 0.1, blue: 0.1),
+                    "pictures/drawing.svg": svg, "made.svg": svg]
+        let (assets, digest, request, files) = try Self.page(root, record: true, more: more)
+        var kinds = try #require(SceneToolHost.record(digest, assets: assets)).pictures
+        kinds["made.svg"] = ScenePictureChoice.Kind.illustration.rawValue
+        try JSONEncoder().encode(SceneToolHost.PictureRecord(pictures: kinds)).write(to: SceneToolHost.recordURL(digest, assets: assets))
+        let (carded, grey) = try SceneLookCard.request(request)
+        let twin = try #require(carded.scene)
+        #expect(grey)
+        func read(_ name: String) throws -> Data {
+            try Data(contentsOf: SceneRenderInput.folder(asset: twin.asset, dataRoot: assets.root.deletingLastPathComponent()).appendingPathComponent(name))
+        }
+        let photo = try Self.centre(try read("pictures/photo.avif"))
+        #expect(photo.width == 120 && photo.height == 90 && photo.rgb.allSatisfy { (120...136).contains($0) }, "\(photo)")
+        let drawing = String(decoding: try read("pictures/drawing.svg"), as: UTF8.self)
+        #expect(!drawing.contains("#e01010") && drawing.contains(#"width="40""#) && drawing.contains(#"height="20""#), "\(drawing)")
+        #expect(try read("made.svg") == files["made.svg"], "the model's own drawing stays")
+        // read_scene's text files: the creator's drawing is withheld there too, the model's own is read.
+        let text = try SceneToolHost.textFiles(assets.folder(digest))
+        #expect(text["made.svg"] == svg && text["pictures/drawing.svg"] == nil, "\(text.keys.sorted())")
+    }
+
+    /// Why the look refuses `request`, or nil when it makes one.
+    static func refusal(_ request: RenderRequest) -> String? {
+        do { _ = try SceneLookCard.request(request); return nil } catch { return error.localizedDescription }
+    }
+
+    /// Review 5, cause 2 (finding 7): a twin is made only from a page this Mac allows whose folder still has its digest;
+    /// otherwise the look hears the preview's own refusal and nothing is drawn or allowed.
+    @Test func aPageThisMacHasNotAllowedOrThatChangedGetsThePreviewsRefusal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-look-card-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (assets, digest, request, _) = try Self.page(root, record: false, allow: false)
+        #expect(Self.refusal(request) == SceneFrames.needsOK)
+        #expect(assets.allowed() == [], "nothing allowed")
+        try assets.allow(digest)
+        let shot = assets.folder(digest).appendingPathComponent("pictures/shot.png")
+        try Self.png(width: 256, height: 144, red: 0.1, green: 0.9, blue: 0.1).write(to: shot)
+        #expect(Self.refusal(request) == SceneAssetProblem.changed.description)
+        #expect(assets.allowed() == [digest])
+    }
+
+    /// Review 5, cause 2 (finding 15): the twin keeps the reason its page can't be drawn, so the look refuses as preview and
+    /// export do.
+    @Test func theTwinKeepsItsPagesProblem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-look-card-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var (_, _, request, _) = try Self.page(root, record: false)
+        request.scene?.problem = "The 9:16 data has no beat \u{201C}chart\u{201D}."
+        let (carded, grey) = try SceneLookCard.request(request)
+        #expect(grey && carded.scene?.problem == "The 9:16 data has no beat \u{201C}chart\u{201D}.")
     }
 }

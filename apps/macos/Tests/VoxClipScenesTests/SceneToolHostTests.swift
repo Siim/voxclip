@@ -210,4 +210,19 @@ struct SceneToolHostTests {
         #expect(second.contains("Values not checked again"))
         #expect(second.contains("0 of"))
     }
+
+    /// Review 5, cause 2 (finding 7): an edit asks of its base what a look asks of a page. A captions-only edit of a page
+    /// this Mac hasn't allowed hears the preview's refusal, and the page stays unallowed.
+    @Test func anEditOfAPageThisMacHasNotAllowedHearsThePreviewsRefusal() async throws {
+        let root = ScenesFixture.temporary("data")
+        let staging = root.appendingPathComponent("copied", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try Data(Self.page.utf8).write(to: staging.appendingPathComponent("index.html"))
+        let assets = SceneAssets(root: root.appendingPathComponent("Scenes"))
+        let digest = try assets.store(staging)
+        #expect(!assets.isAllowed(digest))
+        let edited = try await Self.host(root).make(Self.draft([:], base: digest, check: .beats([])), try Self.project())
+        #expect(edited == .refused(report: SceneFrames.needsOK), "\(edited)")
+        #expect(!assets.isAllowed(digest))
+    }
 }

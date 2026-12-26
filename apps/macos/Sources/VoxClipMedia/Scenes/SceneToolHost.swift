@@ -79,10 +79,30 @@ public enum SceneToolHost {
 
     static func recordURL(_ digest: String, assets: SceneAssets) -> URL { assets.root.appendingPathComponent("\(digest).pictures.json") }
 
+    /// The text files of a stored page, as read_scene and edit_scene see them. A drawing (SVG) is the creator's own unless
+    /// the page's record says the model wrote it, and is never shown (review 5, cause 2).
     static func textFiles(_ folder: URL) throws -> [String: Data] {
         let read = try SceneFolder.read(folder, limits: .standard)
-        return Dictionary(read.files.filter { SceneToolArguments.textExtensions.contains(URL(fileURLWithPath: $0.path).pathExtension) }
-            .map { ($0.path, $0.data) }, uniquingKeysWith: { first, _ in first })
+        let record = Self.record(folder.lastPathComponent, assets: SceneAssets(root: folder.deletingLastPathComponent()))
+        return Dictionary(read.files.filter { file in
+            SceneToolArguments.textExtensions.contains(URL(fileURLWithPath: file.path, isDirectory: false).pathExtension)
+                && (!SceneLookCard.isPicture(file.path) || record?.pictures[file.path] == ScenePictureChoice.Kind.illustration.rawValue)
+        }.map { ($0.path, $0.data) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The folder of a page this Mac allows, read and checked against its digest (review 5, cause 2): the only base a
+    /// look's grey twin or an edit is made from. Otherwise the preview's refusal, in its words.
+    static func allowedFolder(_ digest: String, assets: SceneAssets) throws -> SceneFolder {
+        guard assets.isAllowed(digest) else { throw HarnessError.invalid(SceneFrames.needsOK) }
+        do {
+            let folder = try SceneFolder.read(try assets.check(digest), limits: .standard)
+            guard folder.digest == digest else { throw SceneAssetProblem.changed }
+            return folder
+        } catch let problem as SceneAssetProblem {
+            throw HarnessError.invalid(problem.description)
+        } catch let error as SceneError {
+            throw HarnessError.invalid(SceneAssetProblem.invalid("\(error)").description)
+        }
     }
 
     /// A picture the clip may use and where its bytes are: an illustration's PNG, or one of the creator's own stills, read
@@ -186,11 +206,16 @@ public enum SceneToolHost {
         }
         var record = PictureRecord(pictures: [:])
         if let base = draft.base {
-            let folder = try assets.check(base)
-            for file in try SceneFolder.read(folder, limits: .standard).files { try put(file.data, file.path) }
+            let folder: SceneFolder
+            do { folder = try allowedFolder(base, assets: assets) } catch let refusal as HarnessError { return .refused(report: refusal.localizedDescription) }
+            for file in folder.files { try put(file.data, file.path) }
             record = Self.record(base, assets: assets) ?? record
         }
-        for (name, text) in draft.files { try put(Data(text.utf8), name) }
+        for (name, text) in draft.files {
+            try put(Data(text.utf8), name)
+            // A drawing the model wrote is its own: the look shows it, read_scene reads it.
+            if SceneLookCard.isPicture(name) { record.pictures[name] = ScenePictureChoice.Kind.illustration.rawValue }
+        }
         let sources = Dictionary(sources(project, clipID: draft.scene.clipId, root: root).map { ($0.choice.id, $0) }, uniquingKeysWith: { first, _ in first })
         for picture in draft.pictures {
             try Task.checkCancellation()
