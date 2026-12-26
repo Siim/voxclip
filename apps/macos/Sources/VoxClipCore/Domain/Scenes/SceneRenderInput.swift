@@ -1,7 +1,7 @@
 import Foundation
 
-/// A clip's scene as one render draws it (scene plan 4b, decisions 1, 6 and 7): the page's folder by digest, the data for
-/// the render's shape with the beats' seconds written in, and the frames inside beats. Resolved with the other render
+/// A clip's scene as one render draws it (scene plan 4b, decisions 1, 6 and 7): the page's folder by digest and the groups
+/// of beats it is drawn in, each with the data for the render's shape and its own seconds (`SceneTiming.groups`). Resolved with the other render
 /// inputs (`RenderCallerInputs.prepare`); the media side reads the drawn frames from the cache, checks the folder and the
 /// permission, and draws what is missing before an export. Nil keeps a render exactly as before.
 public struct SceneRenderInput: Sendable, Equatable {
@@ -15,11 +15,13 @@ public struct SceneRenderInput: Sendable, Equatable {
     public let layers: [ProjectScene.Layer]
     /// The variant the render's shape uses.
     public let shape: ClipShape
-    /// The page's data: the shape's variant with the beats' seconds, as compact JSON (`SceneTiming.encoded`).
-    public let data: Data
+    /// The beats that play, on the clip's rendered clock.
     public let beats: [SceneBeatTime]
-    /// Frames inside beats, on the rendered clock at the render's frame rate; every other frame shows nothing.
-    public let frames: [Range<Int>]
+    /// The groups the scene is drawn in, in frame order; each is drawn once wherever it lands.
+    public let groups: [SceneGroup]
+    /// Frames inside beats, on the rendered clock at the render's frame rate: the groups' frames. Every other frame shows
+    /// nothing.
+    public var frames: [Range<Int>] { groups.map(\.frames) }
     public let fps: Double
     public let frameCount: Int
     /// The size the page draws at: the shape's own (`ClipShape.size`), whatever size this render is, so preview and export
@@ -29,11 +31,11 @@ public struct SceneRenderInput: Sendable, Equatable {
     /// Whether VoxClip's own captions stay on this clip (the scene may draw its own words instead).
     public let captions: ProjectScene.Captions
 
-    public init(sceneId: String, asset: String, folder: URL, cache: URL, layers: [ProjectScene.Layer], shape: ClipShape, data: Data,
-                beats: [SceneBeatTime], frames: [Range<Int>], fps: Double, frameCount: Int, width: Int, height: Int,
+    public init(sceneId: String, asset: String, folder: URL, cache: URL, layers: [ProjectScene.Layer], shape: ClipShape,
+                beats: [SceneBeatTime], groups: [SceneGroup], fps: Double, frameCount: Int, width: Int, height: Int,
                 captions: ProjectScene.Captions) {
         self.sceneId = sceneId; self.asset = asset; self.folder = folder; self.cache = cache; self.layers = layers; self.shape = shape
-        self.data = data; self.beats = beats; self.frames = frames; self.fps = fps; self.frameCount = frameCount
+        self.beats = beats; self.groups = groups; self.fps = fps; self.frameCount = frameCount
         self.width = width; self.height = height; self.captions = captions
     }
 
@@ -63,23 +65,25 @@ public struct SceneRenderInput: Sendable, Equatable {
         guard frameCount > 0 else { return nil }
         let beats = SceneTiming.beats(scene, words: SceneTiming.words(of: project), timeline: timeline, speed: speed,
                                       duration: duration, fps: output.fps)
-        let frames = SceneTiming.frames(beats, fps: output.fps, frameCount: frameCount)
-        guard !frames.isEmpty, let variant = SceneTiming.data(scene, shape: shape, beats: beats),
-              let data = try? SceneTiming.encoded(variant) else { return nil }
+        guard let groups = SceneTiming.groups(scene, shape: shape, beats: beats, fps: output.fps, frameCount: frameCount),
+              !groups.isEmpty else { return nil }
         return SceneRenderInput(sceneId: scene.id, asset: scene.asset, folder: folder(asset: scene.asset, dataRoot: dataRoot),
                                 cache: dataRoot.appendingPathComponent("Cache", isDirectory: true), layers: scene.layers, shape: shape,
-                                data: data, beats: beats, frames: frames, fps: output.fps, frameCount: frameCount,
+                                beats: beats, groups: groups, fps: output.fps, frameCount: frameCount,
                                 width: shape.size.width, height: shape.size.height, captions: scene.captions)
     }
 
     /// Whether rendered frame `n` shows the scene.
-    public func shows(_ frame: Int) -> Bool {
-        var lower = 0, upper = frames.count
+    public func shows(_ frame: Int) -> Bool { group(of: frame) != nil }
+
+    /// The index of the group that shows rendered frame `n`.
+    public func group(of frame: Int) -> Int? {
+        var lower = 0, upper = groups.count
         while lower < upper {
             let middle = (lower + upper) / 2
-            if frames[middle].upperBound <= frame { lower = middle + 1 } else { upper = middle }
+            if groups[middle].frames.upperBound <= frame { lower = middle + 1 } else { upper = middle }
         }
-        return lower < frames.count && frames[lower].contains(frame)
+        return lower < groups.count && groups[lower].frames.contains(frame) ? lower : nil
     }
 
     /// The source seconds that rendered `frames` (by default every frame inside a beat) show, as the person masks need

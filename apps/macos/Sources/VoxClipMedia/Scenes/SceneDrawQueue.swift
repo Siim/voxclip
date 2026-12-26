@@ -54,6 +54,10 @@ public actor SceneDrawQueue {
     private let limits: SceneLimits
     /// Tests: the helper each new session starts, by process number, so a test can end the one it started.
     nonisolated let started = Mutex<[Int32]>([])
+    /// Frames drawn and jobs that drew any, over this queue's life; seconds each session took to open.
+    public nonisolated let drawnFrames = Mutex(0)
+    public nonisolated let drawnJobs = Mutex(0)
+    public nonisolated let openSeconds = Mutex<[Double]>([])
 
     public init(store: SceneFrameStore, helper: @escaping @Sendable () throws -> URL = { try SceneHelper.locate() },
                 limits: SceneLimits = .standard) {
@@ -78,6 +82,7 @@ public actor SceneDrawQueue {
         var done = total - todo.count
         progress?(todo.isEmpty ? .ready : .drawing(done: done, of: total))
         guard !todo.isEmpty else { return }
+        drawnJobs.withLock { $0 += 1 }
         let lease = store.retain(job.key.value)
         defer { lease.release() }
         var spec = job.spec
@@ -90,7 +95,9 @@ public actor SceneDrawQueue {
                 try Task.checkCancellation()
                 do {
                     if session == nil {
+                        let opening = Date()
                         let opened = try await SceneSession.open(spec, helper: try helper(), limits: limits)
+                        openSeconds.withLock { $0.append(Date().timeIntervalSince(opening)) }
                         started.withLock { $0.append(opened.helperPID) }
                         session = opened
                     }
@@ -124,6 +131,7 @@ public actor SceneDrawQueue {
                 return buffer
             }) {
                 for (layer, buffer) in zip(frame.layers, frame.buffers) { encoded[layer]![frame.index - first] = try store.encode(buffer) }
+                drawnFrames.withLock { $0 += 1 }
                 try Task.checkCancellation()
             }
         }

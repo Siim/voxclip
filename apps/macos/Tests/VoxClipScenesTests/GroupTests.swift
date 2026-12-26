@@ -1,0 +1,87 @@
+import Foundation
+import Testing
+import VoxClipCore
+@testable import VoxClipMedia
+import VoxClipSceneClient
+
+/// A beat is drawn once, wherever it lands (look change 1): each group of beats is a small scene of its own, from its
+/// own frame 0, under a key that knows nothing of its place in the clip.
+@Suite(.serialized, .enabled(if: ScenesHost.canDrawPages, ScenesHost.noWindowServer), .timeLimit(.minutes(30)))
+struct SceneGroupTests {
+    /// The v11 golden project with three separate beats on the `good` page: w2…w3 (frames 15…44), w7…w8 (90…119) and
+    /// w12…w14 (165…209), `front` only, so no person masks are needed.
+    static func project(asset: String) throws -> Project {
+        var project = try ProjectJSON.decode(Data(contentsOf: ScenesFixture.shared.appendingPathComponent("fixtures/scenes/v11-project.voxclip")))
+        project.scenes[0].asset = asset
+        project.scenes[0].layers = [.front]
+        project.scenes[0].beats = [
+            .init(id: "one", name: "One", firstWordId: "w2", lastWordId: "w3"),
+            .init(id: "two", name: "Two", firstWordId: "w7", lastWordId: "w8"),
+            .init(id: "three", name: "Three", firstWordId: "w12", lastWordId: "w14"),
+        ]
+        var page = try JSONSerialization.jsonObject(with: ScenesFixture.data("good")) as! [String: Any]
+        page["beats"] = [["id": "one", "text": "ONE", "x": 60, "y": 700, "size": 160],
+                         ["id": "two", "text": "TWO", "x": 60, "y": 900, "size": 160],
+                         ["id": "three", "text": "THREE", "x": 60, "y": 1100, "size": 160]]
+        project.scenes[0].variants = ["9:16": try JSONDecoder().decode(JSONValue.self, from: ScenesFixture.json(page))]
+        return project
+    }
+
+    static func scene(_ project: Project, data: URL) async throws -> SceneFrames {
+        let timeline = try RenderCallerInputs.timeline(project: project, clipID: "clip-main")
+        let output = OutputSpec(size: PixelSize(width: 540, height: 960), fps: 30, videoBitrate: 1)
+        let input = try #require(SceneRenderInput.resolve(project: project, clipID: "clip-main", timeline: timeline, speed: ClipSpeedTiming(speed: 1),
+                                                          output: output, dataRoot: data))
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 48_000, kept: [MediaInterval(startSample: 0, endSample: 48_000)])
+        var request = RenderRequest(sourceURL: URL(fileURLWithPath: "/nowhere.mov"), plan: plan, output: output)
+        request.scene = input
+        return try #require(try await SceneFrames.make(request))
+    }
+
+    static func dataFolder() throws -> (URL, String) {
+        let data = ScenesFixture.temporary("data")
+        let assets = SceneAssets(root: data.appendingPathComponent("Scenes", isDirectory: true))
+        let digest = try assets.store(ScenesFixture.page("good"))
+        try assets.allow(digest)
+        return (data, digest)
+    }
+
+    @Test func aCutDrawsOnlyTheGroupItChanges() async throws {
+        let (data, digest) = try Self.dataFolder()
+        let project = try Self.project(asset: digest)
+        let first = try await Self.scene(project, data: data).prepare()
+        #expect(first.framesDrawn == 30 + 30 + 45 && first.groupsDrawn == 3, "\(first)")
+        func after(_ edit: (inout Project) -> Void) async throws -> ScenePrepareStats {
+            var edited = project
+            edit(&edited)
+            return try await Self.scene(edited, data: data).prepare()
+        }
+        let before = try await after { $0.edits.cutWordIds = ["w1"] }
+        let between = try await after { $0.edits.cutWordIds = ["w5"] }
+        let story = try await after {
+            $0.edits.clips[0].parts = [ClipPart(id: "back", startWordId: "w9", endWordId: "w15"), ClipPart(id: "front", startWordId: "w1", endWordId: "w8")]
+        }
+        let inside = try await after { $0.edits.cutWordIds = ["w13"] }
+        #expect(before.framesDrawn == 0 && between.framesDrawn == 0 && story.framesDrawn == 0, "\(before) \(between) \(story)")
+        #expect(inside.framesDrawn == 30 && inside.groupsDrawn == 1, "the third beat, w12 and w14: \(inside)")
+        // The cache after all that is a fresh drawing, byte for byte.
+        var cut = project
+        cut.edits.cutWordIds = ["w13"]
+        let (fresh, _) = try Self.dataFolder()
+        let kept = try await Self.scene(cut, data: data), new = try await Self.scene(cut, data: fresh)
+        try await new.prepare()
+        #expect(kept.keys == new.keys)
+        var compared = 0
+        for (group, key) in zip(kept.input.groups, kept.keys) {
+            for frame in 0..<group.frames.count {
+                let a = kept.store.frame(key.value, .front, frame), b = new.store.frame(key.value, .front, frame)
+                #expect(a != nil && a == b, "group \(group.frames) frame \(frame)")
+                compared += 1
+            }
+        }
+        #expect(compared == 90)
+        let opens = first.sessionOpenSeconds
+        print(String(format: "a session per group: %d opens, %.2f s median, %.2f s max; %d frames in %.1f s; load %@",
+                     opens.count, median(opens), opens.max() ?? 0, first.framesDrawn, first.seconds, SceneDrawTests.load()))
+    }
+}

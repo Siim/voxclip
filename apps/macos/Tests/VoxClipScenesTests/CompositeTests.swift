@@ -52,7 +52,9 @@ struct SceneCompositeTests {
         request.sourceContentKey = contentKey
         request.clipControls = controls
         var page = try JSONSerialization.jsonObject(with: ScenesFixture.data("good")) as! [String: Any]
-        page["beats"] = (page["beats"] as! [[String: Any]]).filter { $0["id"] as? String == "months" }.map { var b = $0; b["y"] = 80; return b }
+        // One group, frames 15…74: its beat runs from the group's frame 0 for 60 frames.
+        page["beats"] = (page["beats"] as! [[String: Any]]).filter { $0["id"] as? String == "months" }
+            .map { var b = $0; b["y"] = 80; b["start"] = 0; b["end"] = 2; return b }
         var title = page["title"] as! [String: Any]
         title["y"] = 1700
         page["title"] = title
@@ -60,8 +62,10 @@ struct SceneCompositeTests {
         request.scene = SceneRenderInput(sceneId: "scene-1", asset: shared.digest,
                                          folder: SceneRenderInput.folder(asset: shared.digest, dataRoot: root),
                                          cache: root.appendingPathComponent("Cache", isDirectory: true), layers: layers, shape: .portrait,
-                                         data: ScenesFixture.json(page), beats: [SceneBeatTime(id: "months", start: 0.5, end: 2.5)],
-                                         frames: [15..<75], fps: 30, frameCount: 90, width: 1080, height: 1920, captions: .shown)
+                                         beats: [SceneBeatTime(id: "months", start: 0.5, end: 2.5)],
+                                         groups: [SceneGroup(frames: 15..<75, beats: [SceneBeatTime(id: "months", start: 0, end: 2)],
+                                                             data: ScenesFixture.json(page))],
+                                         fps: 30, frameCount: 90, width: 1080, height: 1920, captions: .shown)
         return request
     }
 
@@ -194,7 +198,7 @@ struct SceneCompositeTests {
         let preparing = phases.withLock { $0.filter { $0.phase == .preparing }.compactMap(\.fraction) }
         #expect(preparing.contains { $0 > 0 && $0 < 1 } && preparing.last == 1, "\(preparing)")
         let graph = try await CompositionBuilder().build(job)
-        #expect(try #require(graph.scene).store.hasChunk(graph.scene!.key.value, .behind, chunk: 1))
+        #expect(try #require(graph.scene).store.hasChunk(graph.scene!.keys[0].value, .behind, chunk: 1))
     }
 
     /// No scene: no helper, no drawn frames, no masks. A scene with only `front` needs no masks.
@@ -239,9 +243,10 @@ struct SceneCompositeTests {
                 "\(input.frameCount)")
         #expect(input.frameCount >= 195)
         #expect(input.layers == [.behind, .front] && input.captions == project.scenes[0].captions)
-        let data = try JSONSerialization.jsonObject(with: input.data) as! [String: Any]
-        let beats = data["beats"] as! [[String: Any]]
-        #expect(beats.map { $0["start"] as! Double } == [0.3, 4] && beats.map { $0["end"] as! Double } == [2.3, 6.5])
+        // One group per beat here, each counted from its own frame 0.
+        let beats = try input.groups.map { group in (try JSONSerialization.jsonObject(with: group.data) as! [String: Any])["beats"] as! [[String: Any]] }
+        #expect(beats.map { $0.map { $0["id"] as! String } } == [["intro"], ["chart"]])
+        #expect(beats.map { $0[0]["start"] as! Double } == [0, 0] && beats.map { $0[0]["end"] as! Double } == [2, 2.5])
         // Half the size, same shape: the same drawing.
         #expect(try Self.resolve(project, size: PixelSize(width: 540, height: 960)) == input)
         #expect(try Self.resolve(project, size: PixelSize(width: 1920, height: 1080))?.shape == .landscape)
