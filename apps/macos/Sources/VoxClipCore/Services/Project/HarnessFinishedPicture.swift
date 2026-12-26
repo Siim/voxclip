@@ -29,15 +29,16 @@ public struct HarnessFinishedTime: Sendable, Equatable {
         self.piece = piece
     }
 
-    /// The output frame nearest `seconds` that starts inside `piece`, on a grid of `fps` frames a second, so the start of a
-    /// stretch never shows the frame of the stretch before it, which can be another shot; nil when the stretch holds no
-    /// frame of its own.
+    /// The first output frame at or after `seconds` that starts inside `piece`, on a grid of `fps` frames a second, or the
+    /// stretch's last frame when none starts after it (review 2 of the finished picture, finding I). So the start of a
+    /// stretch never shows the frame of the stretch before it, which can be another shot, and a title or cutaway that starts
+    /// at `seconds` is on the frame shown; nil when the stretch holds no frame of its own.
     public func frame(fps: Double) -> Double? {
         guard fps.isFinite, fps > 0, seconds.isFinite else { return nil }
         let first = (piece.lowerBound * fps - 1e-9).rounded(.up)
         let last = (piece.upperBound * fps - 1e-9).rounded(.up) - 1
         guard first <= last else { return nil }
-        return min(max((seconds * fps + 0.5).rounded(.down), first), last) / fps
+        return min(max((seconds * fps - 1e-9).rounded(.up), first), last) / fps
     }
 }
 
@@ -143,7 +144,7 @@ public enum HarnessFinishedPicture {
         let spans = spans(timeline, timing: timing)
         let targets = try times.map { time in
             guard let span = span(of: time, in: spans, timeline: timeline) else {
-                throw HarnessError.invalid(refusal(time, nearest: nearest(time, in: spans, timeline: timeline)))
+                throw HarnessError.invalid(refusal(time, nearest: nearest(time, in: spans, timeline: timeline, fps: OutputSizing.frameRate(of: project))))
             }
             let edited = timeline.mapTime(time)
             return Target(requested: time, edited: edited, rendered: timing.rendered(edited), span: span)
@@ -158,10 +159,12 @@ public enum HarnessFinishedPicture {
     }
 
     /// The project-clock time nearest `time` that plays in the clip, written so that it plays when it is asked for: inside
-    /// a stretch other than `excluding`, with as many decimals as staying inside takes.
-    static func nearest(_ time: Double, in spans: [Span], timeline: RenderTimeline, excluding: Span? = nil) -> String? {
+    /// a stretch other than `excluding` that holds a frame at `fps` by `HarnessFinishedTime.frame(fps:)`, the rule the
+    /// drawing uses, with as many decimals as staying inside takes.
+    static func nearest(_ time: Double, in spans: [Span], timeline: RenderTimeline, fps: Double, excluding: Span? = nil) -> String? {
         var best: (distance: Double, text: String)?
-        for span in spans where span != excluding {
+        for span in spans where span != excluding
+            && HarnessFinishedTime(seconds: span.rendered.lowerBound, piece: span.rendered).frame(fps: fps) != nil {
             let last = max(span.source.lowerBound, span.source.upperBound - 1 / timeline.sampleRate)
             let candidate = min(max(time, span.source.lowerBound), last)
             for decimals in 2...6 {
@@ -280,7 +283,7 @@ public enum HarnessFinishedPicture {
         catch is CancellationError { throw CancellationError() }
         catch Failure.noFrame(let index) where targets.indices.contains(index) {
             let target = targets[index]
-            let nearest = nearest(target.requested, in: spans, timeline: timeline, excluding: target.span)
+            let nearest = nearest(target.requested, in: spans, timeline: timeline, fps: OutputSizing.frameRate(of: project), excluding: target.span)
             throw HarnessError.invalid("Time \(seconds(target.requested)) plays for less than one frame of the finished clip"
                 + (nearest.map { "; the nearest time that plays is \($0)." } ?? "."))
         }

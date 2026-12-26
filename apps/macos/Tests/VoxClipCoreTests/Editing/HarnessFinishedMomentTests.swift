@@ -93,6 +93,35 @@ import VoxClipTestSupport
         #expect(frame(2.5, 0..<Double.infinity, fps: 25) == 2.52)
     }
 
+    /// The frame at or after the asked time, inside its stretch (review 2 of the finished picture, finding I): at 30 fps a
+    /// title or a cutaway that starts at 1.010 s over an uncut speaker shows on the frame at 1.0333 s, never on 1.000 s
+    /// before it, without a list of where pictures change; when the stretch has no frame after the time, its last one.
+    @Test func theFrameIsTheFirstAtOrAfterTheTime() {
+        func frame(_ seconds: Double, _ piece: Range<Double>, fps: Double = 30) -> Double? {
+            HarnessFinishedTime(seconds: seconds, piece: piece).frame(fps: fps)
+        }
+        #expect(frame(1.010, 0..<2) == 31.0 / 30)
+        #expect(frame(1.04, 0..<2) == 32.0 / 30)
+        #expect(frame(1.0, 0..<2) == 1.0)
+        #expect(frame(1.99, 0..<2) == 59.0 / 30)
+        #expect(frame(0.98, 0..<1.010) == 30.0 / 30)
+    }
+
+    /// A time a refusal names never lies in a stretch without a frame: at 30 fps with 0–1.010, 2–2.010 and 3–4 s kept,
+    /// 1.99 is cut, and the stretch at 2 s plays for a third of a frame, so the named time is in a stretch that has one.
+    @Test func aSuggestedTimeIsInAStretchWithAFrame() throws {
+        func samples(_ seconds: Double) -> Int64 { Int64((seconds * 48_000).rounded()) }
+        let kept = [(0.0, 1.010), (2.0, 2.010), (3.0, 4.0)].map { MediaInterval(startSample: samples($0.0), endSample: samples($0.1)) }
+        let timeline = RenderTimeline.legacy(EditPlan(sampleRate: 48_000, totalSamples: samples(5), kept: kept))
+        let spans = HarnessFinishedPicture.spans(timeline, timing: ClipSpeedTiming(speed: 1, timeline: timeline, effects: []))
+        try #require(spans.count == 3)
+        let named = try #require(HarnessFinishedPicture.nearest(1.99, in: spans, timeline: timeline, fps: 30))
+        let value = try #require(Double(named))
+        let span = try #require(HarnessFinishedPicture.span(of: value, in: spans, timeline: timeline))
+        #expect(HarnessFinishedTime(seconds: span.rendered.lowerBound, piece: span.rendered).frame(fps: 30) != nil, "\(named)")
+        #expect(named == "1.00998")
+    }
+
     /// A Voice Lab rewrite whose picture was cut to fit its new length: the cut stretch plays no picture of its own, so a
     /// time in it is cut like any other, and the nearest time named is outside it.
     @Test func aPictureCutInsideRevoicedFootageSplitsTheStretch() throws {
@@ -106,11 +135,11 @@ import VoxClipTestSupport
         #expect(HarnessFinishedPicture.span(of: 2, in: spans, timeline: timeline) == nil)
         #expect(HarnessFinishedPicture.span(of: 0.5, in: spans, timeline: timeline)?.source == 0..<1)
         #expect(HarnessFinishedPicture.span(of: 3.5, in: spans, timeline: timeline)?.source == 3..<5)
-        let nearest = try #require(HarnessFinishedPicture.nearest(2.2, in: spans, timeline: timeline))
+        let nearest = try #require(HarnessFinishedPicture.nearest(2.2, in: spans, timeline: timeline, fps: 30))
         #expect(nearest == "3")
         #expect(HarnessFinishedPicture.span(of: try #require(Double(nearest)), in: spans, timeline: timeline)?.source == 3..<5)
         // The stretch before the cut ends one sample short of 1 s: it is written with the decimals that keep it inside.
-        let before = try #require(HarnessFinishedPicture.nearest(1.3, in: spans, timeline: timeline))
+        let before = try #require(HarnessFinishedPicture.nearest(1.3, in: spans, timeline: timeline, fps: 30))
         #expect(before == "0.99998")
         #expect(HarnessFinishedPicture.span(of: try #require(Double(before)), in: spans, timeline: timeline)?.source == 0..<1)
     }

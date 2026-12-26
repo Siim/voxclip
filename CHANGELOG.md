@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- The chat's look at the finished picture shows the frame at or after the moment it asked for, so a title that starts there is in it, and never suggests a moment that has no frame.
 - The chat no longer shows an undone or hand-edited title as its proposal when it looks at the finished picture again.
 - On the Mac, a chat revision of a whole waiting turn replaces that turn's title instead of leaving the old one beside the new one.
 - A second picture the chat places no longer removes the first one, and on Windows it is placed instead of refused.

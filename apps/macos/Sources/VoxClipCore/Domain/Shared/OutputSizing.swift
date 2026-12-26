@@ -26,6 +26,11 @@ public enum OutputSizing {
         return [24.0, 25, 30, 50, 60].min { abs($0 - nominal) < abs($1 - nominal) }!
     }
 
+    /// The frame rate a render of `project` uses: its recording's, on the export grid; 30 without one.
+    public static func frameRate(of project: Project) -> Double {
+        (try? outputFrameRate(nominal: project.media.source.video?.frameRate ?? 30)) ?? 30
+    }
+
     public static func videoBitrate(size: PixelSize, aspect: AspectRatio, quality: ExportQuality, fps: Double) -> Int {
         let base = aspect == .square ? 6_000_000.0 : aspect == .source
             ? max(2_000_000, 8_000_000 * Double(size.width * size.height) / (1920 * 1080)) : 8_000_000

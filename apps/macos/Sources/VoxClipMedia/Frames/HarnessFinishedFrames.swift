@@ -15,8 +15,8 @@ public enum HarnessFinishedFrames {
     /// Renders built by `draw` and not yet let go of; a finished or stopped call leaves none.
     static let openRenders = Mutex(0)
 
-    /// `request`'s frames at `times`, in order, for `project` saved at `projectURL`: each the output frame nearest its
-    /// moment inside its stretch. Every recording and footage file the render opens is first checked by the source read's own rule
+    /// `request`'s frames at `times`, in order, for `project` saved at `projectURL`: each the first output frame at or
+    /// after its moment inside its stretch (`HarnessFinishedTime.frame(fps:)`). Every recording and footage file the render opens is first checked by the source read's own rule
     /// (`HarnessMedia.binding`, on an I/O queue) and opened only at the address that rule gives, with outside references
     /// forbidden; a file that fails is refused. A frame showing the creator's own picture or footage a source read can't
     /// show is marked and never composited or encoded.
