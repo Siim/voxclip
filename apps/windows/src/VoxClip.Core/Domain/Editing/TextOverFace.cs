@@ -86,14 +86,7 @@ public static class TextOverFace
         return lines;
     }
 
-    private static string Noun(Kind kind) => kind switch
-    {
-        Kind.Title => "title",
-        Kind.LowerThird => "lower third",
-        Kind.Sticker => "sticker",
-        Kind.Graphic => "graphic",
-        _ => "captions"
-    };
+    private static string Noun(Kind kind) => kind == Kind.LowerThird ? "lower third" : kind.ToString().ToLowerInvariant();
 
     private static string Text(Item item, double seconds)
     {

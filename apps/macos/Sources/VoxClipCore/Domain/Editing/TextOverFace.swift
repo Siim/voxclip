@@ -53,7 +53,7 @@ public enum TextOverFace {
     }
 
     /// One text box as drawn in a sampled frame, and where each possible move would draw it. In JSON an effect's box names
-    /// it in `item`; the captions' box has `"captions": true`.
+    /// it in `item`; the captions' box has `captions: true`.
     public struct Box: Codable, Sendable, Equatable {
         public var key: Key
         public var rect: ClipEffect.Rect
@@ -130,15 +130,7 @@ public enum TextOverFace {
         }
     }
 
-    static func noun(_ kind: Kind) -> String {
-        switch kind {
-        case .title: "title"
-        case .lowerThird: "lower third"
-        case .sticker: "sticker"
-        case .graphic: "graphic"
-        case .captions: "captions"
-        }
-    }
+    static func noun(_ kind: Kind) -> String { kind == .lowerThird ? "lower third" : kind.rawValue }
 
     static func text(_ item: Item, at seconds: Double) -> String {
         let time = AgentAim.time(seconds)
