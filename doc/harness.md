@@ -226,6 +226,8 @@ Claude Code and Codex use this live endpoint. Both must list the tools before ca
 
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
 
+An answer carries its fields as JSON text and again as `structuredContent`, except an answer with pictures (`read_frames`): it carries them only in the JSON text, before the pictures. Claude Code and Codex give the model only `structuredContent` when an answer has it ([Claude Code](https://code.claude.com/docs/en/agent-sdk/custom-tools#return-structured-data)), and Codex then drops the pictures with the text ([`CallToolResult::as_function_call_output_payload`](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs), `PreferStructured` by default), so a Codex chat would never see them.
+
 On Windows, the CLI starts inside a job that Stop closes, so even a launcher that immediately starts another process cannot leave it running.
 
 If the connector loses its connection or times out after saving a proposal, the error says the proposal is waiting for review.

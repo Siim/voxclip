@@ -70,4 +70,31 @@ public sealed class HarnessHttpTests
         host.Dispose();
         await Assert.ThrowsAsync<HttpRequestException>(() => Send("tools/list"));
     }
+
+    /// <summary>
+    /// Codex gives the model only an answer's structuredContent when it has one and drops every content block with it,
+    /// pictures included (codex-rs CallToolResult::as_function_call_output_payload, PreferStructured by default). An answer
+    /// with pictures carries its fields only in its JSON text, before the pictures; one without keeps both copies.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWithPicturesKeepsItsFieldsInItsTextOnly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var rpc = new HarnessRpc(HarnessToolDefinition.AgentTools, HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot),
+            "Read the open project.", (tool, _, _) => Task.FromResult(tool == HarnessTool.ReadFrames
+                ? new HarnessResult(new JsonObject { ["frames"] = new JsonArray(new JsonObject { ["actual"] = 1.5 }) }, [new HarnessFrame(1.5, 1.5, "AAEC")])
+                : new HarnessResult(new JsonObject { ["clips"] = new JsonArray() })));
+        async Task<JsonObject> Call(string body) => (await rpc.ReceiveAsync(System.Text.Encoding.UTF8.GetBytes(body), ct))!;
+        await Call("""{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}""");
+        await Call("""{"jsonrpc":"2.0","id":3,"method":"tools/list"}""");
+        var look = (await Call("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_frames"}}"""))["result"]!.AsObject();
+        Assert.False(look.ContainsKey("structuredContent"), look.ToJsonString());
+        var content = look["content"]!.AsArray();
+        Assert.Equal(2, content.Count);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse((string)content[0]!["text"]!), JsonNode.Parse("""{"frames":[{"actual":1.5}]}""")));
+        Assert.True(JsonNode.DeepEquals(content[1], JsonNode.Parse("""{"type":"image","mimeType":"image/jpeg","data":"AAEC"}""")));
+        var clips = (await Call("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_clips"}}"""))["result"]!.AsObject();
+        Assert.True(JsonNode.DeepEquals(clips["structuredContent"], JsonNode.Parse("""{"clips":[]}""")));
+        Assert.Equal("""{"clips":[]}""", (string?)clips["content"]![0]!["text"]);
+    }
 }

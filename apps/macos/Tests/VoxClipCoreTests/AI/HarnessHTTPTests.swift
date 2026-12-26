@@ -56,4 +56,29 @@ import Testing
         host.stop()
         await #expect(throws: URLError.self) { try await send("tools/list") }
     }
+
+    /// Codex gives the model only an answer's `structuredContent` when it has one and drops every content block with it,
+    /// pictures included (codex-rs `CallToolResult::as_function_call_output_payload`, `PreferStructured` by default). An
+    /// answer with pictures carries its fields only in its JSON text, before the pictures; one without keeps both copies.
+    @Test func anAnswerWithPicturesKeepsItsFieldsInItsTextOnly() async throws {
+        let rpc = HarnessRPC(tools: [], allowed: HarnessTool.allCases, instructions: "Read the open project.") { tool, _ in
+            guard tool == .readFrames else { return HarnessResult(["clips": .array([])]) }
+            return HarnessResult(["frames": .array([.object(["actual": .number(1.5)])])], images: [.init(requested: 1.5, actual: 1.5, jpeg: "AAEC")])
+        }
+        func call(_ name: String) async throws -> JSONValue {
+            let reply = await rpc.receive(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\#(name)"}}"#.utf8))
+            return try #require(reply)[ai: "result"]
+        }
+        _ = await rpc.receive(Data(#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#.utf8))
+        let look = try await call("read_frames")
+        #expect(look.aiObject?["structuredContent"] == nil, "\(look)")
+        let content = look[ai: "content"].aiArray
+        try #require(content.count == 2, "\(look)")
+        let text = try #require(content[0][ai: "text"].aiString)
+        #expect(try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) == .object(["frames": .array([.object(["actual": .number(1.5)])])]))
+        #expect(content[1] == .object(["type": .string("image"), "mimeType": .string("image/jpeg"), "data": .string("AAEC")]))
+        let clips = try await call("read_clips")
+        #expect(clips[ai: "structuredContent"] == .object(["clips": .array([])]))
+        #expect(clips[ai: "content"].aiArray.first?[ai: "text"] == .string(#"{"clips":[]}"#))
+    }
 }

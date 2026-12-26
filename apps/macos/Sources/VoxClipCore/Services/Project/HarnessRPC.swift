@@ -78,7 +78,12 @@ package actor HarnessRPC {
                 let content = [Self.text(String(decoding: metadata, as: UTF8.self))] + result.images.map {
                     JSONValue.object(["type": .string("image"), "mimeType": .string("image/jpeg"), "data": .string($0.jpeg)])
                 }
-                return Self.reply(id, ["content": .array(content), "structuredContent": .object(result.fields)])
+                // An answer with pictures carries its fields only in its JSON text, before the pictures: Claude Code and
+                // Codex give the model only `structuredContent` when an answer has it, and Codex drops the pictures with
+                // the text (doc/harness.md).
+                var reply: [String: JSONValue] = ["content": .array(content)]
+                if result.images.isEmpty { reply["structuredContent"] = .object(result.fields) }
+                return Self.reply(id, reply)
             } catch let error as HarnessError {
                 return Self.reply(id, ["isError": .bool(true), "content": .array([Self.text(error.localizedDescription)])])
             } catch {
