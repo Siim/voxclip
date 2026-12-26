@@ -22,6 +22,7 @@ enum ScenesFixture {
     static let pageFonts: [String: [String: String]] = [
         "good": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
         "graphics": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
+        "story": ["Anton-Regular.ttf": "anton/Anton-Regular.ttf"],
     ]
     private static let copies = Mutex<[String: URL]>([:])
     private static let copyRoot: URL = {

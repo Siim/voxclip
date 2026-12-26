@@ -31,7 +31,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "voxclip-cli",
-            dependencies: ["VoxClipCore", "VoxClipMedia", .product(name: "ArgumentParser", package: "swift-argument-parser")],
+            dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipSceneClient", .product(name: "ArgumentParser", package: "swift-argument-parser")],
             swiftSettings: [.swiftLanguageMode(.v6)],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Sources/VoxClip/Info.plist"])]
         ),

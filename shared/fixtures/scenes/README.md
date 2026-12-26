@@ -12,11 +12,14 @@ same pages when it gets scenes (plan package 8).
 - `seal`, `seal2`, `link`, `loads`, `lan`: hostile pages that try every way out. Every host name ends in `.invalid` or is
   this Mac's own address; the tests listen on this Mac only.
 
-Fonts are not copied here. `good`, `stamp` and `graphics` use Anton from `shared/fonts/anton/`; the tests copy it into a scratch copy
+Fonts are not copied here. `good`, `stamp`, `graphics` and `story` use Anton from `shared/fonts/anton/`; the tests copy it into a scratch copy
 of the page (`Fixture.pageFonts`). `loads/pic.png` is a generated 1 by 1 picture.
 
 - `backdrop`: inside its beat a flat magenta `under` over the whole frame and a flat green bar in `front`, for the
   compositor tests (`SceneMovesTests`): what is magenta in a frame is not the person, wherever the camera moved it.
+- `story`: a page whose every graphic is a beat, for the command line's tests and the finished video
+  (`SceneCLITests`): a beat with `text` puts big letters behind the person, a beat with `values` a chart that draws itself
+  in front, each beat with its own colours. Its `scene.json` has no beat times: VoxClip writes them from the beats' words.
 - `graphics`: a busy page made up from nothing real, for the drawing tests: invented words and numbers, a head and a
   hand that move along closed-form curves, a drawn logo of nobody. Words behind the head, a chart that draws itself, a
   moving camera, blur and glow on many elements in all three layers. It takes about as much drawing as the renderer

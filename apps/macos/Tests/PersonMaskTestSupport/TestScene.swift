@@ -137,17 +137,23 @@ public struct TestScene: @unchecked Sendable {
         public let empty: CIImage
     }
 
-    /// One person filling a `size` picture, over the photo's own background with the person filled in.
-    public static func single(_ cutout: Cutout, size: CGSize) -> TestScene {
+    /// One person filling a `size` picture, over the photo's own background with the person filled in. With `headroom`
+    /// (a share of the height), the person is that much smaller and stands on the bottom edge, so there is room above
+    /// the head; the background still fills the picture.
+    public static func single(_ cutout: Cutout, size: CGSize, headroom: CGFloat = 0) -> TestScene {
         let extent = cutout.photo.extent
         let scale = max(size.width / extent.width, size.height / extent.height)
         // Keep the person centred left to right and the head in the picture (crop the bottom).
         let tx = min(0, max(size.width - extent.width * scale, size.width / 2 - cutout.centre.x * scale))
         let ty = size.height - extent.height * scale
         let place = CGAffineTransform(scaleX: scale, y: scale).concatenating(CGAffineTransform(translationX: tx, y: ty))
+        // Smaller about the bottom edge under the person's centre (Core Image's origin is at the bottom).
+        let x = cutout.centre.x * scale + tx, k = 1 - min(max(headroom, 0), 0.9)
+        let smaller = place.concatenating(CGAffineTransform(translationX: -x, y: 0)).concatenating(CGAffineTransform(scaleX: k, y: k))
+            .concatenating(CGAffineTransform(translationX: x, y: 0))
         // The photo covers the picture, so its edges stretch outward on every side.
         let person = Person(picture: premultiplied(cutout.photo, cutout.alpha).clampedToExtent(), alpha: cutout.alpha.clampedToExtent(),
-                            place: place, centre: cutout.centre, phase: 0)
+                            place: smaller, centre: cutout.centre, phase: 0)
         return TestScene(size: size, background: cutout.filled, backgroundPlace: place, people: [person], empty: cutout.empty)
     }
 
