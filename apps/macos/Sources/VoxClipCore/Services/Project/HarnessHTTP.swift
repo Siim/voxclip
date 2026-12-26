@@ -89,7 +89,21 @@ struct HarnessConnection: Sendable, Equatable {
         }
     }
 
+    /// The answer to one request. While the scene tools are listed (calls of up to 2 MB), an answer that comes before the
+    /// body was read (a wrong secret, host or path) first reads the rest of the body and drops it, up to 16 MB and never
+    /// kept, as the 413 does: a client still sending a large body would otherwise never hear it and wait until its time-out.
     private func response(to connection: NWConnection) async -> (String, Data) {
+        var unread: (have: Int, length: Int)?
+        let answer = await answer(to: connection, unread: &unread)
+        if let unread, maximumBytes > HarnessInbox.maximumBytes, unread.length <= Self.droppedBytes {
+            var dropped = unread.have
+            while dropped < unread.length, !stopped, let chunk = await Self.read(connection) { dropped += chunk.count }
+        }
+        return answer
+    }
+
+    /// `unread` is the body still on its way when the answer comes before it is read.
+    private func answer(to connection: NWConnection, unread: inout (have: Int, length: Int)?) async -> (String, Data) {
         let separator = Data([13, 10, 13, 10])
         var buffer = Data()
         while buffer.range(of: separator) == nil {
@@ -110,6 +124,7 @@ struct HarnessConnection: Sendable, Equatable {
             guard fields[name] == nil else { return ("400 Bad Request", Data()) }
             fields[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
+        if let length = fields["content-length"].flatMap(Int.init), length > 0 { unread = (buffer.count - boundary.upperBound, length) }
         guard fields["host"] == url.host.map({ "\($0):\(url.port!)" }), fields["origin"] == nil else {
             return ("403 Forbidden", Data())
         }
@@ -126,6 +141,7 @@ struct HarnessConnection: Sendable, Equatable {
             // While the scene tools are listed (scene plan package 5) a larger call hears why: its body is read and dropped,
             // up to 16 MB and never kept, so the answer arrives. Otherwise the bare answer stays as it was.
             guard maximumBytes > HarnessInbox.maximumBytes, contentLength <= Self.droppedBytes else { return ("400 Bad Request", Data()) }
+            unread = nil
             var dropped = buffer.count - boundary.upperBound
             while dropped < contentLength {
                 guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
@@ -133,6 +149,7 @@ struct HarnessConnection: Sendable, Equatable {
             }
             return ("413 Content Too Large", (try? JSONEncoder().encode(HarnessRPC.error(.null, code: -32600, SceneTools.tooLarge))) ?? Data())
         }
+        unread = nil
         var body = Data(buffer[boundary.upperBound...])
         while body.count < contentLength {
             guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
