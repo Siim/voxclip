@@ -25,6 +25,8 @@ enum ScenePersonNotes {
         /// What graphics in front may cover: free of the face from the chin to the hairline, the captions' rows and the
         /// platform's bands, over the person or not.
         var over: [ClipEffect.Rect] = []
+        /// The same with the captions hidden: from the chin down to the platform's band, over the captions' place too.
+        var overCaptionsHidden: [ClipEffect.Rect] = []
     }
 
     /// One picture's plane: the alpha of a layer, or the person's mask, 0 to 1, row 0 at the top.
@@ -81,6 +83,7 @@ enum ScenePersonNotes {
         }
         measured.beside = freeAreas(mask: mask, blocked: [features, frame.captions].compactMap { $0 }, size: size)
         measured.over = overAreas(face: face, features: features, captions: frame.captions, size: size)
+        measured.overCaptionsHidden = overAreas(face: face, features: features, captions: nil, size: size)
         return measured
     }
 

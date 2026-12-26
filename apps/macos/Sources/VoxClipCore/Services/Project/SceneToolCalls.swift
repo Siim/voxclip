@@ -57,6 +57,8 @@ public struct ScenePersonNote: Sendable, Equatable {
     /// The largest one or two areas graphics in front may cover: over the hair and the body, never the face from the chin to
     /// the hairline, the captions' rows, or the bands the platform's own buttons cover (`CaptionSafeZones`).
     public let over: [[Int]]
+    /// The same with the captions hidden (lead, after step 6): what hiding them gains.
+    public let overCaptionsHidden: [[Int]]
     /// Of what `under` and `behind` draw, the share the person hides.
     public let hidden: Double?
     /// Of the eyes and mouth, and of the forehead, the share `front` covers.
@@ -64,8 +66,9 @@ public struct ScenePersonNote: Sendable, Equatable {
     public let overForehead: Double?
 
     public init(beat: String?, name: String?, seconds: Double, page: PixelSize, face: [Int]?, beside: [[Int]], over: [[Int]],
-                hidden: Double?, overFace: Double?, overForehead: Double?) {
+                overCaptionsHidden: [[Int]]? = nil, hidden: Double?, overFace: Double?, overForehead: Double?) {
         self.beat = beat; self.name = name; self.seconds = seconds; self.page = page; self.face = face; self.beside = beside; self.over = over
+        self.overCaptionsHidden = overCaptionsHidden ?? over
         self.hidden = hidden; self.overFace = overFace; self.overForehead = overForehead
     }
 }
@@ -296,7 +299,8 @@ extension SceneTools {
             var fields: [String: JSONValue] = ["seconds": .number((note.seconds * 100).rounded() / 100),
                                                "page": .array([.number(Double(note.page.width)), .number(Double(note.page.height))]),
                                                "beside": .array(note.beside.map { .array($0.map { .number(Double($0)) }) }),
-                                               "over": .array(note.over.map { .array($0.map { .number(Double($0)) }) })]
+                                               "over": .array(note.over.map { .array($0.map { .number(Double($0)) }) }),
+                                               "overCaptionsHidden": .array(note.overCaptionsHidden.map { .array($0.map { .number(Double($0)) }) })]
             if let beat = note.beat { fields["beat"] = .string(beat) }
             if let face = note.face { fields["face"] = .array(face.map { .number(Double($0)) }) }
             if let hidden = note.hidden { fields["hiddenBehind"] = .number((hidden * 100).rounded() / 100) }

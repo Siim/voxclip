@@ -174,16 +174,21 @@ import VoxClipTestSupport
         }
     }
 
-    /// The lead's additions to the director's rules (step 4), still one page.
+    /// The lead's additions to the director's rules (step 4, and after step 6: a size to aim for, never say it twice),
+    /// still one page.
     @Test func theGuideSaysWhereToLookAndWhatMoves() throws {
         let rules = try SceneGuide.text(shared: SharedResources.locate()).components(separatedBy: "\n\n# Page contract\n\n")[0]
         for rule in ["Look at where the person is before you lay anything out: read_scene gives the face and the free areas",
                      "Nothing on the eyes, nose, mouth or forehead.", "Every beat has one movement that means something",
                      "Then it rests before it leaves.", "No boxes, borders or gradients that say nothing.",
                      "at most two type sizes in it", "Something that stays on screen across beats is a beat of its own.",
-                     "Graphics in front may also use the `over` areas; in a close shot that is where the room is."] {
+                     "Graphics in front may also use the `over` areas; in a close shot that is where the room is.",
+                     "The main word or number of a beat is at least a sixth of the picture's width high (180 px at 1080). No room? Hide the captions, go above the hairline or behind the head, or say less.",
+                     "9. Never say it twice. When a beat shows the words being spoken, hide the captions; their place is then yours. Otherwise leave them on and don't repeat them.",
+                     "with the captions on and hidden"] {
             #expect(rules.contains(rule), "\(rule)")
         }
+        #expect(!rules.contains("Don't repeat the captions."))
         #expect(rules.utf8.count <= 3_000)
     }
 

@@ -92,15 +92,18 @@ samples = where.get('person') or fail(f'read_scene gave no person: {where}')
 
 
 def layout(area):
-    """The type size and place that fit `area`: a two-digit number and its label in a row, the count's line below."""
+    """The type size and place that fit `area`: a two-digit number and its label in a row, the digits' ink `air` below the
+    area's top (under the chin) and `margin` above its bottom."""
     x, y, w, h = area
     rule = page['layout']
     size = math.floor(min(rule['largestNumber'], (w - 2 * rule['margin']) / rule['rowWidth'],
-                          (h - 2 * rule['margin']) / rule['glyphHeight']))
-    return size, {'left': x, 'width': w, 'top': y + rule['margin'] + math.ceil(rule['ascent'] * size)}
+                          (h - rule['air'] - rule['margin']) / rule['ink']))
+    return size, {'left': x, 'width': w, 'top': y + rule['air'] - math.floor(rule['inkTop'] * size)}
 
 
-areas = [area for sample in samples for area in sample['over']]
+# The beats show the words being spoken, so the page hides the captions (rule 9): their place is the page's.
+key = 'overCaptionsHidden' if page['captions'] == 'hidden' else 'over'
+areas = [area for sample in samples for area in sample[key]]
 if not areas:
     fail(f'read_scene gave no over area: {samples}')
 # The largest type, and of two areas that give it, the wider one: the row is centred in it.

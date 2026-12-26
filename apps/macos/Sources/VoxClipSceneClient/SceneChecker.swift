@@ -17,6 +17,9 @@ public struct SceneCheckReport: Sendable, Codable {
     public var framesChecked: [Int] = []
     public var valuesChecked = 0
     public var valuesTotal = 0
+    /// The biggest text shown at each checked frame, in pixels high (its font size times its scale), for the note on small
+    /// type; text drawn on a canvas or in SVG isn't in it.
+    public var biggestText: [Int: Double]?
     /// False when the check was stopped, or the scene failed before every planned step ran.
     public var complete = false
     public var stoppedBecause: String?
@@ -180,6 +183,7 @@ public enum SceneChecker {
                 if probe.truncated { add(.warning, "probeIncomplete", "At frame \(n) the page has too many elements to measure; its text and layers were not checked there.", frame: n) }
                 for (f, subject) in measured(probe.dom, frame: n, width: W, height: H, minPx: options.minTextFraction * Double(min(W, H)))
                 where named.insert(subject).inserted { add(f.severity, f.code, f.message, frame: f.frame) }
+                if let biggest = Self.biggestText(probe.dom, width: W, height: H) { r.biggestText = (r.biggestText ?? [:]).merging([n: biggest]) { $1 } }
                 let stats = try await session.render(frame: n, capture: .layers(layers), view: 0, preview: false) { p in
                     p.map { (alphaStats($0, count: W * H), PixelOps.fingerprint($0, count: W * H * 4)) }
                 }.0
@@ -357,6 +361,15 @@ public enum SceneChecker {
     }
 
     /// Findings from one probe: text size and edges, media, blend modes, fonts. No page text in a format string.
+    /// The biggest text a frame shows inside the frame: its font size times its scale; nil when it shows none.
+    static func biggestText(_ dom: [String: Any], width W: Int, height H: Int) -> Double? {
+        (dom["texts"] as? [[String: Any]] ?? []).compactMap { t -> Double? in
+            let x0 = t["x0"] as? Double ?? 0, y0 = t["y0"] as? Double ?? 0, x1 = t["x1"] as? Double ?? 0, y1 = t["y1"] as? Double ?? 0
+            guard x1 > 0, y1 > 0, x0 < Double(W), y0 < Double(H), let px = t["px"] as? Double, px > 0 else { return nil }
+            return px
+        }.max()
+    }
+
     static func geometry(_ dom: [String: Any], frame n: Int, width W: Int, height H: Int, minPx: Double) -> [SceneCheckFinding] {
         measured(dom, frame: n, width: W, height: H, minPx: minPx).map(\.finding)
     }

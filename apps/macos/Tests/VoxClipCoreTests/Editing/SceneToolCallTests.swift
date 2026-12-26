@@ -130,7 +130,10 @@ import VoxClipTestSupport
             "beat": .string("hours"), "seconds": .number(2.5), "page": .array([.number(1080), .number(1920)]),
             "face": .array([300, 400, 480, 560].map { .number($0) }),
             "beside": .array([[40.0, 40, 1000, 300]].map { .array($0.map { .number($0) }) }),
-            "over": .array([[0.0, 1220, 1080, 180], [0, 240, 170, 960]].map { .array($0.map { .number($0) }) }), "hiddenBehind": .number(0.91)]))
+            "over": .array([[0.0, 1220, 1080, 180], [0, 240, 170, 960]].map { .array($0.map { .number($0) }) }),
+            // Lead, after step 6: what hiding the captions gains; a host that measures no captions gives the same areas.
+            "overCaptionsHidden": .array([[0.0, 1220, 1080, 180], [0, 240, 170, 960]].map { .array($0.map { .number($0) }) }),
+            "hiddenBehind": .number(0.91)]))
         let before = try await Self.call(.readScene, .object(["clipId": .string("clip-two")]), project, host)
         #expect(before.result[ai: "scene"] == .null && before.result[ai: "person"].aiArray.count == 2)
     }

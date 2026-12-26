@@ -1,5 +1,5 @@
 {
-  "about": "Scene plan package 5, step 6: one directing run from the first message to the last answer, made by fake-claude-scenes.py through the chat's MCP server as Claude Code makes it. The page is this folder's index.html, style.css and scene.js; its place and type sizes come from the over area read_scene gives.",
+  "about": "Scene plan package 5, step 6: one directing run from the first message to the last answer, made by fake-claude-scenes.py through the chat's MCP server as Claude Code makes it. The page is this folder's index.html, style.css and scene.js. Its beats show the words being spoken, so it hides the captions inside them (the guide's rule 9), and its place and type sizes come from the over area read_scene gives with the captions hidden: the digits' ink, `ink` of the type size and starting `inkTop` below the line's top, sits `air` under the chin.",
   "clipId": "clip-replay",
   "message": "Show the hours going from eleven down to two, and land the music's drop on \u201ctwo\u201d.",
   "words": ["We", "went", "from", "eleven", "hours", "of", "editing", "to", "two", "hours", "a", "week."],
@@ -10,7 +10,7 @@
     "files": ["index.html", "style.css", "scene.js"],
     "fonts": [{"family": "Anton", "weight": 400, "name": "fonts/Anton.ttf"}],
     "layers": ["front"],
-    "captions": "shown",
+    "captions": "hidden",
     "beats": [
       {"id": "eleven", "name": "Eleven hours", "firstWordId": "w4", "lastWordId": "w5", "startOffset": -0.3, "endOffset": 0.3},
       {"id": "two", "name": "Two hours a week", "firstWordId": "w9", "lastWordId": "w12", "startOffset": -0.55}
@@ -26,7 +26,7 @@
         {"id": "two", "from": 11, "to": 2, "move": 0.55, "label": ["HOURS", "A WEEK"], "leaves": true}
       ]
     },
-    "layout": {"largestNumber": 420, "rowWidth": 2.2, "glyphHeight": 1.4, "ascent": 0.37, "margin": 8, "label": 0.27, "smallestLabel": 28}
+    "layout": {"largestNumber": 300, "rowWidth": 2.2, "ink": 0.7, "inkTop": 0.12, "air": 32, "margin": 16, "label": 0.27, "smallestLabel": 28}
   },
   "mistakes": [
     {"file": "index.html", "find": "<div data-layer=\"front\" id=\"front\"></div>",

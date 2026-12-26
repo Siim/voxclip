@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CoreMedia
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -214,6 +215,15 @@ enum SceneReplayHost {
             // Each picture once; the second look's, at the first look's times, show the edit.
             #expect(pictures.count == replay.looks.map(\.count).reduce(0, +) && Set(pictures).count == pictures.count, "each picture once")
             for text in texts { #expect(!String(decoding: prompt, as: UTF8.self).contains(text), "the prompt holds an answer") }
+
+            // The page follows the guide's rules 4 and 9: its beats hide the captions, and its number, laid out in the room
+            // that frees under the chin, is at least a sixth of the width high, so no answer says it is small.
+            let layout = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: log.appendingPathComponent("layout.json")))
+            #expect((layout[ai: "number"].aiInt ?? 0) >= 180, "\(layout)")
+            #expect(scene.captions == .hidden)
+            for file in files {
+                #expect(!(try String(contentsOf: log.appendingPathComponent(file), encoding: .utf8)).contains("small on a phone"), "\(file)")
+            }
 
             // The sizes a directing run sends (the report of step 6).
             func bytes(_ tool: String, _ key: String, _ index: Int = 0) -> Int {

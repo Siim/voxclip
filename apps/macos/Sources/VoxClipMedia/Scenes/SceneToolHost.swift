@@ -64,7 +64,8 @@ public enum SceneToolHost {
                  Int((rect.width * Double(page.width)).rounded()), Int((rect.height * Double(page.height)).rounded())]
             }
             notes.append(.init(beat: probe.beat, name: probe.name, seconds: still.renderedTime.seconds, page: page,
-                               face: measured.face.map(box), beside: measured.beside.map(box), over: measured.over.map(box), hidden: measured.hidden,
+                               face: measured.face.map(box), beside: measured.beside.map(box), over: measured.over.map(box),
+                               overCaptionsHidden: measured.overCaptionsHidden.map(box), hidden: measured.hidden,
                                overFace: measured.overFace, overForehead: measured.overForehead))
         }
         return withExtendedLifetime(graph) { notes }
@@ -257,7 +258,9 @@ public enum SceneToolHost {
                                  sceneJSON: try SceneTiming.encoded(data), layers: scene.layers.compactMap { SceneLayer(rawValue: $0.rawValue) })
             let report = await SceneChecker.check(spec, helper: helper, options: options)
             try Task.checkCancellation()
-            if !report.passed { problems.append((shape.rawValue, report)) } else { lines.append("\(shape.rawValue): \(short(report))") }
+            if !report.passed { problems.append((shape.rawValue, report)); continue }
+            lines.append("\(shape.rawValue): \(short(report))")
+            lines += smallText(report, beats: beats, scene: scene, shape: shape, fps: fps, named: scene.shapes.count > 1)
         }
         if let first = problems.first {
             return .refused(report: refusal(first.shape, first.report, more: problems.count - 1))
@@ -271,6 +274,20 @@ public enum SceneToolHost {
         }
         return .admitted(digest: digest, report: lines.joined(separator: "\n") + (frames == nil ? "" : "\nValues not checked again: only the frames of the changed beats."),
                          project: placed)
+    }
+
+    /// A size to aim for (lead, after step 6): a beat whose biggest text is under a sixth of the picture's width, 180 px at
+    /// 1080, is small on a phone. A note after the page passed, never an error; a beat the check didn't draw isn't named.
+    static func smallText(_ report: SceneCheckReport, beats: [SceneBeatTime], scene: ProjectScene, shape: ClipShape, fps: Double,
+                          named: Bool) -> [String] {
+        guard let biggest = report.biggestText else { return [] }
+        let least = Double(shape.size.width) / 6
+        return beats.compactMap { beat in
+            let inside = biggest.filter { Double($0.key) / fps >= beat.start && Double($0.key) / fps < beat.end }.map(\.value)
+            guard let size = inside.max(), size < least else { return nil }
+            let name = PageText.quote(scene.beats.first { $0.id == beat.id }?.name ?? beat.id)
+            return "\(named ? "\(shape.rawValue): " : "")Beat \(name): its biggest text is \(Int(size.rounded())) px high, small on a phone."
+        }
     }
 
     /// The report as the model reads it when nothing is wrong: the warnings, then what was checked.

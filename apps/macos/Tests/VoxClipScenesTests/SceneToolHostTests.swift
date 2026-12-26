@@ -124,8 +124,8 @@ struct SceneToolHostTests {
         #expect(abs(note.seconds - 1.5) < 0.05)
         let face = try #require(note.face)
         let top = try #require(note.hidden)
-        #expect(!note.beside.isEmpty && !note.over.isEmpty)
-        for area in note.beside + note.over {
+        #expect(!note.beside.isEmpty && !note.over.isEmpty && !note.overCaptionsHidden.isEmpty)
+        for area in note.beside + note.over + note.overCaptionsHidden {
             #expect(area[0] >= face[0] + face[2] || face[0] >= area[0] + area[2] || area[1] >= face[1] + face[3] || face[1] >= area[1] + area[3],
                     "free area \(area) is off the face \(face)")
         }
@@ -138,6 +138,20 @@ struct SceneToolHostTests {
         })
         let onFace = try #require(lower.first?.hidden)
         #expect(onFace > top, "on the face \(onFace), at the top \(top)")
+    }
+
+    /// The lead after step 6: a beat whose biggest text is under a sixth of the picture's width (180 px at 1080) gets a note
+    /// after it passes, never an error; at 200 px there is none.
+    @Test func aSmallMainTextIsANoteNotAnError() async throws {
+        let root = ScenesFixture.temporary("data")
+        let made = try await Self.host(root).make(Self.draft(["index.html": Self.page]), try Self.project())
+        guard case .made(_, let report) = made else { Issue.record("expected a page, got \(made)"); return }
+        #expect(report.hasPrefix("9:16: Passes."), "\(report)")
+        #expect(report.contains("Beat \u{201C}Hours\u{201D}: its biggest text is 140 px high, small on a phone."), "\(report)")
+        let big = Self.page.replacingOccurrences(of: "font: 800 140px", with: "font: 800 200px")
+        let larger = try await Self.host(root).make(Self.draft(["index.html": big]), try Self.project())
+        guard case .made(_, let fine) = larger else { Issue.record("expected a page, got \(larger)"); return }
+        #expect(!fine.contains("small on a phone"), "\(fine)")
     }
 
     /// The lead's step 4: a helper that ends while the page is checked is said in words, nothing is stored, and the check
