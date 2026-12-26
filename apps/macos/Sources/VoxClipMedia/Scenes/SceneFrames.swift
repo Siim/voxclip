@@ -429,13 +429,14 @@ public final class SceneFrames: @unchecked Sendable {
     /// The compositor composed rendered frame `n` without a layer or a mask it shows.
     func noteLacking(_ n: Int) { _ = lacking.withLock { $0.insert(n) } }
 
-    /// Whether frame `n` was composed lacking something that is there now; it is forgotten then. May read mask files:
-    /// keep it off the main thread.
+    /// Whether frame `n` was composed lacking something that is there now. May read mask files: keep it off the main
+    /// thread. `forgetLacking` once it is composed again.
     func completedSinceComposed(_ n: Int) -> Bool {
-        guard lacking.withLock({ $0.contains(n) }), isDrawn(n), masksMade([n..<(n + 1)]) else { return false }
-        _ = lacking.withLock { $0.remove(n) }
-        return true
+        lacking.withLock { $0.contains(n) } && isDrawn(n) && masksMade([n..<(n + 1)])
     }
+
+    /// Frame `n` was composed again with what it shows.
+    func forgetLacking(_ n: Int) { _ = lacking.withLock { $0.remove(n) } }
 
     /// `action` runs when a read finds a drawn chunk damaged (it is removed then): the preview's drawer draws it again
     /// (review 4b, 14). From any thread; nil stops it.

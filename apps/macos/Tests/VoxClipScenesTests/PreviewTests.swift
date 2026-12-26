@@ -392,6 +392,54 @@ import VoxClipSceneClient
         print("preview frame 45 with behind: \(d), \(controller.sceneDrawer.log)")
     }
 
+    /// A seek inside the paused frame while another writer finishes (second review, I): the drawer's redraw comes while
+    /// the seek is on its way and the player can't take it; it is tried again when the seek lands, so the paused picture
+    /// gets its graphic.
+    @Test func aSeekInsideThePausedFrameKeepsItsRedraw() async throws {
+        let data = try Self.data()
+        let request = try await SceneCompositeTests.request(layers: [.front], data: ["run": "seek-inside"], dataFolder: data.root)
+        var plainRequest = request
+        plainRequest.scene = nil
+        let plain = try await Self.paused(plainRequest, at: 50)
+        plain.controller.close()
+        let opened = ContinuousClock.now
+        let (controller, output, _) = try await Self.paused(request, at: 50, quiet: .seconds(90))
+        defer { controller.close() }
+        // The seek lands at once, still without the graphic, and returns only when let go.
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        controller.seekPlayerForTest = { player, time, tolerance in
+            let done = await player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance)
+            for await _ in gate { break }
+            return done
+        }
+        let seek = Task { try await controller.seek(to: 50.5 / 30, exact: true) }
+        let export = try #require(try await SceneFrames.make(request))
+        try await export.prepare()
+        try #require(ContinuousClock.now - opened < .seconds(80), "the export drew within the preview's quiet (else this proves nothing)")
+        #expect(try await Self.until(240) { controller.sceneState == .ready }, "the drawer settles while the seek is on its way")
+        try await Task.sleep(for: .seconds(1))
+        open.yield()
+        open.finish()
+        try await seek.value
+        var titled = false
+        let end = Date().addingTimeInterval(30)
+        while !titled, Date() < end {
+            guard let shown = try await Self.pausedPicture(output, controller, seconds: 5) else { continue }
+            titled = Self.differing(shown, plain.picture, rows: 850..<900) > 1_000
+        }
+        #expect(titled, "the paused picture gets its graphic: \(controller.sceneDrawer.log)")
+    }
+
+    /// An exact seek counts the frame it lands on (second review, I): 0.999996 s is sample 48,000 at 48 kHz, so the
+    /// drawer is told frame 30, not frame 29 of the unrounded time.
+    @Test func anExactSeekCountsTheFrameItLandsOn() async throws {
+        let request = try await SceneCompositeTests.request(layers: [.front], dataFolder: try Self.data().root)
+        let (controller, _, _) = try await Self.paused(request, at: 10)
+        defer { controller.close() }
+        try await controller.seek(to: 0.999996, exact: true)
+        #expect(controller.sceneDrawer.paused == 30, "\(String(describing: controller.sceneDrawer.paused))")
+    }
+
     /// What a scene adds to building the preview's composition after an edit, with and without `under`/`behind` (whose
     /// person masks are opened each time): measured, with the load (look notes: it should stay under 10 ms).
     @Test func whatASceneAddsToAPreviewBuild() async throws {

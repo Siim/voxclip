@@ -70,7 +70,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         let stream = AsyncStream<PreviewEvent>.makeStream(bufferingPolicy: .bufferingNewest(8))
         events = stream.stream; continuation = stream.continuation
         sceneDrawer.onState = { [continuation] state in continuation.yield(.scene(state)) }
-        sceneDrawer.onDrawn = { [weak self] scene, frames in self?.recompose(scene, frames) }
+        sceneDrawer.onDrawn = { [weak self] scene, frames in self?.recompose(scene, frames) ?? false }
     }
 
     public func load(_ request: RenderRequest) async throws {
@@ -246,12 +246,14 @@ final class LeasedPlayerItem: AVPlayerItem {
         // A whole sample, without CMTime's mark that it was rounded: at a speed other than 1, AVPlayer played on from some
         // marked times (0.5 s at 1.1×) with the sound alone and the picture frozen.
         let rounded = CMTime(seconds: request.speedTiming.rendered(time), preferredTimescale: Int32(request.timeline.sampleRate))
-        let finished = await seekPlayer(to: CMTime(value: rounded.value, timescale: rounded.timescale), tolerance: tolerance)
+        let landing = CMTime(value: rounded.value, timescale: rounded.timescale)
+        let finished = await seekPlayer(to: landing, tolerance: tolerance)
         guard finished, current == seekRevision, player.currentItem === item, !Task.isCancelled else { return false }
         self.editedTime = time
         continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
-        // After a tolerant seek the picture is where the player landed, not where it was asked to go (review 4b, 12).
-        if player.rate == 0 { sceneDrawer.pause(at: Self.renderedFrame(exact ? request.speedTiming.rendered(time) : player.currentTime().seconds, request)) }
+        // The picture is where the player landed (review 4b, 12): an exact seek on the whole sample it was given (second
+        // review, I: 0.999996 s is sample 48,000, frame 30), a tolerant one where the player stopped.
+        if player.rate == 0 { sceneDrawer.pause(at: Self.renderedFrame(exact ? landing.seconds : player.currentTime().seconds, request)) }
         return true
     }
 
@@ -296,15 +298,18 @@ final class LeasedPlayerItem: AVPlayerItem {
     /// composition again (a copy with the same instructions). A seek to the player's own time is no change to AVPlayer
     /// and composes nothing (probed 2026-12-26: no new picture in 5 s); a copy composes at once and the playhead stays.
     /// A seek of the user's own on its way composes the picture anyway.
-    private func recompose(_ scene: SceneFrames, _ frames: Range<Int>) {
+    /// True when the paused picture was composed again; false when there is none of `frames` to compose, or a seek is on
+    /// its way (the drawer tries again where it lands).
+    private func recompose(_ scene: SceneFrames, _ frames: Range<Int>) -> Bool {
         guard let item = player.currentItem as? LeasedPlayerItem, item.renderGraph.scene === scene, player.rate == 0,
-              seekTarget == nil, let composition = item.videoComposition?.mutableCopy() as? AVVideoComposition else { return }
+              seekTarget == nil, let composition = item.videoComposition?.mutableCopy() as? AVVideoComposition else { return false }
         let now = player.currentTime()
-        guard now.isNumeric, frames.contains(RenderFrames.frame(at: now.seconds, fps: scene.input.fps, count: scene.input.frameCount)) else { return }
+        guard now.isNumeric, frames.contains(RenderFrames.frame(at: now.seconds, fps: scene.input.fps, count: scene.input.frameCount)) else { return false }
         #if DEBUG
         sceneRecomposesForTest += 1
         #endif
         item.videoComposition = composition
+        return true
     }
     public func cancelPendingSeek() {
         guard let seekTarget else { return }
