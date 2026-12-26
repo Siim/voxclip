@@ -561,6 +561,9 @@ public enum BillingRecency {
         var images: [LLMImage] = []
         /// The places in `results` of the looks whose pictures wait in `images`.
         var waitingLooks: [Int] = []
+        /// The pictures handed a look handle without a row so far: their ids count on from here, never from the saved
+        /// steps, which a Continue reloads capped (review 2 of the finished picture, point 9).
+        var pictureHandles = 0
         /// The steers that went out in this run, rendered into each request after their marks are checked again.
         var steering: [AgentTurn.Request] = []
         var feedback: String? = nil

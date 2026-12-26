@@ -498,6 +498,44 @@ import VoxClipTestSupport
         #expect(!(await refused(base.merging(["source": .string("picture"), "start": .number(8), "end": .number(13)]) { $1 })))
     }
 
+    /// Picture ids come from a counter of the run, never from its saved steps (review 2 of the finished picture, point 9):
+    /// a Continue reloads the saved turn, whose step list is capped, so a step count can come back and with it an id an
+    /// earlier picture was given.
+    @Test func picturesWithoutARowTakeTheirIDsFromTheRun() async throws {
+        struct Placed: Decodable { let recordingHash: String; let companion: MediaReference }
+        struct Mark: Decodable { let placed: Placed }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/context-demo.json")
+        let mark = try FixtureLoader.decode(Mark.self, at: "fixtures/\(replay.still.companionFrom)")
+        var project = try ContextDemoProject.upgradeToV4(project(selecting: replay.shortClipId, from: replay.shortProject))
+        project.media.source.recordingHash = mark.placed.recordingHash
+        project.media.additionalSources = [mark.placed.companion]
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: []),
+                                           model: "fixture", finishedFrames: { _, _, times in
+            times.map { .init(renderedSeconds: $0.seconds, jpeg: "AA==") }
+        })
+        var run = AgentChatSession.Run(turn: AgentTurn(id: "t1", createdAt: Date(), request: .init(text: replay.still.message, writtenByCreator: true),
+                                                       connector: "fixture", model: "fixture"))
+        var ids: [String] = []
+        for words in [(12.0, 13.0), (15.0, 16.0)] {
+            var args = try #require(replay.still.call[ai: "args"].aiObject)
+            var effects = try #require(args["effects"]?.aiArray)
+            guard case .object(var effect) = effects[0] else { return }
+            effect["startWord"] = .number(words.0)
+            effect["endWord"] = .number(words.1)
+            effects[0] = .object(effect)
+            args["effects"] = .array(effects)
+            _ = try await session.perform(.init(tool: "propose_timeline", args: .object(args)), run: &run, expectedProposalInputs: session.project)
+            let proposed = try #require(run.results.last)
+            try #require(proposed[ai: "ok"].aiBool == true, "\(proposed)")
+            ids += proposed[ai: "result"][ai: "changes"].aiArray.compactMap { $0[ai: "id"].aiString }
+            // As a Continue that reloads a capped step list would leave it.
+            run.turn.steps = []
+        }
+        #expect(ids.count == 2 && Set(ids).count == 2, "\(ids)")
+        #expect(Set(run.looks.keys).isSuperset(of: ids))
+    }
+
+
     /// Review cause 2: a still on an existing clip changes only its footage, which no change row records. The result still
     /// hands out a handle in `changes`, a look with it is accepted while the still is as proposed, and refused once it moved.
     @Test func aStillWithoutAChangeRowHandsOutALookHandle() async throws {

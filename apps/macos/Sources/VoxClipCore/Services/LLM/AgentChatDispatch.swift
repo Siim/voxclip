@@ -495,8 +495,8 @@ extension AgentChatSession {
                 for clip in change.clipIDs where seen.insert(clip).inserted && !change.changes.contains(where: { $0.clipId == clip }) {
                     let footage = change.project.media.footage.filter { $0.clipID == clip }
                     guard footage != live.media.footage.filter({ $0.clipID == clip }) else { continue }
-                    let pictures = handedOut.filter { $0.footage != nil }.count
-                    let id = "\(turn.id)-p\(turn.steps.count + 1)" + (pictures == 0 ? "" : "-\(pictures + 1)")
+                    run.pictureHandles += 1
+                    let id = "\(turn.id)-p\(run.pictureHandles)"
                     handedOut.append(LookHandle(id: id, clipID: clip, turnID: turn.id, patch: [], version: nil, footage: footage))
                     listed.append(.object(["id": .string(id), "label": .string("The pictures on clip \(clip)"), "paths": .array([])]))
                 }
