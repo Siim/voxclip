@@ -75,7 +75,8 @@ public enum BillingRecency {
                 activeStep: live.activeStep,
                 finishedSteps: live.finishedSteps,
                 thoughtSummary: live.thoughtSummary,
-                stopping: live.stopping
+                stopping: live.stopping,
+                scenePhase: Self.scenePhase(live)
             )
         }
     }
@@ -402,7 +403,7 @@ public enum BillingRecency {
     let music: HarnessMusicLibrary?
     let check: (@Sendable (Project, String, [String]) async throws -> JSONValue)?
     private let delay: @Sendable (Duration) async throws -> Void
-    private let now: @Sendable () -> Date
+    let now: @Sendable () -> Date
     private let prompt: AgentChatPrompt
     /// The prompt with the scene and music tools (version 15), made only while the scene switch is on.
     private let scenePrompt: AgentChatPrompt?
@@ -601,6 +602,14 @@ public enum BillingRecency {
         var looks: [String: LookHandle] = [:]
         /// How often this run looked at each clip's finished picture: `AgentChatSession.looksPerClip` at most.
         var finishedLooks: [String: Int] = [:]
+        /// Scene plan package 5, step 4: the run asked for the guide, so it directs a clip, within `AgentScenes`' limits.
+        var directing = false
+        /// The pages written or edited so far, passed or refused: after the first the run is correcting.
+        var pageAttempts = 0
+        /// Set when a directing run used its 45 minutes: every tool then answers "Finish now", and only this step is left.
+        var lastStep: Int?
+        /// The time the run may take, shared by its copies; a harness run's CLI process reads it while it waits.
+        var sceneClock = AgentRunClock()
     }
 
     nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
@@ -2456,10 +2465,15 @@ public enum BillingRecency {
             var badReply = false
             var continuedForSteering = false
             var carriedReply: AgentChatReply?
-            while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
+            while index < stepLimit(live.run) || live.run.feedback != nil && live.run.didMatchRetry {
                 let steeringOnly = continuedForSteering
                 continuedForSteering = false
                 if live.stopping || Task.isCancelled { break }
+                // A directing run past its 45 minutes (the app's checks don't count) gets one more step to answer in.
+                if live.run.lastStep == nil, live.run.sceneClock.outOfTime(started: live.startedAt, at: now()) {
+                    live.run.lastStep = index + 1
+                    live.run.feedback = AgentScenes.outOfTime
+                }
                 let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
                 // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
                 // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
@@ -2602,8 +2616,8 @@ public enum BillingRecency {
                     continue
                 }
                 // A look in the same reply as done waits until its pictures were seen: the next request carries them.
-                if !harness, !live.run.images.isEmpty, index < stepBudget { continue }
-                if !harness, !live.pendingSteering.isEmpty, index < stepBudget {
+                if !harness, !live.run.images.isEmpty, index < stepLimit(live.run) { continue }
+                if !harness, !live.pendingSteering.isEmpty, index < stepLimit(live.run) {
                     continuedForSteering = true
                     carriedReply = reply
                     continue
@@ -2629,7 +2643,7 @@ public enum BillingRecency {
                 if live.heldForWrite && (live.unsentRequest != nil || !rowRunning) { return }
                 try finish(live, status: .stopped)
             } else {
-                outcome = .budget(stepBudget)
+                outcome = .budget(stepLimit(live.run))
                 resumable = true
                 try finish(live, status: outcome)
             }
@@ -2717,6 +2731,9 @@ public enum BillingRecency {
                 throw HarnessError.invalid("This chat request is no longer open.")
             }
             let call = AgentChatReply.Call(tool: name, args: args)
+            // A directing run past its 40 steps or its 45 minutes finishes with what it proposed (step 4).
+            if live.run.directing, live.finishedSteps.count >= AgentScenes.directingSteps { throw HarnessError.invalid(AgentScenes.outOfSteps) }
+            if live.run.sceneClock.outOfTime(started: live.startedAt, at: self.now()) { throw HarnessError.invalid(AgentScenes.outOfTime) }
             self.beginActivityStep(call, in: live)
             live.progress = live.run.turn.summary
             live.step = live.finishedSteps.count + 1
@@ -2785,6 +2802,9 @@ public enum BillingRecency {
                 schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: self.effort,
                 timeout: .seconds(120), tag: "agent-chat-session-v1")
             request.agentChatKeyApproved = self.keyApproved
+            // A directing run's CLI may take its 45 minutes, and the app's checks on top (scene plan package 5, step 4).
+            let clock = live.run.sceneClock
+            request.runClock = LLMRunClock { clock.extra(over: .seconds(120), at: Date()) }
             var connection = host.connection
             connection.scenes = scenes
             request.harnessConnection = connection
@@ -3172,6 +3192,23 @@ public enum BillingRecency {
     /// on its way would aim it. They bound that one call only and never change the run's request, which moves only when a
     /// steer crosses the gate (r19 W1, r20 Z2). A Claude Code or Codex session gets its steers only at its start, so a steer
     /// pending there never bounds its tools.
+    /// The steps a run may take: the session's 8, a directing run's 40, or only the one after its 45 minutes ran out.
+    private func stepLimit(_ run: Run) -> Int {
+        min(run.lastStep ?? .max, run.directing ? max(stepBudget, AgentScenes.directingSteps) : stepBudget)
+    }
+
+    /// A directing run's phase from its live step (step 4), for the screens of package 7; nil for any other run.
+    private static func scenePhase(_ live: LiveRun) -> AgentScenePhase? {
+        guard live.run.directing else { return nil }
+        switch live.activeStep?.labelKey {
+        case SceneTool.writeScene.rawValue?, SceneTool.editScene.rawValue?: return .checking
+        case "read_frames.finished"?:
+            let looks = live.activeStep?.targetClipID.map { live.run.finishedLooks[$0, default: 0] } ?? 0
+            return .looking(number: looks + 1, of: AgentScenes.directingLooks)
+        default: return live.run.pageAttempts > 0 ? .correcting : .writing
+        }
+    }
+
     func toolBounds(_ run: Run) -> Run {
         guard let live = activeRuns[run.requestID], live.activeHarness == nil else { return run }
         var bounded = run
@@ -3402,7 +3439,8 @@ public enum BillingRecency {
                                              steering: (steering ?? run.steering).map(AgentChatPrompt.json), feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude,
                                              recordingNotes: notesBlock(run.turn.request, aim: aim), learnings: learningsBlock(run.turn))
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
-                                 schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
+                                 schema: prompt.schema, maxOutputTokens: run.directing ? AgentScenes.directingOutputTokens : 4096,
+                                 effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)
         request.agentChatKeyApproved = keyApproved
         return request

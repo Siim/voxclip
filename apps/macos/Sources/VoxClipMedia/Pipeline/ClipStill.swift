@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import Metal
 import VoxClipCore
+import VoxClipSceneClient
 
 /// One frame for `FrameCompositor` to draw: AVFoundation's request in preview and export, or a still's captured frames.
 protocol CompositorFrame: AnyObject, Sendable {
@@ -303,6 +304,56 @@ public final class ClipStillFrame: @unchecked Sendable {
             throw VoxClipError.decodeFailed("Cannot make the still's image")
         }
         return image
+    }
+}
+
+/// What the person notes of a page measure in one frame (scene plan package 5, step 4), at the export's output size: the
+/// scene's layers as drawn, the person's mask moved as the camera picture is, the camera picture before anything is drawn
+/// over it (for the face), and the captions' place, normalized from the top left.
+struct SceneFrameMeasure: @unchecked Sendable {
+    let size: CGSize
+    let under: CIImage?
+    let behind: CIImage?
+    let front: CIImage?
+    let mask: CIImage?
+    let camera: StillPicture?
+    let captions: ClipEffect.Rect?
+}
+
+extension ClipStillFrame {
+    /// This frame's picture and, when it shows the clip's scene, the scene drawn first if the cache lacks it, with the
+    /// person mask it is drawn with. Without a scene, only the camera picture and the captions' place.
+    func pictureMeasure() async throws -> SceneFrameMeasure {
+        let request = request()
+        guard let scene = instruction.scene, let n = scene.frame(at: renderedTime, size: size) else {
+            let framed: FrameCompositor.FramedPicture
+            do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
+            catch let failure as FrameCompositor.FrameFailure { throw failure.error }
+            return .init(size: size, under: nil, behind: nil, front: nil, mask: nil,
+                         camera: instruction.demoLayer?.whole == true ? nil : StillPicture(image: framed.image, size: size),
+                         captions: instruction.captionBand(at: framed.editedTime, output: size))
+        }
+        try await prepareScene()
+        let framed: FrameCompositor.FramedPicture
+        do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
+        catch let failure as FrameCompositor.FrameFailure { throw failure.error }
+        func layer(_ layer: SceneLayer) -> CIImage? {
+            if case .image(let image) = scene.image(layer, frame: n, output: size) { return image }
+            return nil
+        }
+        var mask: CIImage?
+        if case .mask(let frame) = try scene.person(at: framed.sourceTime) {
+            var moved = ClipPicture.orient(frame.image(in: framed.upright), controls: instruction.request.clipControls)
+            moved = CompositionFrameGeometry.fill(moved, crop: framed.crop, output: size)
+            let window = FrameCompositor.normalizedCrop(framed.crop, in: framed.sourceExtent)
+            if let motion = FrameCompositor.motionCrop(FrameCompositor.motionTransform(instruction, sourceTime: framed.sourceTime, crop: window), size: size) {
+                moved = CompositionFrameGeometry.fill(moved, crop: motion, output: size)
+            }
+            mask = moved
+        }
+        let captions = scene.hidesCaptions(at: renderedTime, size: size) ? nil : instruction.captionBand(at: framed.editedTime, output: size)
+        let camera = instruction.demoLayer?.whole == true ? nil : StillPicture(image: framed.image, size: size)
+        return .init(size: size, under: layer(.under), behind: layer(.behind), front: layer(.front), mask: mask, camera: camera, captions: captions)
     }
 }
 

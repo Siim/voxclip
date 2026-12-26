@@ -78,15 +78,17 @@ enum HarnessScene {
         return value
     }
 
-    static func host() throws -> HarnessSceneHost {
-        SceneToolHost.make(locations: DataLocations(), shared: try SharedResources.locate())
+    /// The host for the project at `projectURL`: its finished renders show where the person is, as the export draws it.
+    static func host(projectURL: URL) throws -> HarnessSceneHost {
+        SceneToolHost.make(locations: DataLocations(), shared: try SharedResources.locate(),
+                           render: { project, clipID in try await HarnessProject.finishedRender(project, clipID: clipID, projectURL: projectURL) })
     }
 
     /// Answers `tool` on the project at `path`; a refusal goes to stdout as `{"refusal": …}` and exits 3.
     static func run(_ tool: SceneTool, path: String, arguments: JSONValue) async throws {
         let project = try HarnessProject(path: path)
         do {
-            try HarnessMCP.write(try await project.scene(tool, arguments: arguments, host: host()).fields.json)
+            try HarnessMCP.write(try await project.scene(tool, arguments: arguments, host: host(projectURL: project.url)).fields.json)
         } catch let error as HarnessError {
             try HarnessMCP.write(.object(["refusal": .string(error.localizedDescription)]))
             throw ExitCode(3)

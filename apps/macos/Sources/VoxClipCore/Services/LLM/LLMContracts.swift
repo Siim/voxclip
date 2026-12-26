@@ -80,6 +80,8 @@ public struct LLMRequest: Sendable, Equatable {
     var agentChatKeyApproved = false
     var harnessConnection: HarnessConnection?
     var thoughtObserver: LLMThoughtObserver?
+    /// The time a CLI process may run beyond `timeout` (scene plan package 5, step 4), read while it waits.
+    var runClock: LLMRunClock?
     public var feature: LLMFeature
     public var system: String
     public var cachedBlock: String?
@@ -114,6 +116,15 @@ public struct LLMRequest: Sendable, Equatable {
         self.language = language
         self.tag = tag
     }
+}
+
+/// A request's extra time, read by its CLI process while it waits: a directing run's limit grows when it asks for the guide,
+/// and by the time the app spends checking its pages.
+struct LLMRunClock: Sendable, Equatable {
+    let id = UUID()
+    let extra: @Sendable () -> Duration
+
+    static func == (left: Self, right: Self) -> Bool { left.id == right.id }
 }
 
 struct LLMThoughtObserver: Sendable, Equatable {

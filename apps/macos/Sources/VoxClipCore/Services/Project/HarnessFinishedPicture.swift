@@ -9,11 +9,15 @@ public struct HarnessFinishedFrame: Sendable, Equatable {
     /// A picture the chat may not see is on screen in this frame (`HarnessFinishedPicture.showsPrivatePictures`); unless
     /// that switch is on, the host drew no JPEG for it.
     public let showsPrivatePicture: Bool
+    /// The clip's graphics were drawn with a plain grey card in place of each of the creator's own pictures (scene plan
+    /// package 5, decision 5): the chat sees the layout, never the picture.
+    public let greyCards: Bool
 
-    public init(renderedSeconds: Double, jpeg: String, showsPrivatePicture: Bool = false) {
+    public init(renderedSeconds: Double, jpeg: String, showsPrivatePicture: Bool = false, greyCards: Bool = false) {
         self.renderedSeconds = renderedSeconds
         self.jpeg = jpeg
         self.showsPrivatePicture = showsPrivatePicture
+        self.greyCards = greyCards
     }
 }
 
@@ -56,6 +60,8 @@ public enum HarnessFinishedPicture {
     /// share an edited frame (a mark, ADR-R48 point 6), and the chat never reads the creator's files (agent-chat-proposals.md,
     /// "Open Context Demo"), so a frame that shows one is left out and the answer says so. This one line turns them on.
     public static let showsPrivatePictures = false
+    /// What a look says when the clip's graphics hold one of the creator's own pictures.
+    static let greyCardsNote = "The creator's own pictures in the graphics show as plain grey cards of the same size: judge the layout, not the picture."
 
     /// What a host says when it can't draw, beyond the errors the render itself throws: a caption style that can't load, or
     /// the moment at `noFrame`'s index whose stretch holds no output frame of its own (said before anything is drawn).
@@ -307,6 +313,7 @@ public enum HarnessFinishedPicture {
         var result: [String: JSONValue] = ["picture": .string("finished"), "clipId": .string(clipID), "frames": .array(entries)]
         if let proposalID { result["proposal"] = .string(proposalID) }
         if let unbought = notInPicture(basis.unbought) { result["notInPicture"] = .string(unbought) }
+        if drawn.contains(where: \.greyCards) { result["greyCards"] = .string(greyCardsNote) }
         if !withheld.isEmpty {
             let list = withheld.joined(separator: ", ")
             result["notShown"] = .string("The creator's own picture, or a recording the chat can't read, is on screen at \(list), so \(withheld.count == 1 ? "that frame isn't" : "those frames aren't") shown.")

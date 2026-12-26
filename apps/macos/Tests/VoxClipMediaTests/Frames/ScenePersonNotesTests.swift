@@ -1,0 +1,191 @@
+import CoreGraphics
+import CoreImage
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import VoxClipCore
+@testable import VoxClipMedia
+import VoxClipSceneClient
+
+/// Scene plan package 5, step 4 (the lead's points): what VoxClip measures in a page's pictures and the checker can't.
+/// What the person hides of the words behind them, what `front` covers of the eyes, mouth and forehead, and the free
+/// areas outside the person, the face and the captions' place; and the grey cards the chat's look shows for the creator's
+/// own pictures. The face is an approved example photo of a fictional person (`shared/fixtures/clip-frames/faces/`).
+@Suite(.offlineFixtures) struct ScenePersonNotesTests {
+    typealias Rect = ClipEffect.Rect
+
+    static func photo() throws -> CGImage {
+        let url = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-frames/faces/face-a.jpg")
+        return try #require(CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+    }
+
+    /// An opaque white box at `rect` (normalized from the top left) in a picture of `size`, clear elsewhere.
+    static func box(_ rect: Rect, _ size: CGSize) -> CIImage {
+        CIImage(color: .white).cropped(to: CGRect(x: rect.x * size.width, y: (1 - rect.y - rect.height) * size.height,
+                                                   width: rect.width * size.width, height: rect.height * size.height))
+    }
+
+    static func overlaps(_ a: Rect, _ b: Rect) -> Bool { ScenePersonNotes.overlaps(a, b) }
+
+    @Test func theLargestFreeRectangleIsFound() {
+        let o = true, x = false
+        let grid: [[Bool]] = [[o, o, x, o, o, o],
+                              [o, o, x, o, o, o],
+                              [x, o, o, o, o, o],
+                              [o, o, x, o, o, x]]
+        let best = ScenePersonNotes.largest(grid)
+        #expect(best?.x == 3 && best?.y == 0 && best?.width == 3 && best?.height == 3)
+        #expect(ScenePersonNotes.largest([[x, x], [x, x]]) == nil)
+        #expect(ScenePersonNotes.largest([]) == nil)
+    }
+
+    @Test func aShareCountsTheMostlyOpaquePixels() {
+        // Left half opaque, right half clear.
+        let plane = ScenePersonNotes.Plane(width: 4, height: 2, values: [1, 1, 0, 0, 1, 1, 0.2, 0])
+        #expect(ScenePersonNotes.share(plane, in: Rect(x: 0, y: 0, width: 1, height: 1)) == 0.5)
+        #expect(ScenePersonNotes.share(plane, in: Rect(x: 0, y: 0, width: 0.5, height: 1)) == 1)
+        #expect(ScenePersonNotes.share(plane, in: Rect(x: 0.5, y: 0, width: 0.5, height: 1)) == 0)
+    }
+
+    /// A person standing in the middle third and the captions at the bottom: the free areas are the two sides above the
+    /// captions, each at least a twentieth of the frame, and touch neither.
+    @Test func theFreeAreasStayOutsideThePersonAndTheCaptions() {
+        let size = CGSize(width: 270, height: 480)
+        let width = 27, height = 48
+        let values = (0..<height).flatMap { _ in (0..<width).map { x -> Float in x >= 9 && x < 18 ? 1 : 0 } }
+        let mask = ScenePersonNotes.Plane(width: width, height: height, values: values)
+        let captions = Rect(x: 0.1, y: 0.8, width: 0.8, height: 0.1)
+        let free = ScenePersonNotes.freeAreas(mask: mask, blocked: [captions], size: size)
+        #expect(free.count == 2)
+        // The person's cells, a hair inside so touching edges don't count.
+        let person = Rect(x: 1.0 / 3 + 0.001, y: 0, width: 1.0 / 3 - 0.002, height: 1)
+        for area in free {
+            #expect(!Self.overlaps(area, person) && !Self.overlaps(area, captions), "\(area)")
+            #expect(area.width * area.height >= 0.05)
+        }
+        #expect(Set(free.map { $0.x < 0.5 }) == [true, false], "one on each side")
+    }
+
+    /// The measure on a real face: words drawn where the person stands are hidden, words beside them are not; a box in
+    /// front on the eyes and mouth covers the face, a box on the band above them covers the forehead only, one at the
+    /// bottom covers neither. The person here is a drawn mask in the middle, so the numbers are exact.
+    @Test func whatThePersonHidesAndWhatCoversTheFaceAreMeasured() async throws {
+        let photo = try Self.photo()
+        let size = CGSize(width: photo.width, height: photo.height)
+        let camera = StillPicture(image: CIImage(cgImage: photo), size: size)
+        let features = try #require(try await VisionQueue.run(try camera.bitmap(edge: ScenePersonNotes.edge)) { image in
+            try AppleFrameVision.faceAndFeatures(image)?.features
+        })
+        let person = Rect(x: 0.25, y: 0, width: 0.5, height: 1)
+        func measure(behind: Rect, front: Rect) async throws -> ScenePersonNotes.Measured {
+            try await ScenePersonNotes.measure(SceneFrameMeasure(size: size, under: nil, behind: Self.box(behind, size), front: Self.box(front, size),
+                                                                 mask: Self.box(person, size), camera: camera, captions: nil))
+        }
+        let bottom = Rect(x: 0.3, y: 0.95, width: 0.4, height: 0.05)
+        let hidden = try await measure(behind: Rect(x: 0.35, y: 0.1, width: 0.3, height: 0.1), front: features)
+        #expect((hidden.hidden ?? 0) > 0.95)
+        #expect((hidden.overFace ?? 0) > 0.9)
+        #expect(hidden.face != nil)
+        let beside = try await measure(behind: Rect(x: 0, y: 0.1, width: 0.2, height: 0.1), front: bottom)
+        #expect((beside.hidden ?? 1) < 0.05)
+        #expect((beside.overFace ?? 1) == 0 && (beside.overForehead ?? 0) < TextOverFace.coverLimit)
+        let forehead = Rect(x: features.x, y: features.y - features.height * 0.55, width: features.width, height: features.height * 0.5)
+        let above = try await measure(behind: Rect(x: 0, y: 0.1, width: 0.2, height: 0.1), front: forehead)
+        #expect((above.overForehead ?? 0) > 0.8)
+        #expect((above.overFace ?? 1) < TextOverFace.coverLimit)
+        // A cell is free under a tenth covered, so the person's edge may reach into a free area by less than one cell.
+        let core = Rect(x: person.x + 0.04, y: 0, width: person.width - 0.08, height: 1)
+        #expect(!above.free.isEmpty)
+        for area in above.free { #expect(!Self.overlaps(area, core) && !Self.overlaps(area, features), "\(area)") }
+    }
+
+    // MARK: The look's grey cards
+
+    static func png(width: Int, height: Int, red: CGFloat, green: CGFloat, blue: CGFloat) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        let image = try #require(context.makeImage())
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// The picture's size and its centre pixel, red, green and blue.
+    static func centre(_ data: Data) throws -> (width: Int, height: Int, rgb: [Int]) {
+        let image = try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height))
+        return (image.width, image.height, pixel.prefix(3).map(Int.init))
+    }
+
+    /// A stored, allowed page with the creator's capture and an illustration, and a render request drawing it.
+    static func page(_ root: URL, record: Bool) throws -> (assets: SceneAssets, digest: String, request: RenderRequest, files: [String: Data]) {
+        let staging = root.appendingPathComponent("page", isDirectory: true)
+        let files = ["index.html": Data("<!doctype html><html><body><div data-layer=\"front\"></div></body></html>".utf8),
+                     "pictures/shot.png": try png(width: 256, height: 144, red: 0.9, green: 0.1, blue: 0.1),
+                     "logo.png": try png(width: 32, height: 32, red: 0.1, green: 0.1, blue: 0.9)]
+        for (name, data) in files {
+            let url = staging.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let assets = SceneAssets(root: root.appendingPathComponent("data/Scenes", isDirectory: true))
+        let digest = try assets.store(staging)
+        try assets.allow(digest)
+        if record {
+            let kinds = ["pictures/shot.png": ScenePictureChoice.Kind.own.rawValue, "logo.png": ScenePictureChoice.Kind.illustration.rawValue]
+            try JSONEncoder().encode(SceneToolHost.PictureRecord(pictures: kinds)).write(to: SceneToolHost.recordURL(digest, assets: assets))
+        }
+        let data = root.appendingPathComponent("data", isDirectory: true)
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 48_000, kept: [MediaInterval(startSample: 0, endSample: 48_000)])
+        var request = RenderRequest(sourceURL: root.appendingPathComponent("none.mov"), plan: plan,
+                                    output: OutputSpec(size: PixelSize(width: 540, height: 960), fps: 30, videoBitrate: 4_000_000))
+        request.scene = SceneRenderInput(sceneId: "scene-1", asset: digest, folder: SceneRenderInput.folder(asset: digest, dataRoot: data),
+                                         cache: data.appendingPathComponent("Cache", isDirectory: true), layers: [.front], shape: .portrait,
+                                         beats: [], groups: [], fps: 30, frameCount: 30, width: 1080, height: 1920, captions: .shown)
+        return (assets, digest, request, files)
+    }
+
+    /// The chat's look draws a twin page in which the creator's own picture is a plain grey card of the same size; the
+    /// illustration and the page stay as they are, and so does the creator's page. Without a record every picture is the
+    /// creator's own.
+    @Test(arguments: [true, false])
+    func theLookShowsTheCreatorsPicturesAsGreyCards(record: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-look-card-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (assets, digest, request, files) = try Self.page(root, record: record)
+        let (carded, grey) = try SceneLookCard.request(request)
+        #expect(grey)
+        let twin = try #require(carded.scene)
+        #expect(twin.asset != digest && assets.isAllowed(twin.asset))
+        #expect(twin.layers == [.front] && twin.width == 1080 && twin.frameCount == 30)
+        func read(_ asset: String, _ name: String) throws -> Data {
+            try Data(contentsOf: SceneRenderInput.folder(asset: asset, dataRoot: assets.root.deletingLastPathComponent()).appendingPathComponent(name))
+        }
+        let shot = try Self.centre(try read(twin.asset, "pictures/shot.png"))
+        #expect(shot.width == 256 && shot.height == 144)
+        #expect(shot.rgb.allSatisfy { (120...136).contains($0) }, "\(shot.rgb)")
+        #expect(try read(twin.asset, "index.html") == files["index.html"])
+        let logo = try read(twin.asset, "logo.png")
+        #expect(record ? logo == files["logo.png"] : (try Self.centre(logo).rgb.allSatisfy { (120...136).contains($0) }))
+        #expect(try read(digest, "pictures/shot.png") == files["pictures/shot.png"], "the creator's page is unchanged")
+    }
+
+    /// A page with only illustrations is drawn as it is.
+    @Test func aPageWithoutTheCreatorsPicturesIsDrawnAsItIs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-look-card-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (assets, digest, request, _) = try Self.page(root, record: true)
+        let kinds = ["pictures/shot.png": ScenePictureChoice.Kind.illustration.rawValue, "logo.png": ScenePictureChoice.Kind.illustration.rawValue]
+        try JSONEncoder().encode(SceneToolHost.PictureRecord(pictures: kinds)).write(to: SceneToolHost.recordURL(digest, assets: assets))
+        let (same, grey) = try SceneLookCard.request(request)
+        #expect(!grey && same.scene?.asset == digest)
+    }
+}

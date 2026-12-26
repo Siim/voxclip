@@ -41,6 +41,32 @@ public enum SceneMade: Sendable, Equatable {
     case refused(report: String)
 }
 
+/// Where the person is in one picture of a clip (lead, step 4), measured by the app, which has the mask and the face; the
+/// checker sees neither. A beat's middle picture once there are graphics, four pictures across the clip before.
+public struct ScenePersonNote: Sendable, Equatable {
+    /// The beat measured and its name; nil for a picture of a clip without graphics.
+    public let beat: String?
+    public let name: String?
+    /// Where in the finished clip, in seconds.
+    public let seconds: Double
+    /// The page's size: the boxes are in its pixels, x, y, width and height from the top left.
+    public let page: PixelSize
+    public let face: [Int]?
+    /// The largest one or two areas free of the person, the face and the captions' place.
+    public let free: [[Int]]
+    /// Of what `under` and `behind` draw, the share the person hides.
+    public let hidden: Double?
+    /// Of the eyes and mouth, and of the forehead, the share `front` covers.
+    public let overFace: Double?
+    public let overForehead: Double?
+
+    public init(beat: String?, name: String?, seconds: Double, page: PixelSize, face: [Int]?, free: [[Int]], hidden: Double?,
+                overFace: Double?, overForehead: Double?) {
+        self.beat = beat; self.name = name; self.seconds = seconds; self.page = page; self.face = face; self.free = free
+        self.hidden = hidden; self.overFace = overFace; self.overForehead = overForehead
+    }
+}
+
 /// What the scene tools need from the app around them: stored folders, the clip's pictures and the checker. Media
 /// implements it (`SceneToolHost`); one function makes every page, for the chat and the command line alike.
 public struct HarnessSceneHost: Sendable {
@@ -50,11 +76,14 @@ public struct HarnessSceneHost: Sendable {
     public var pictures: @Sendable (_ project: Project, _ clipID: String) async throws -> [ScenePictureChoice]
     /// Checks the draft on every shape it has data for; when nothing is wrong, stores the folder and allows it on this Mac.
     public var make: @Sendable (_ draft: SceneDraft, _ project: Project) async throws -> SceneMade
+    /// Where the person is in the clip's pictures (step 4); nil where nothing can draw them.
+    public var person: (@Sendable (_ project: Project, _ clipID: String) async throws -> [ScenePersonNote])?
 
     public init(files: @escaping @Sendable (String) throws -> [String: Data],
                 pictures: @escaping @Sendable (Project, String) async throws -> [ScenePictureChoice],
-                make: @escaping @Sendable (SceneDraft, Project) async throws -> SceneMade) {
-        self.files = files; self.pictures = pictures; self.make = make
+                make: @escaping @Sendable (SceneDraft, Project) async throws -> SceneMade,
+                person: (@Sendable (Project, String) async throws -> [ScenePersonNote])? = nil) {
+        self.files = files; self.pictures = pictures; self.make = make; self.person = person
     }
 }
 
@@ -102,8 +131,14 @@ extension SceneTools {
             case .made(let digest, let report):
                 var scene = draft.scene
                 scene.asset = digest
-                return .init(result: summary(scene, report: answerReport(report, scene: scene, project: project)),
-                             project: placing(scene, in: project))
+                let next = placing(scene, in: project)
+                let person = try await personNotes(next, clipID: clip.id, host: host)
+                var result = summary(scene, report: answerReport(report, scene: scene, project: project, person: person))
+                if case .object(var fields) = result, !person.notes.isEmpty {
+                    fields["person"] = personJSON(person.notes)
+                    result = .object(fields)
+                }
+                return .init(result: result, project: next)
             }
         case .musicFacts, .placeMusicMoment:
             throw HarnessError.invalid(notInChatYet)
@@ -119,10 +154,68 @@ extension SceneTools {
 
     /// The checker's report as the model reads it: the fixed notice in front whenever it quotes the page (lead, step 3), and
     /// a line when the clip renders at a shape the page has no data for, so it doesn't show.
-    static func answerReport(_ report: String, scene: ProjectScene, project: Project) -> String {
+    static func answerReport(_ report: String, scene: ProjectScene, project: Project,
+                             person: (notes: [ScenePersonNote], unmeasured: String?) = ([], nil)) -> String {
         var lines = [report]
         if let shape = shapeLine(scene, project: project) { lines.append(shape) }
+        lines += personLines(person.notes)
+        if let unmeasured = person.unmeasured { lines.append(unmeasured) }
         return withNotice(lines.joined(separator: "\n"))
+    }
+
+    /// The host's measure of where the person is, or why it couldn't be made; a stop stops it.
+    static func personNotes(_ project: Project, clipID: String, host: HarnessSceneHost) async throws
+        -> (notes: [ScenePersonNote], unmeasured: String?) {
+        guard let person = host.person else { return ([], nil) }
+        do { return (try await person(project, clipID), nil) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return ([], "Where the person is wasn't measured: \((error as? LocalizedError)?.errorDescription ?? "the picture couldn't be drawn.")") }
+    }
+
+    /// Hidden by the person past this share, what is drawn behind is better in front (lead, step 4).
+    static let hiddenLimit = 0.6
+    /// Covering this share of the forehead is the weaker note.
+    static let foreheadLimit = 0.3
+
+    /// The notes on where the person is, after a page passed: not errors, the model decides.
+    static func personLines(_ notes: [ScenePersonNote]) -> [String] {
+        notes.flatMap { note -> [String] in
+            guard note.beat != nil else { return [] }
+            let beat = quoted(note.name ?? note.beat ?? "")
+            var lines: [String] = []
+            if let hidden = note.hidden, hidden > hiddenLimit {
+                lines.append("Beat \(beat): the person hides \(Int((hidden * 100).rounded()))% of the words behind them. In a close shot put them in front, in the free area.")
+            }
+            if let over = note.overFace, over >= TextOverFace.coverLimit {
+                lines.append("Beat \(beat): the graphics in front cover \(Int((over * 100).rounded()))% of the eyes and mouth. Move them into the free area.")
+            } else if let over = note.overForehead, over >= foreheadLimit {
+                lines.append("Beat \(beat): the graphics in front cover the forehead. Above or beside the head reads better.")
+            }
+            return lines
+        }
+    }
+
+    /// The notes as data: each picture's time, its beat, the face and the free areas in the page's pixels.
+    static func personJSON(_ notes: [ScenePersonNote]) -> JSONValue {
+        .array(notes.map { note in
+            var fields: [String: JSONValue] = ["seconds": .number((note.seconds * 100).rounded() / 100),
+                                               "page": .array([.number(Double(note.page.width)), .number(Double(note.page.height))]),
+                                               "free": .array(note.free.map { .array($0.map { .number(Double($0)) }) })]
+            if let beat = note.beat { fields["beat"] = .string(beat) }
+            if let face = note.face { fields["face"] = .array(face.map { .number(Double($0)) }) }
+            if let hidden = note.hidden { fields["hiddenBehind"] = .number((hidden * 100).rounded() / 100) }
+            return .object(fields)
+        })
+    }
+
+    /// Page text in quotes, as `PageText.quote` writes it: control characters out, at most 80 characters.
+    static func quoted(_ text: String) -> String {
+        let clean = text.map { character -> Character in
+            character.isNewline || character.unicodeScalars.contains { $0.properties.generalCategory == .control } ? " "
+                : character == "\u{201C}" || character == "\u{201D}" || character == "\"" ? "'" : character
+        }
+        let short = clean.count > 80 ? String(clean.prefix(80)) + "\u{2026}" : String(clean)
+        return "\u{201C}" + short.trimmingCharacters(in: .whitespaces) + "\u{201D}"
     }
 
     /// `text` with `PageText`'s notice in front when it quotes anything ("“") and doesn't start with it already.
@@ -347,6 +440,15 @@ extension SceneTools {
         return Array(changes.suffix(32))
     }
 
+    /// read_scene's `person`: where the person is before the first page is written (four pictures across the clip) and per
+    /// beat after, with the face and the free areas, so a layout can start from them (lead, step 4). Not for a read of one
+    /// file's part.
+    private static func addPerson(_ answer: inout [String: JSONValue], project: Project, clipID: String, host: HarnessSceneHost) async throws {
+        let person = try await personNotes(project, clipID: clipID, host: host)
+        if !person.notes.isEmpty { answer["person"] = personJSON(person.notes) }
+        if let unmeasured = person.unmeasured { answer["personUnmeasured"] = .string(unmeasured) }
+    }
+
     /// `read_scene`: the page's files (text up to 64 KB in all, the rest by file and offset), its data and beats, and the
     /// pictures the clip may use.
     private static func read(_ fields: [String: JSONValue], project: Project, host: HarnessSceneHost) async throws -> JSONValue {
@@ -356,7 +458,9 @@ extension SceneTools {
                               "width": .number(Double(choice.width)), "height": .number(Double(choice.height))])
         }
         guard let scene = ProjectScenes.scene(of: clip.id, in: project) else {
-            return .object(["clipId": .string(clip.id), "scene": .null, "pictures": .array(pictures)])
+            var answer: [String: JSONValue] = ["clipId": .string(clip.id), "scene": .null, "pictures": .array(pictures)]
+            try await addPerson(&answer, project: project, clipID: clip.id, host: host)
+            return .object(answer)
         }
         let stored = try host.files(scene.asset)
         if case .string(let name)? = fields["file"] {
@@ -391,6 +495,8 @@ extension SceneTools {
                                           "beats": .array(beats), "data": .object(scene.variants), "files": .array(files)]
         let byHand = handChanges(scene, in: project)
         if !byHand.isEmpty { entry["changedByHand"] = .array(byHand) }
-        return .object(["clipId": .string(clip.id), "scene": .object(entry), "pictures": .array(pictures)])
+        var answer: [String: JSONValue] = ["clipId": .string(clip.id), "scene": .object(entry), "pictures": .array(pictures)]
+        try await addPerson(&answer, project: project, clipID: clip.id, host: host)
+        return .object(answer)
     }
 }

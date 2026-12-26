@@ -25,8 +25,11 @@ public enum HarnessFinishedFrames {
                             drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
         _ = try frames(times, fps: request.output.fps)
-        let bound = try await MediaIO.run { try HarnessMedia.binding(request, project: project, projectURL: projectURL) }
-        return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), times: times, drawn: drawn)
+        // The clip's graphics are drawn for the chat with grey cards for the creator's own pictures (scene plan package 5).
+        let carded = try await MediaIO.run { try SceneLookCard.request(request) }
+        let bound = try await MediaIO.run { try HarnessMedia.binding(carded.request, project: project, projectURL: projectURL) }
+        return try await render(bound, readableFootage: HarnessMedia.readableFootageKeys(in: project), times: times, drawn: drawn,
+                                greyCards: carded.grey)
     }
 
     /// The output frame each moment shows, on the render's own frame grid; a stretch without a frame of its own is refused
@@ -43,7 +46,7 @@ public enum HarnessFinishedFrames {
     /// What was checked is what was drawn (review 2 of the finished picture, findings A and B): after the frames are drawn
     /// and before any is encoded, every file the check kept is looked at again, and one that changed refuses the look.
     static func render(_ request: RenderRequest, readableFootage: Set<String>, times: [HarnessFinishedTime],
-                       drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
+                       drawn: (@Sendable (Int) async -> Void)? = nil, greyCards: Bool = false) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
         let renderedSeconds = try frames(times, fps: request.output.fps)
         let graph = try await CompositionBuilder().build(request, pictureOnly: true)
@@ -69,7 +72,7 @@ public enum HarnessFinishedFrames {
                 // The JPEG is encoded on a media queue, never on a Swift worker.
                 jpeg = try await MediaIO.run { try FrameJPEG.encode(image.image, edge: longEdge, quality: quality).base64EncodedString() }
             }
-            frames.append(.init(renderedSeconds: picture.seconds, jpeg: jpeg, showsPrivatePicture: picture.hidden))
+            frames.append(.init(renderedSeconds: picture.seconds, jpeg: jpeg, showsPrivatePicture: picture.hidden, greyCards: greyCards))
         }
         return withExtendedLifetime(graph) { frames }
     }

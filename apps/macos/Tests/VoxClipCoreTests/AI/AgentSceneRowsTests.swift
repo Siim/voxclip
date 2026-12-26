@@ -13,6 +13,10 @@ import VoxClipTestSupport
         let folders = Mutex<[String: [String: Data]]>([:])
         let drafts = Mutex<[SceneDraft]>([])
         let during = Mutex<(@Sendable () async -> Void)?>(nil)
+        /// Runs in every check, before the page is stored: a check that takes time, or one that is stopped.
+        let slow = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Where the person is, as the app would measure it; nil measures nothing.
+        let person = Mutex<[ScenePersonNote]?>(nil)
 
         init(folders: [String: [String: Data]] = [:]) { self.folders.withLock { $0 = folders } }
 
@@ -28,13 +32,14 @@ import VoxClipTestSupport
                     return hook
                 }
                 await hook?()
+                if let slow = slow.withLock({ $0 }) { try await slow() }
                 var files = draft.base.flatMap { base in folders.withLock { $0[base] } } ?? [:]
                 for (name, text) in draft.files { files[name] = Data(text.utf8) }
                 let digest = SHA256.hash(data: Data(files.keys.sorted().map { $0 + String(decoding: files[$0]!, as: UTF8.self) }.joined().utf8))
                     .map { String(format: "%02x", $0) }.joined()
                 folders.withLock { $0[digest] = files }
                 return .made(digest: digest, report: "9:16: Passes.")
-            })
+            }, person: person.withLock { $0 } == nil ? nil : { @Sendable [self] _, _ in person.withLock { $0 } ?? [] })
         }
     }
 

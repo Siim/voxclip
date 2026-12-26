@@ -343,12 +343,26 @@ extension AgentChatSession {
         var scopedClipForStale: String? = nil
         var handedOut: [LookHandle] = []
         answer: do {
+            // A directing run past its 45 minutes answers with what it has (scene plan package 5, step 4).
+            if run.lastStep != nil { throw HarnessError.invalid(AgentScenes.outOfTime) }
             // Scene plan package 5: the scene and music tools answer only while the session's scene switch is on; off,
             // their names are unknown tools, as before.
             if scenes, let sceneTool = SceneTool(rawValue: call.tool) {
-                // A page is made on the snapshot (its check takes minutes) and placed on the live project afterwards.
-                let answer = try await sceneAnswer(sceneTool, call.args, on: snapshot)
+                // A page is made on the snapshot (its check takes minutes) and placed on the live project afterwards. The
+                // check's time doesn't count against a directing run's 45 minutes.
+                let page = sceneTool == .writeScene || sceneTool == .editScene
+                if page { run.pageAttempts += 1; run.sceneClock.beginCheck(at: now()) }
+                let answer: SceneTools.Answer
+                do { answer = try await sceneAnswer(sceneTool, call.args, on: snapshot) } catch {
+                    if page { run.sceneClock.endCheck(at: now()) }
+                    throw error
+                }
+                if page { run.sceneClock.endCheck(at: now()) }
                 guard !isStopped(run), !Task.isCancelled else { return nil }
+                if sceneTool == .sceneGuide {
+                    run.directing = true
+                    run.sceneClock.direct()
+                }
                 var fields = answer.result.aiObject ?? [:]
                 if let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
                    let scene = ProjectScenes.scene(of: clipID, in: made) {
@@ -459,7 +473,10 @@ extension AgentChatSession {
                     }
                 }
                 let clipID = arguments[ai: "clipId"].aiString
-                if let clipID, run.finishedLooks[clipID, default: 0] >= Self.looksPerClip { throw HarnessError.invalid(Self.finishNow) }
+                // A directing run may look eight times a clip (scene plan package 5, decision 5), any other twice.
+                if let clipID, run.finishedLooks[clipID, default: 0] >= (run.directing ? AgentScenes.directingLooks : Self.looksPerClip) {
+                    throw HarnessError.invalid(run.directing ? AgentScenes.outOfLooks : Self.finishNow)
+                }
                 unbought = turn.offers.filter { offer in
                     offer.state != .bought && (offer.target == nil || offer.target == clipID)
                         && [.generateMusic, .revoice, .illustration, .lipSync].contains(offer.kind)

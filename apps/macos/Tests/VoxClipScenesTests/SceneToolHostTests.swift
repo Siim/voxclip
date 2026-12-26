@@ -114,6 +114,60 @@ struct SceneToolHostTests {
         }
     }
 
+    /// The lead's step 4 through the real render: one note a beat, at its middle, in the page's pixels, with the face and
+    /// free areas outside it; the words moved down onto the face are hidden more than at the top of the frame.
+    @Test func whereThePersonIsIsMeasuredAtEachBeatsMiddle() async throws {
+        let project = try Self.project()
+        let notes = try await SceneToolHost.person(project, clipID: "clip-main", render: { _, _ in try await SceneCompositeTests.request() })
+        let note = try #require(notes.count == 1 ? notes.first : nil)
+        #expect(note.beat == "months" && note.page == PixelSize(width: 1080, height: 1920))
+        #expect(abs(note.seconds - 1.5) < 0.05)
+        let face = try #require(note.face)
+        let top = try #require(note.hidden)
+        #expect(!note.free.isEmpty)
+        for area in note.free {
+            #expect(area[0] >= face[0] + face[2] || face[0] >= area[0] + area[2] || area[1] >= face[1] + face[3] || face[1] >= area[1] + area[3],
+                    "free area \(area) is off the face \(face)")
+        }
+        let page = try #require(try JSONSerialization.jsonObject(with: ScenesFixture.data("good")) as? [String: Any])
+        let beats = try JSONSerialization.data(withJSONObject: try #require(page["beats"] as? [[String: Any]])
+            .filter { $0["id"] as? String == "months" }
+            .map { var beat = $0; beat["y"] = face[1]; beat["start"] = 0; beat["end"] = 2; return beat })
+        let lower = try await SceneToolHost.person(project, clipID: "clip-main", render: { _, _ in
+            try await SceneCompositeTests.request(data: ["beats": try JSONSerialization.jsonObject(with: beats)])
+        })
+        let onFace = try #require(lower.first?.hidden)
+        #expect(onFace > top, "on the face \(onFace), at the top \(top)")
+    }
+
+    /// The lead's step 4: a helper that ends while the page is checked is said in words, nothing is stored, and the check
+    /// ends (bounded here at 60 s, so a hang fails instead of holding the run).
+    @Test func aHelperThatEndsDuringTheCheckIsSaidAndNothingIsStored() async throws {
+        let root = ScenesFixture.temporary("data")
+        let script = root.appendingPathComponent("voxclip-scene")
+        try "#!/bin/sh\nexit 3\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let host = SceneToolHost.make(locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]),
+                                      shared: SharedResources(root: ScenesFixture.shared), helper: { script })
+        let draft = Self.draft(["index.html": Self.page]), project = try Self.project()
+        let said = try await withThrowingTaskGroup(of: String?.self) { group in
+            group.addTask {
+                do {
+                    let made = try await host.make(draft, project)
+                    if case .refused(let report) = made { return report }
+                    return "made: \(made)"
+                } catch { return error.localizedDescription }
+            }
+            group.addTask { try await Task.sleep(for: .seconds(60)); return nil }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+        let words = try #require(said, "the check didn't end within 60 s")
+        #expect(words.contains("scene helper") && !words.hasPrefix("made"), "\(words)")
+        #expect(!words.contains(root.path), "no paths: \(words)")
+        #expect(Self.stored(root).isEmpty)
+    }
+
     /// The hostile page tries every way out (shared/fixtures/scenes/pages/seal): written through the tools it is refused.
     @Test func aPageThatTriesToGetOutIsRefused() async throws {
         let root = ScenesFixture.temporary("data")

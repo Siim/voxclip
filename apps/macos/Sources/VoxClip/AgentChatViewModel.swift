@@ -1865,7 +1865,10 @@ import VoxClipMedia
                     return try await HarnessFinishedFrames.draw(request, project: project, projectURL: projectURL, times: times)
                 },
                 // Pages are made only while the scene switch is on (scene plan package 5); off, the tools are unknown.
-                sceneHost: SceneToolHost.make(locations: editor.app.locations, shared: shared),
+                sceneHost: SceneToolHost.make(locations: editor.app.locations, shared: shared, render: { [weak editor] project, clipID in
+                    guard let editor else { throw CancellationError() }
+                    return try await editor.finishedRenderRequest(project: project, clipID: clipID)
+                }),
                 check: { [weak editor] project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL,
                                                  render: { [weak editor] project, clipID in

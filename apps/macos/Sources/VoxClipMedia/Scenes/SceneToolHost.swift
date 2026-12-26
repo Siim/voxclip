@@ -16,15 +16,55 @@ public enum SceneToolHost {
         public var pictures: [String: ScenePictureChoice.Kind.RawValue]
     }
 
+    /// `render` builds a clip's finished render as the host's export does; with it, the answers say where the person is.
     public static func make(locations: DataLocations, shared: SharedResources,
-                            helper: @escaping @Sendable () throws -> URL = { try SceneHelper.locate() }) -> HarnessSceneHost {
+                            helper: @escaping @Sendable () throws -> URL = { try SceneHelper.locate() },
+                            render: (@Sendable (Project, String) async throws -> RenderRequest)? = nil) -> HarnessSceneHost {
         let assets = SceneAssets(locations: locations)
+        var measure: (@Sendable (Project, String) async throws -> [ScenePersonNote])?
+        if let render {
+            measure = { @Sendable project, clipID in try await Self.person(project, clipID: clipID, render: render) }
+        }
         return HarnessSceneHost(files: { digest in try textFiles(assets.check(digest)) },
                                 pictures: { project, clipID in try choices(project, clipID: clipID, root: locations.root) },
                                 make: { draft, project in
                                     try await make(draft, project: project, assets: assets, root: locations.root, shared: shared,
                                                    helper: try helper())
-                                })
+                                },
+                                person: measure)
+    }
+
+    /// Where the person is in `clipID`'s finished pictures (lead, step 4): the middle picture of each beat of its graphics,
+    /// drawn as the finished picture is, or four pictures across a clip without graphics. Only those pictures are drawn and
+    /// masked, never the whole clip.
+    static func person(_ project: Project, clipID: String, render: @Sendable (Project, String) async throws -> RenderRequest) async throws -> [ScenePersonNote] {
+        let request = try await render(project, clipID)
+        var probes: [(beat: String?, name: String?, seconds: Double)] = []
+        if let scene = request.scene {
+            let names = Dictionary((ProjectScenes.scene(of: clipID, in: project)?.beats ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            probes = scene.beats.map { ($0.id, names[$0.id], ($0.start + $0.end) / 2) }
+        } else {
+            let duration = request.speedTiming.rendered(request.timeline.duration)
+            probes = (0..<4).map { (nil, nil, duration * (Double($0) + 0.5) / 4) }
+        }
+        guard !probes.isEmpty else { return [] }
+        let page = request.scene.map { PixelSize(width: $0.width, height: $0.height) } ?? request.output.size
+        let graph = try await CompositionBuilder().build(request, pictureOnly: true)
+        let capturer = try ClipStillCapturer(graph)
+        var notes: [ScenePersonNote] = []
+        for probe in probes {
+            try Task.checkCancellation()
+            let still = try await capturer.frame(at: probe.seconds)
+            let measured = try await ScenePersonNotes.measure(try await still.pictureMeasure())
+            func box(_ rect: ClipEffect.Rect) -> [Int] {
+                [Int((rect.x * Double(page.width)).rounded()), Int((rect.y * Double(page.height)).rounded()),
+                 Int((rect.width * Double(page.width)).rounded()), Int((rect.height * Double(page.height)).rounded())]
+            }
+            notes.append(.init(beat: probe.beat, name: probe.name, seconds: still.renderedTime.seconds, page: page,
+                               face: measured.face.map(box), free: measured.free.map(box), hidden: measured.hidden,
+                               overFace: measured.overFace, overForehead: measured.overForehead))
+        }
+        return withExtendedLifetime(graph) { notes }
     }
 
     /// The record of `digest`'s pictures, or nil when it has none (every picture then counts as the creator's own).

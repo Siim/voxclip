@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The one switch for the chat's scene and music tools (scene plan package 5). Off in every build: while it is off the
 /// tools are in no list, prompt or schema the model sees, and the prompt is byte for byte as before. A chat session reads
@@ -10,11 +11,81 @@ public enum AgentScenes {
     @TaskLocal package static var override: Bool?
 
     /// A directing run on a connector that bills by the token (an API key) can cost real money, and nothing asks the
-    /// creator yet: until package 7 shows the price and asks, the tools aren't listed there. This one line turns them on.
-    package static let onTokenBilledConnectors = false
+    /// creator yet: until package 7 shows the price and asks, the tools aren't listed there. This one line turns them on
+    /// (`false`); tests try what it turns on through `tokenBilledOverride`.
+    package static var onTokenBilledConnectors: Bool { tokenBilledOverride ?? false }
+    @TaskLocal package static var tokenBilledOverride: Bool?
+
+    /// A directing run (one that asked for the guide, decision 6): its steps, its minutes (the time the app spends checking
+    /// pages doesn't count, lead step 4), its reply size a step, and its looks at one clip's finished picture.
+    package static let directingSteps = 40
+    package static let directingSeconds: Double = 45 * 60
+    package static let directingOutputTokens = 16_384
+    package static let directingLooks = 8
+    package static let outOfSteps = "Finish now: this request used its 40 steps."
+    package static let outOfTime = "Finish now: this request used its 45 minutes."
+    package static let outOfLooks = "Finish now: this request already looked at this clip's finished picture eight times."
 
     /// What a scene or music tool answers on such a connector.
     package static let tokenBilledRefusal = "Graphics need Claude Code, Codex or a local model for now."
+}
+
+/// Where a directing run is, for the screens of package 7: writing its first page, a page being checked, a look at the
+/// finished picture (the clip's look `number` of `of`), or correcting after a report or a look. A run that ends is done.
+public enum AgentScenePhase: Equatable, Sendable {
+    case writing
+    case checking
+    case looking(number: Int, of: Int)
+    case correcting
+}
+
+/// The time a directing run may take (scene plan package 5, step 4): 45 minutes, and the time the app spends checking its
+/// pages doesn't count. Copies of a run share it; a harness run's CLI process reads it while it waits.
+public final class AgentRunClock: Sendable {
+    private struct State {
+        var directing = false
+        var checked: Double = 0
+        var active = 0
+        var since: Date?
+    }
+    private let state = Mutex(State())
+
+    public init() {}
+
+    func direct() { state.withLock { $0.directing = true } }
+    var directing: Bool { state.withLock { $0.directing } }
+
+    func beginCheck(at time: Date) {
+        state.withLock { s in
+            if s.active == 0 { s.since = time }
+            s.active += 1
+        }
+    }
+
+    func endCheck(at time: Date) {
+        state.withLock { s in
+            guard s.active > 0 else { return }
+            s.active -= 1
+            if s.active == 0, let since = s.since { s.checked += max(0, time.timeIntervalSince(since)); s.since = nil }
+        }
+    }
+
+    /// The seconds spent checking pages, a check under way included.
+    func checkedSeconds(at time: Date) -> Double {
+        state.withLock { s in s.checked + (s.since.map { max(0, time.timeIntervalSince($0)) } ?? 0) }
+    }
+
+    /// Whether a directing run that started at `start` has used its 45 minutes at `time`.
+    func outOfTime(started start: Date, at time: Date) -> Bool {
+        directing && time.timeIntervalSince(start) - checkedSeconds(at: time) >= AgentScenes.directingSeconds
+    }
+
+    /// What a request whose own limit is `base` may run beyond it at `time`: the time spent checking, and once the run
+    /// directs, its 45 minutes and two more for the answer.
+    func extra(over base: Duration, at time: Date) -> Duration {
+        let seconds = checkedSeconds(at: time) + (directing ? max(0, AgentScenes.directingSeconds + 120 - Double(base.components.seconds)) : 0)
+        return .seconds(seconds)
+    }
 }
 
 /// The chat's scene and music tools, listed after the harness tools while `AgentScenes` is on.

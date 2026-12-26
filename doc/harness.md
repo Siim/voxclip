@@ -207,6 +207,8 @@ voxclip-cli edit-scene --project Talk.voxclip --scenes < edit.json
 
 They print the tool's answer as JSON and exit `0`. A page with problems, or a call the project's rules refuse, prints `{"refusal": "…"}` with the checker's report or the reason, leaves the project unchanged and exits `3`. More than 2 MB on stdin is refused with "The call is over 1 MB: send the page in smaller steps.". Pages are checked by the scene helper, which needs a logged-in session with a window server.
 
+A page that passes is drawn at the middle of each beat and the answer says where the person is: notes when the person hides the words behind them or the graphics in front cover the face, and under `person` the face and the free areas in the page's pixels; `read-scene` gives them before a first page. A check takes minutes: connecting `voxclip-cli mcp --scenes` to Claude Code yourself, set `MCP_TOOL_TIMEOUT=900000`; to Codex, `tool_timeout_sec = 900` on the server. VoxClip's own chat sets both.
+
 `voxclip-cli mcp --project Talk.voxclip --scenes` lists `scene_guide`, `write_scene`, `edit_scene` and `read_scene` after the harness tools and accepts messages up to 2 MB; a larger one gets the same words in a JSON-RPC error. A page written there is saved into the project at once, like the commands above.
 
 ## Review in VoxClip on Mac or Windows

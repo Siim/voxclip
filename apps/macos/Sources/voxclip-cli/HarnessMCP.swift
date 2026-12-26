@@ -20,7 +20,7 @@ struct HarnessMCP: AsyncParsableCommand {
             guard case .object(let fields) = definition, case .string(let name)? = fields["name"] else { return false }
             return scenes.contains { $0.rawValue == name }
         }
-        let host: HarnessSceneHost? = scenes.isEmpty ? nil : try HarnessScene.host()
+        let host: HarnessSceneHost? = scenes.isEmpty ? nil : try HarnessScene.host(projectURL: project.url)
         let limit = scenes.isEmpty ? HarnessInbox.maximumBytes : SceneTools.maximumRequestBytes
         let tooLarge = scenes.isEmpty ? "Message is too large." : SceneTools.tooLarge
         var answer: (@Sendable (SceneTool, JSONValue) async throws -> HarnessResult)?

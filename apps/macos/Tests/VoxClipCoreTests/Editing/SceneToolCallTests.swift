@@ -15,11 +15,12 @@ import VoxClipTestSupport
         let refusal: String?
         let report: String
         let choices: [ScenePictureChoice]
+        let person: [ScenePersonNote]?
 
         init(refusal: String? = nil, report: String = "9:16: Passes.",
              choices: [ScenePictureChoice] = [.init(id: "own-picture-1", kind: .own, width: 800, height: 600)],
-             folders: [String: [String: Data]] = [:]) {
-            self.refusal = refusal; self.report = report; self.choices = choices
+             folders: [String: [String: Data]] = [:], person: [ScenePersonNote]? = nil) {
+            self.refusal = refusal; self.report = report; self.choices = choices; self.person = person
             self.folders.withLock { $0 = folders }
         }
 
@@ -36,7 +37,7 @@ import VoxClipTestSupport
                     .map { String(format: "%02x", $0) }.joined()
                 folders.withLock { $0[digest] = files }
                 return .made(digest: digest, report: report)
-            })
+            }, person: person.map { notes in { @Sendable _, _ in notes } })
         }
     }
 
@@ -107,6 +108,30 @@ import VoxClipTestSupport
         #expect(try await Self.call(.writeScene, Self.page, try Self.project(), Host(report: warning)).result[ai: "check"]
             == .string(SceneTools.pageNotice + "\n" + warning))
         #expect(try await Self.call(.writeScene, Self.page, try Self.project(), Host()).result[ai: "check"] == .string("9:16: Passes."))
+    }
+
+    /// The lead's step 4: VoxClip sees where the person is and the checker can't. After a page passes, the answer says what
+    /// the person hides and what covers the face, and gives the face and the free areas; read_scene gives them before a
+    /// first page too.
+    @Test func theAnswerSaysWhereThePersonIs() async throws {
+        let page = PixelSize(width: 1080, height: 1920)
+        let notes = [ScenePersonNote(beat: "hours", name: "Hours saved", seconds: 2.5, page: page, face: [300, 400, 480, 560],
+                                     free: [[40, 40, 1000, 300], [40, 1500, 1000, 300]], hidden: 0.91, overFace: 0.4, overForehead: nil),
+                     ScenePersonNote(beat: "chart", name: nil, seconds: 4, page: page, face: nil, free: [], hidden: 0.2, overFace: nil, overForehead: 0.5)]
+        let host = Host(person: notes), project = try Self.project()
+        let answer = try await Self.call(.writeScene, Self.page, project, host)
+        let check = answer.result[ai: "check"].aiString ?? ""
+        #expect(check.hasPrefix(SceneTools.pageNotice + "\n9:16: Passes.\n"))
+        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the person hides 91% of the words behind them. In a close shot put them in front, in the free area."))
+        #expect(check.contains("Beat \u{201C}Hours saved\u{201D}: the graphics in front cover 40% of the eyes and mouth. Move them into the free area."))
+        #expect(check.contains("Beat \u{201C}chart\u{201D}: the graphics in front cover the forehead. Above or beside the head reads better."))
+        #expect(!check.contains("hides 20%"), "what the person hides under 60 % is no note")
+        #expect(answer.result[ai: "person"].aiArray.first == .object([
+            "beat": .string("hours"), "seconds": .number(2.5), "page": .array([.number(1080), .number(1920)]),
+            "face": .array([300, 400, 480, 560].map { .number($0) }),
+            "free": .array([[40, 40, 1000, 300], [40, 1500, 1000, 300]].map { .array($0.map { .number($0) }) }), "hiddenBehind": .number(0.91)]))
+        let before = try await Self.call(.readScene, .object(["clipId": .string("clip-two")]), project, host)
+        #expect(before.result[ai: "scene"] == .null && before.result[ai: "person"].aiArray.count == 2)
     }
 
     /// Decision 2: with errors nothing is proposed, and the answer is the checker's report.
