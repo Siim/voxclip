@@ -2746,7 +2746,7 @@ public enum BillingRecency {
         #if DEBUG
         try await startingToolHost?()
         #endif
-        let host = try await HarnessHTTP.start(rpc: rpc)
+        let host = try await HarnessHTTP.start(rpc: rpc, maximumBytes: scenes ? SceneTools.maximumRequestBytes : HarnessInbox.maximumBytes)
         live.activeHarness = host
         defer {
             state.closed = true

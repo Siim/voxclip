@@ -21,16 +21,19 @@ struct HarnessConnection: Sendable, Equatable {
     var connection: HarnessConnection { .init(url: url, secret: secret) }
     private let listener: NWListener
     private let rpc: HarnessRPC
+    /// The largest body read: 128 KB, or the scene tools' 2 MB while they are listed.
+    private let maximumBytes: Int
     private var connections: [UUID: NWConnection] = [:]
     private var stopped = false
 
-    private init(listener: NWListener, port: NWEndpoint.Port, rpc: HarnessRPC) {
+    private init(listener: NWListener, port: NWEndpoint.Port, rpc: HarnessRPC, maximumBytes: Int) {
         self.listener = listener
         self.rpc = rpc
+        self.maximumBytes = maximumBytes
         url = URL(string: "http://127.0.0.1:\(port.rawValue)/mcp")!
     }
 
-    static func start(rpc: HarnessRPC) async throws -> HarnessHTTP {
+    static func start(rpc: HarnessRPC, maximumBytes: Int = HarnessInbox.maximumBytes) async throws -> HarnessHTTP {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -49,7 +52,7 @@ struct HarnessConnection: Sendable, Equatable {
             var iterator = ready.makeAsyncIterator()
             guard try await iterator.next() != nil, let port = listener.port else { throw LLMError.cancelled }
             try Task.checkCancellation()
-            let host = HarnessHTTP(listener: listener, port: port, rpc: rpc)
+            let host = HarnessHTTP(listener: listener, port: port, rpc: rpc, maximumBytes: maximumBytes)
             listener.newConnectionHandler = { [weak host] connection in
                 Task { @MainActor in
                     guard let host else { connection.cancel(); return }
@@ -116,8 +119,20 @@ struct HarnessConnection: Sendable, Equatable {
         guard request[1] == "/mcp" else { return ("404 Not Found", Data()) }
         guard request[0] == "POST" else { return ("405 Method Not Allowed", Data()) }
         guard fields["content-type"]?.split(separator: ";").first?.lowercased() == "application/json",
-              fields["transfer-encoding"] == nil, let contentLength = fields["content-length"].flatMap(Int.init),
-              (1...HarnessInbox.maximumBytes).contains(contentLength) else { return ("400 Bad Request", Data()) }
+              fields["transfer-encoding"] == nil, let contentLength = fields["content-length"].flatMap(Int.init), contentLength >= 1 else {
+            return ("400 Bad Request", Data())
+        }
+        guard contentLength <= maximumBytes else {
+            // While the scene tools are listed (scene plan package 5) a larger call hears why: its body is read and dropped,
+            // up to 16 MB and never kept, so the answer arrives. Otherwise the bare answer stays as it was.
+            guard maximumBytes > HarnessInbox.maximumBytes, contentLength <= Self.droppedBytes else { return ("400 Bad Request", Data()) }
+            var dropped = buffer.count - boundary.upperBound
+            while dropped < contentLength {
+                guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
+                dropped += chunk.count
+            }
+            return ("413 Content Too Large", (try? JSONEncoder().encode(HarnessRPC.error(.null, code: -32600, SceneTools.tooLarge))) ?? Data())
+        }
         var body = Data(buffer[boundary.upperBound...])
         while body.count < contentLength {
             guard !stopped, let chunk = await Self.read(connection) else { return ("400 Bad Request", Data()) }
@@ -128,6 +143,9 @@ struct HarnessConnection: Sendable, Equatable {
         guard let data = try? JSONEncoder().encode(reply) else { return ("500 Internal Server Error", Data()) }
         return ("200 OK", data)
     }
+
+    /// The most a call too large for a scene tool may send before the answer that says so.
+    static let droppedBytes = 16 * 1_024 * 1_024
 
     private nonisolated static func read(_ connection: NWConnection) async -> Data? {
         await withCheckedContinuation { continuation in

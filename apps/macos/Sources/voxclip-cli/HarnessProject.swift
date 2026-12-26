@@ -43,6 +43,20 @@ struct HarnessProject {
         return result
     }
 
+    /// A scene tool on the saved project (scene plan package 5): a page made is saved in one atomic write, as
+    /// `apply-timeline` saves, unless the file changed meanwhile.
+    func scene(_ tool: SceneTool, arguments: JSONValue, host: HarnessSceneHost) async throws -> HarnessResult {
+        let original = try Self.projectBytes(url)
+        let project = try JSONProjectStore.decode(original)
+        guard project.id == id else { throw HarnessError.invalid("The selected project changed. Restart the connection.") }
+        let answer = try await SceneTools.call(tool, arguments: arguments, project: project, shared: SharedResources.locate(), host: host)
+        if let next = answer.project {
+            guard try Self.projectBytes(url) == original else { throw HarnessError.invalid("The project changed while the page was made. Read it again.") }
+            try await JSONProjectStore().save(next, to: url)
+        }
+        return answer.harness
+    }
+
     /// `clipID`'s render, prepared exactly as `voxclip-cli --open PROJECT --clip CLIP --export` prepares it (the clip's own
     /// frame, captions and look), for the finished picture and the check's text-over-face note.
     static func finishedRender(_ project: Project, clipID: String, projectURL: URL) async throws -> RenderRequest {

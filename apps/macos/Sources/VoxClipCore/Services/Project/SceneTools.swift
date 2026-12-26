@@ -50,6 +50,11 @@ public enum SceneGuide {
 public enum SceneTools {
     /// What the tools that later steps of package 5 bring answer until then.
     package static let notInChatYet = "Graphics can't be made in this chat yet."
+    /// The most a scene call may weigh on the way in, while the switch is on: the tools' 1 MB of text and data, with room
+    /// for JSON's escapes. With the switch off the harness keeps its 128 KB.
+    package static let maximumRequestBytes = 2 * 1_024 * 1_024
+    /// What a call over that hears, in the endpoint's and the command line's words alike.
+    package static let tooLarge = "The call is over 1 MB: send the page in smaller steps."
 
     /// `scene_guide`: the guide as data.
     package static func guide(arguments: JSONValue, shared: SharedResources) throws -> JSONValue {
@@ -201,7 +206,12 @@ public enum SceneToolArguments {
             try track(fields)
             if let cuts = fields[Key.cuts.rawValue], cuts != .string("bars"), cuts != .string("quietSpots") { throw fail("cuts", "bars or quietSpots.") }
         }
-        guard size <= maximumCallSize else { throw HarnessError.invalid("The call is over 1 MB: send the page in smaller steps.") }
+        guard size <= maximumCallSize else { throw HarnessError.invalid(SceneTools.tooLarge) }
+    }
+
+    /// A scene's data on every shape it has, by the rule write_scene checks: for the data an edit leaves.
+    package static func checkData(_ variants: [String: JSONValue], beats ids: [String]) throws {
+        for shape in shapes { if let data = variants[shape] { _ = try variant(data, "data/\(shape)", beats: ids) } }
     }
 
     /// The parts of an RFC 6901 pointer below the root, or nil when it isn't one.

@@ -56,6 +56,8 @@ public struct SceneCheckOptions: Sendable {
     public var minTextFraction = 0.025
     /// Pause before the second capture of a frame (0 to 2000 ms); a page that draws later than `seek` shows up as a difference.
     public var settleMs = 300
+    /// The frames to check in place of the spread ones (an edit that changed only some beats); nil: spread them.
+    public var frames: [Int]?
     public init() {}
 
     var valid: SceneCheckOptions {
@@ -64,6 +66,7 @@ public struct SceneCheckOptions: Sendable {
         o.maxValues = max(0, min(40, maxValues))
         o.minTextFraction = minTextFraction.isFinite ? max(0, min(0.2, minTextFraction)) : 0.025
         o.settleMs = max(0, min(2000, settleMs))
+        o.frames = frames.map { Array($0.prefix(48)) }
         return o
     }
 }
@@ -117,7 +120,8 @@ public enum SceneChecker {
         }
 
         let W = spec.width, H = spec.height, layers = spec.layers
-        let frames = sampleFrames(spec: spec, data: data, count: options.sampleFrames)
+        let given = options.frames.map { Array(Set($0.filter { (0..<spec.frameCount).contains($0) })).sorted() }
+        let frames = given.flatMap { $0.isEmpty ? nil : $0 } ?? sampleFrames(spec: spec, data: data, count: options.sampleFrames)
         var base: [Int: [UInt64]] = [:]     // per-layer fingerprints of view 0
         var seekMs: [Double] = []
         var drawn = Set<SceneLayer>(), opaque = Set<SceneLayer>()

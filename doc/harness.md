@@ -196,6 +196,19 @@ voxclip-cli scene-guide --scenes
 
 `scene-guide` prints `{"guide": "…"}`: the director's rules and the page contract, as the chat's `scene_guide` returns them.
 
+Pages are written, read and edited on a saved project that is closed in VoxClip. `write-scene` and `edit-scene` read the tool's JSON arguments on stdin, exactly as `write_scene` and `edit_scene` take them, check the page on every shape and save the project in one atomic write, as `apply-timeline` does:
+
+```sh
+voxclip-cli write-scene --project Talk.voxclip --scenes < page.json
+voxclip-cli read-scene --project Talk.voxclip --clip <clip id> --scenes
+voxclip-cli read-scene --project Talk.voxclip --clip <clip id> --file scene.js --offset 65536 --scenes
+voxclip-cli edit-scene --project Talk.voxclip --scenes < edit.json
+```
+
+They print the tool's answer as JSON and exit `0`. A page with problems, or a call the project's rules refuse, prints `{"refusal": "…"}` with the checker's report or the reason, leaves the project unchanged and exits `3`. More than 2 MB on stdin is refused with "The call is over 1 MB: send the page in smaller steps.". Pages are checked by the scene helper, which needs a logged-in session with a window server.
+
+`voxclip-cli mcp --project Talk.voxclip --scenes` lists `scene_guide`, `write_scene`, `edit_scene` and `read_scene` after the harness tools and accepts messages up to 2 MB; a larger one gets the same words in a JSON-RPC error. A page written there is saved into the project at once, like the commands above.
+
 ## Review in VoxClip on Mac or Windows
 
 - Save edits before asking the agent to propose. The server reads the saved file, not unsaved edits in the editor.
