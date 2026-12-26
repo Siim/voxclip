@@ -154,4 +154,33 @@ public sealed class AgentSceneToolsTests
         var undone = AgentTurns.Undo(withRow, AgentTurns.PlanUndo(withRow, "t1", "graphics"), confirmed: true);
         Assert.Equal("WE DID IT", undone.Scenes[0].GetProperty("variants").GetProperty("9:16").GetProperty("beats")[0].GetProperty("text").GetString());
     }
+
+    /// <summary>The lead's review of the scene engine: removing a clip by hand takes its graphics in the same step, so the hand
+    /// edit's event carries both and Undo beside it brings both back, as on the Mac. The graphics a chat row wrote are watched;
+    /// the clip comes with them.</summary>
+    [Fact]
+    public void AClipRemovedByHandComesBackWithItsGraphics()
+    {
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "scenes", "v11-project.voxclip")));
+        var change = AgentTurns.Change(project with { Scenes = [] }, project, "graphics", "Graphics: 2 moments", "Agent edit")!;
+        var thread = project.AgentThread!;
+        var before = project with { AgentThread = thread with { Turns = [thread.Turns[0] with { Changes = [.. thread.Turns[0].Changes, change] }] } };
+        // The editor's removal: the clip, and with it everything of the clip's own, its scene too.
+        var removed = EditingProject.Clean(before with
+        {
+            Edits = before.Edits with { Clips = before.Edits.Clips.Where(clip => clip.Id != "clip-main").ToArray(), ActiveClipId = "clip-two" },
+        }, []);
+        Assert.Empty(removed.Scenes);
+        var logged = AgentTurns.LogHandEdit(before, removed, "Remove clip", "clip-main", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var turn = logged.AgentThread!.Turns[0];
+        var index = turn.Events.Count - 1;
+        var hand = turn.Events[index];
+        Assert.Equal(AgentEventKind.Hand, hand.Kind);
+        Assert.Contains("/edits/clips[id=clip-main]", hand.Patch!.Select(patch => patch.Path));
+        Assert.Contains("/scenes[id=scene-1]", hand.Patch!.Select(patch => patch.Path));
+        var undone = AgentTurns.UndoHandEdit(logged, turn.Id, index, hand);
+        Assert.Equal(before.Edits.Clips.Select(clip => clip.Id), undone.Edits.Clips.Select(clip => clip.Id));
+        Assert.Equal(before.Scenes.Count, undone.Scenes.Count);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(before.Scenes[0].GetRawText()), JsonNode.Parse(undone.Scenes[0].GetRawText())));
+    }
 }

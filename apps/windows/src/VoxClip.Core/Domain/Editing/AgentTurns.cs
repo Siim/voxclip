@@ -638,7 +638,9 @@ public static class AgentTurns
         if (before.AgentThread is not { Turns.Count: > 0 } thread) return after;
         var watched = thread.Turns.SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         if (watched.Length == 0) return after;
-        var patch = Diff(before, after).Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray();
+        var all = Diff(before, after);
+        var patch = WithClipsAndScenes(all.Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray(), all,
+            [.. before.Scenes, .. after.Scenes]);
         if (patch.Length == 0) return after;
         var turns = thread.Turns.ToArray();
         // Hand edits belong to the history, never to a queued request: removing that request must not take them along.
@@ -648,6 +650,25 @@ public static class AgentTurns
             at = LatestHandOrder(turns[last]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
         turns[last] = turns[last] with { Events = [.. turns[last].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
         return Finish(after, thread with { Turns = turns }, pinned: pinned);
+    }
+
+    /// <summary>A clip and its graphics go and come back together: removing a clip removes its scene in the same step, so a
+    /// hand edit that logs a whole clip, or a whole scene, logs the other too, and Undo beside it brings both back, as on the
+    /// Mac (lead, review of the scene engine).</summary>
+    internal static AgentPatch[] WithClipsAndScenes(AgentPatch[] kept, IReadOnlyList<AgentPatch> all, IReadOnlyList<JsonElement> scenes)
+    {
+        string? ClipId(AgentPatch item)
+        {
+            if (AgentPatchPath.Tokens(item.Path) is not { } tokens) return null;
+            if (tokens is [{ Name: "edits", Member: false }, { Name: "clips", Member: false }, { Member: true } clip]) return clip.Name;
+            if (tokens is [{ Name: "scenes", Member: false }, { Member: true } scene])
+                return scenes.Where(entry => entry.GetProperty("id").GetString() == scene.Name).Select(entry => entry.GetProperty("clipId").GetString()).FirstOrDefault();
+            return null;
+        }
+        var clips = kept.Select(ClipId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (clips.Count == 0) return kept;
+        var paths = kept.Select(item => item.Path).ToHashSet(StringComparer.Ordinal);
+        return [.. kept, .. all.Where(item => !paths.Contains(item.Path) && ClipId(item) is { } id && clips.Contains(id))];
     }
 
     public static UndoPlan PlanUndo(Project project, string turnId, string? changeId = null) => PrepareUndo(project, turnId, changeId).Plan;

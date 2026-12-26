@@ -262,4 +262,32 @@ import VoxClipTestSupport
             #expect(try Self.turn(session).changes.map { $0.patch.map(\.path) } == [["/scenes[id=scene-2]/asset"]])
         }
     }
+
+    /// The lead's review of the scene engine: removing a clip by hand removes its graphics in the same step, so the hand
+    /// edit's event carries both, and the chat's Undo beside it brings the clip back with its graphics. Both ways a removal
+    /// is logged: the graphics a request wrote are watched (clip-two), and the clip open while a request waits is logged
+    /// with its own graphics from before the chat (clip-main).
+    @Test(arguments: [false, true])
+    func aClipRemovedByHandComesBackWithItsGraphics(open: Bool) async throws {
+        try await AgentScenes.$override.withValue(true) {
+            let (session, _) = try Self.session(try SceneToolCallTests.project(), PageHost(), [Self.step("write_scene", SceneToolCallTests.page), Self.done])
+            await Self.send(session, "Put the hours on screen.")
+            let before = session.project
+            let clip = open ? "clip-main" : "clip-two"
+            let scene = try #require(before.scenes.first { $0.clipId == clip })
+            // The editor's removal: the clip, and with it everything of the clip's own, its graphics too.
+            var removed = before
+            try removed.applyEditing(.removeClip(id: clip))
+            #expect(!removed.scenes.contains { $0.clipId == clip })
+            let logged = try AgentTurns.logHandEdit(from: before, to: removed, undoName: "Remove clip", target: clip,
+                                                    at: Date(timeIntervalSince1970: 1_800_000_000), openClipID: open ? clip : nil)
+            let turn = try #require(logged.agentThread?.turns.last { $0.state != .queued })
+            let index = try #require(turn.events.lastIndex { $0.kind == .hand })
+            let paths = (turn.events[index].patch ?? []).map(\.path)
+            #expect(paths.contains("/edits/clips[id=\(clip)]") && paths.contains("/scenes[id=\(scene.id)]"), "\(paths)")
+            let undone = try AgentTurns.undoHandEdit(logged, turnId: turn.id, at: index, event: turn.events[index])
+            #expect(undone.edits.clips.map(\.id) == before.edits.clips.map(\.id))
+            #expect(undone.scenes == before.scenes)
+        }
+    }
 }
