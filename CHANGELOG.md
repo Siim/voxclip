@@ -4,26 +4,12 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
-- Chat answers sooner after trimming or moving a title: saying so no longer makes it rewrite its summary.
-- The chat's look at the finished picture refuses a recording or illustration that changed while it was drawn, and an illustration that is a link to another picture.
-- Continue no longer sends the chat a picture it took before the pause, which could show the clip as it was before your edits.
-- After a chat revision across two clips, its look at the finished picture shows only those clips, never a third clip at the same time.
-- The chat's look at the finished picture shows the frame at or after the moment it asked for, so a title that starts there is in it, and never suggests a moment that has no frame.
-- The chat no longer shows an undone or hand-edited title as its proposal when it looks at the finished picture again.
-- On the Mac, a chat revision of a whole waiting turn replaces that turn's title instead of leaving the old one beside the new one.
-- A second picture the chat places no longer removes the first one, and on Windows it is placed instead of refused.
-- On Windows, a malformed look at the finished picture is refused as on the Mac, and a new clip of a waiting proposal gets the Mac-only answer instead of "Choose a clip id".
-- The chat's look at the finished picture builds no sound, keeps the editor responsive while it checks files, and stops at once.
-- The check's note about text over a face measures the picture as drawn under the text, a stacked or covered speaker included, never suggests a move that covers the face elsewhere, and no longer stops on a title called "captions".
-- The chat sends the pictures of each look once, sees them before it finishes, keeps your marked picture beside them, and looks at one clip at most twice per request.
-- The chat's look at the finished picture shows the moment it asked for: the first frame of a new shot, never the frame before it, and a suggested time always plays.
-- The chat looks only at changes it made in this request, as they are now: a revised title can be looked at, and one that was undone, replaced or changed since is refused instead of shown.
-- The chat's look at the finished picture opens only the files a look at the recording may open, checked the same way, and never shows a recording it can't read, such as an untranscribed screen recording.
-- Chat answers sooner after adding titles: saying it added them no longer makes it rewrite its summary.
-- Chat's fix to a title moves that title only, and a new title or zoom never overwrites one you already have.
-- Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own Context demo pictures stay out of them.
-- After adding a title or picture, chat looks once at the finished picture and moves text off your face before it answers.
+- Chat, and Claude Code or Codex through VoxClip's tools, can look at a clip's finished frames, with its crop, look, captions and titles, before answering. Your own pictures, screen recordings and B-roll stay out of them.
+- After adding a title or picture, chat looks at the finished picture once and moves text off your face before it answers.
 - Chat's check notes a title, caption or sticker that covers your face, and says how to move it.
+- Chat's fix to a title moves that title only, and a new title or zoom never overwrites one you already have.
+- A second picture the chat places no longer removes the first one, and on Windows it is placed instead of refused.
+- Chat answers sooner after adding, trimming or moving a title: saying so no longer makes it rewrite its summary.
 - The preview's picture no longer stands still while the sound plays on after some jumps in a clip with a changed speed.
 - A clip whose speed you changed keeps the end of its last word, and sounds the same every time you play or export it.
 - Saving several voice takes at once into a new data folder no longer fails for one of them.
