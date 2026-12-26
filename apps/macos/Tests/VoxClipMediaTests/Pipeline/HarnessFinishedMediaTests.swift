@@ -63,6 +63,53 @@ extension HeavyMediaTests {
         #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
     }
 
+    /// What was checked is what was drawn (review 2 of the finished picture, finding A): a recording replaced at the same
+    /// path after the check, by an ordinary movie with other pixels, is refused after drawing and before anything is
+    /// encoded.
+    @Test(.timeLimit(.minutes(3)))
+    func aRecordingSwappedAfterTheCheckIsRefusedBeforeItIsEncoded() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (project, request) = try await Self.plainProject(in: directory)
+        let bound = try HarnessMedia.binding(request, project: project, projectURL: nil)
+        let other = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        try FileManager.default.removeItem(at: request.sourceURL)
+        try FileManager.default.copyItem(at: other, to: request.sourceURL)
+        do {
+            _ = try await HarnessFinishedFrames.render(bound, readableFootage: [], times: [.init(seconds: 0.5, piece: 0..<Double.infinity)])
+            Issue.record("a recording swapped after the check was drawn")
+        } catch {
+            #expect(error.localizedDescription == "A file of the clip changed while the picture was drawn. Look again.")
+        }
+        #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
+    }
+
+    /// A saved illustration has no key that checks its pixels (finding B): it must be a plain file, not a link to another
+    /// picture, and it goes through the same list as the recordings.
+    @Test(.timeLimit(.minutes(3)))
+    func anIllustrationThatIsALinkIsRefused() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var (project, request) = try await Self.plainProject(in: directory)
+        let image = ClipEffectsRenderInput.imageRoot(dataRoot: directory).appendingPathComponent("\(project.id)/illustration-test.png")
+        try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: image, withDestinationURL:
+            try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/frame-faces/no-face.png"))
+        project.clipEffects = [ClipEffect(id: "pic", clipId: "a", kind: .illustration, start: 0.2, end: 1.8,
+                                          imageFile: "\(project.id)/illustration-test.png")]
+        project = try TimelineEditFields.promoting(project)
+        request = try RenderCallerInputs.prepare(RenderRequest(sourceURL: request.sourceURL, plan: request.plan, output: request.output),
+                                                 project: project, clipID: "a", dataRoot: directory)
+        try #require(request.effects?.imageURLs["pic"] == image, "\(String(describing: request.effects?.imageURLs))")
+        do {
+            _ = try await HarnessFinishedFrames.draw(request, project: project, projectURL: nil, times: [.init(seconds: 0.5, piece: 0..<Double.infinity)])
+            Issue.record("an illustration that is a link was drawn")
+        } catch {
+            #expect(error.localizedDescription == "An illustration on the clip is missing. Make it again in VoxClip.")
+        }
+        #expect(HarnessFinishedFrames.openRenders.withLock { $0 } == 0)
+    }
+
     /// A movie that points at media outside itself fails closed, though the same movie plays when references are allowed.
     @Test(.timeLimit(.minutes(3)))
     func aMovieThatPointsElsewhereFailsClosed() async throws {

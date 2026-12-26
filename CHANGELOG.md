@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## Unreleased
 
+- The chat's look at the finished picture refuses a recording or illustration that changed while it was drawn, and an illustration that is a link to another picture.
 - Continue no longer sends the chat a picture it took before the pause, which could show the clip as it was before your edits.
 - After a chat revision across two clips, its look at the finished picture shows only those clips, never a third clip at the same time.
 - The chat's look at the finished picture shows the frame at or after the moment it asked for, so a title that starts there is in it, and never suggests a moment that has no frame.

@@ -18,8 +18,9 @@ public enum HarnessFinishedFrames {
     /// `request`'s frames at `times`, in order, for `project` saved at `projectURL`: each the first output frame at or
     /// after its moment inside its stretch (`HarnessFinishedTime.frame(fps:)`). Every recording and footage file the render opens is first checked by the source read's own rule
     /// (`HarnessMedia.binding`, on an I/O queue) and opened only at the address that rule gives, with outside references
-    /// forbidden; a file that fails is refused. A frame showing the creator's own picture or footage a source read can't
-    /// show is marked and never composited or encoded.
+    /// forbidden; a file that fails is refused, and so is an illustration that isn't a plain file. Each file is looked at
+    /// again after drawing, before anything is encoded. A frame showing the creator's own picture or footage a source read
+    /// can't show is marked and never composited or encoded.
     public static func draw(_ request: RenderRequest, project: Project, projectURL: URL?, times: [HarnessFinishedTime],
                             drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
@@ -38,7 +39,9 @@ public enum HarnessFinishedFrames {
     }
 
     /// The drawing of an already checked request. The render is built once for the call and released when it returns; a
-    /// stopped task ends between or inside frames and draws nothing more. `drawn` hears each frame's index once it is done.
+    /// stopped task ends between or inside frames and draws nothing more. `drawn` hears each frame's index once it is drawn.
+    /// What was checked is what was drawn (review 2 of the finished picture, findings A and B): after the frames are drawn
+    /// and before any is encoded, every file the check kept is looked at again, and one that changed refuses the look.
     static func render(_ request: RenderRequest, readableFootage: Set<String>, times: [HarnessFinishedTime],
                        drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
@@ -47,20 +50,26 @@ public enum HarnessFinishedFrames {
         openRenders.withLock { $0 += 1 }
         defer { openRenders.withLock { $0 -= 1 } }
         let capturer = try ClipStillCapturer(graph)
-        var frames: [HarnessFinishedFrame] = []
+        var pictures: [(seconds: Double, hidden: Bool, image: Drawn?)] = []
         for (index, seconds) in renderedSeconds.enumerated() {
             try Task.checkCancellation()
             let still = try await capturer.frame(at: seconds)
             let hidden = still.showsContextDemo || still.footageKey.map { !readableFootage.contains($0) } ?? false
+            let image = !hidden || HarnessFinishedPicture.showsPrivatePictures ? Drawn(image: try await still.finished()) : nil
+            pictures.append((still.renderedTime.seconds, hidden, image))
+            await drawn?(index)
+        }
+        let files = request.checkedFiles
+        if !files.isEmpty { try await MediaIO.run { try HarnessMedia.requireUnchanged(files) } }
+        var frames: [HarnessFinishedFrame] = []
+        for picture in pictures {
+            try Task.checkCancellation()
             var jpeg = ""
-            if !hidden || HarnessFinishedPicture.showsPrivatePictures {
-                let image = Drawn(image: try await still.finished())
-                try Task.checkCancellation()
+            if let image = picture.image {
                 // The JPEG is encoded on a media queue, never on a Swift worker.
                 jpeg = try await MediaIO.run { try FrameJPEG.encode(image.image, edge: longEdge, quality: quality).base64EncodedString() }
             }
-            frames.append(.init(renderedSeconds: still.renderedTime.seconds, jpeg: jpeg, showsPrivatePicture: hidden))
-            await drawn?(index)
+            frames.append(.init(renderedSeconds: picture.seconds, jpeg: jpeg, showsPrivatePicture: picture.hidden))
         }
         return withExtendedLifetime(graph) { frames }
     }
