@@ -123,4 +123,20 @@ import Testing
                 "\(String(describing: refusal(.setVariant(clipId: "clip-main", shape: .square, data: heavy))))")
     }
 
+    /// FCPXML and subtitles leave a clip's graphics out and say so; the export check gets a line of its own for graphics
+    /// that can't be drawn, even with no captions to check (decision 10).
+    @Test func whatLeavesTheGraphicsOutSaysSo() throws {
+        let golden = try Self.golden()
+        #expect(ProjectScenes.leftOut(golden, clipIDs: ["clip-main"]) == ProjectScenes.leftOutNotice)
+        #expect(ProjectScenes.leftOut(golden, clipIDs: ["clip-two", nil]) == nil, "another clip, the full take")
+        let off = try ProjectScenes.apply(.setEnabled(clipId: "clip-main", enabled: false), to: golden).project
+        #expect(ProjectScenes.leftOut(off, clipIDs: ["clip-main"]) == nil, "switched off")
+
+        var input = ExportCheckInput(expected: [], heard: nil, video: nil, audio: nil, frameSeconds: 1.0 / 30, loudness: nil, frame: .init(width: 1080, height: 1920))
+        #expect(ExportCheck.run(input)[.captions]?.status == .skipped)
+        input.graphics = "The scene's files are not on this Mac."
+        let result = try #require(ExportCheck.run(input)[.captions])
+        #expect(result.status == .warning && result.reason == nil)
+        #expect(result.items == [ExportCheckItem(kind: .graphics, time: 0, reason: "The scene's files are not on this Mac.")])
+    }
 }

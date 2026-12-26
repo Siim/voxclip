@@ -49,9 +49,9 @@ public final class SceneFrames: @unchecked Sendable {
         leases = (keys.map { store.retain($0.value) }, masksLeases)
     }
 
-    static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
+    public static let needsOK = "This clip's graphics need your OK before VoxClip draws them."
 
-    static func layer(_ layer: ProjectScene.Layer) -> SceneLayer {
+    public static func layer(_ layer: ProjectScene.Layer) -> SceneLayer {
         switch layer { case .under: .under; case .behind: .behind; case .front: .front }
     }
 
@@ -89,6 +89,25 @@ public final class SceneFrames: @unchecked Sendable {
         do { return try await make(input, request: request, helper: helper) } catch {
             if request.forPreview { return nil }
             throw error
+        }
+    }
+
+    /// Why the clip's graphics can't be in an export of `request`, in words, or nil when it has none or they can be
+    /// drawn (`voxclip-cli check`, doc/spec/scenes.md section 18): no variant for the export's shape, the helper, this
+    /// Mac's OK, the folder, a page that broke a limit here. Draws nothing.
+    public static func exportProblem(_ request: RenderRequest, helper: () throws -> URL = { try SceneHelper.locate() }) async -> String? {
+        guard request.scene != nil else {
+            let shapes = request.sceneMadeFor.map(\.rawValue).joined(separator: " and ")
+            return shapes.isEmpty ? nil : "This clip's graphics were made for \(shapes), so this export has none."
+        }
+        var export = request
+        export.forPreview = false
+        do {
+            guard let frames = try await make(export, helper: helper), let problem = frames.problem else { return nil }
+            return "This clip's graphics can't be drawn: \(problem)"
+        } catch {
+            let words = (error as? VoxClipError).flatMap { if case .exportFailed(let m) = $0 { m } else { nil } } ?? "\(error)"
+            return "This clip's graphics can't be drawn: \(words)"
         }
     }
 

@@ -335,6 +335,14 @@ extension EditorModel {
         }
         return nil
     }
+    /// That graphics stay out of an editable timeline and subtitles, when a target clip has a scene (doc/spec/scenes.md
+    /// section 18): said where the timeline and the subtitles already say what they are.
+    func graphicsLeftOutNotice(_ targets: [ExportTarget]) -> String? {
+        ProjectScenes.leftOut(project, clipIDs: targets.map { target in
+            switch target { case .fullEdit: nil; case .clip(let id): id }
+        })
+    }
+
     static func exportDisclosureNotice(required: Bool) -> String? {
         required ? "This video contains AI-modified speech. It will show AI MODIFIED." : nil
     }

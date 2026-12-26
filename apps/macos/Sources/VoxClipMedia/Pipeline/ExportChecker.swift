@@ -118,6 +118,7 @@ public struct ExportChecker: Sendable {
                                      frame: frame)
         input.timelineAudio = timelineAudio
         input.recordingMeasurements = try await RecordingExportCheck.measure(export: export, render: render, edit: edit)
+        input.graphics = await SceneFrames.exportProblem(render)
         let report = ExportCheck.run(input)
         func seconds(_ duration: Duration) -> Double {
             let parts = duration.components

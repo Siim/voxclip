@@ -159,6 +159,14 @@ public enum ProjectScenes {
         }
     }
 
+    /// What editable timelines (FCPXML) and subtitle files say when a clip in them has graphics: they leave them out.
+    public static let leftOutNotice = "Graphics stay out of editable timelines and subtitles. Export a video to keep them."
+
+    /// `leftOutNotice` when any of `clipIDs` (nil: the full take) has a scene that is switched on, else nil.
+    public static func leftOut(_ project: Project, clipIDs: [String?]) -> String? {
+        clipIDs.contains { scene(of: $0, in: project)?.enabled == true } ? leftOutNotice : nil
+    }
+
     /// The scene of `clipId`, if any.
     public static func scene(of clipId: String?, in project: Project) -> ProjectScene? {
         guard let clipId else { return nil }
