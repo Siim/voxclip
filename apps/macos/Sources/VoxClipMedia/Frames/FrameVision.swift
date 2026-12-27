@@ -1,4 +1,6 @@
 import CoreGraphics
+import CoreImage
+import CoreVideo
 import Foundation
 import Vision
 import VoxClipCore
@@ -62,7 +64,11 @@ public struct AppleFrameVision: FrameObserving {
     /// The eyes and the mouth of the largest face in `image` (picture space, top-left origin): the box around Vision's eye
     /// and outer-lip landmarks, from the same revision-3 detector and landmarks request `observe` uses; without those
     /// landmarks, the part of the face box `TextOverFace.featureBand` names. Nil without a face. Runs on `VisionQueue`.
-    public static func faceFeatures(_ image: CGImage) throws -> ClipEffect.Rect? {
+    public static func faceFeatures(_ image: CGImage) throws -> ClipEffect.Rect? { try faceAndFeatures(image)?.features }
+
+    /// The largest face's box and its eyes-and-mouth box, normalized from the top left (scene plan package 5, step 4: the
+    /// forehead lies between them).
+    static func faceAndFeatures(_ image: CGImage) throws -> (face: ClipEffect.Rect, features: ClipEffect.Rect)? {
         VisionQueue.assertOnQueue()
         let faces = faceRequest()
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
@@ -79,12 +85,26 @@ public struct AppleFrameVision: FrameObserving {
             .flatMap { $0.pointsInImage(imageSize: size) }
         let face = rect(largest.boundingBox)
         guard regions?.leftEye != nil || regions?.rightEye != nil, regions?.outerLips != nil, !points.isEmpty else {
-            return TextOverFace.features(inFace: face)
+            return (face, TextOverFace.features(inFace: face))
         }
         let xs = points.map(\.x), ys = points.map(\.y)
         // Vision's image points have their origin at the bottom left.
-        return ClipEffect.Rect(x: Double(xs.min()! / size.width), y: Double(1 - ys.max()! / size.height),
-                               width: Double((xs.max()! - xs.min()!) / size.width), height: Double((ys.max()! - ys.min()!) / size.height)).clamped
+        return (face, ClipEffect.Rect(x: Double(xs.min()! / size.width), y: Double(1 - ys.max()! / size.height),
+                                      width: Double((xs.max()! - xs.min()!) / size.width), height: Double((ys.max()! - ys.min()!) / size.height)).clamped)
+    }
+
+    /// The person in `image` as a picture of the same size, white where the person is (scene plan package 5, step 4: a clip
+    /// without graphics has no drawn mask yet). Vision's accurate person segmentation, the method the person masks use.
+    static func personMask(_ image: CGImage) throws -> CGImage? {
+        VisionQueue.assertOnQueue()
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .accurate
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        guard let buffer = request.results?.first?.pixelBuffer else { return nil }
+        let mask = CIImage(cvPixelBuffer: buffer)
+        let scaled = mask.transformed(by: CGAffineTransform(scaleX: CGFloat(image.width) / mask.extent.width, y: CGFloat(image.height) / mask.extent.height))
+        return ClipStillFrame.context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: image.width, height: image.height))
     }
 
     /// The face detector, pinned to revision 3: continuous yaw, pitch and roll.

@@ -8,9 +8,11 @@ struct AgentChatPrompt {
     let tools: String
     let harnessSystem: String
     let harnessSchema: JSONValue
+    /// 14, or 15 while the scene tools are on (`AgentScenes`).
+    let version: Int
     private let pendingHeading: String
 
-    init(shared: SharedResources) throws {
+    init(shared: SharedResources, scenes: Bool = false) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
         guard prompt[ai: "promptVersion"].aiInt == 14, let mark = prompt[ai: "mark"].aiString,
@@ -18,7 +20,16 @@ struct AgentChatPrompt {
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
         }
-        self.system = system + "\n\n" + mark; self.headings = headings; self.schemaName = schemaName
+        var text = system + "\n\n" + mark
+        if scenes {
+            // Scene plan package 5: two sentences say when to ask for the guide; the prompt is version 15 only then.
+            guard prompt[ai: "scenes"][ai: "promptVersion"].aiInt == 15, let rule = prompt[ai: "scenes"][ai: "system"].aiString else {
+                throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
+            }
+            text += "\n\n" + rule
+        }
+        self.system = text; self.headings = headings; self.schemaName = schemaName
+        version = scenes ? 15 : 14
         harnessSystem = self.system + "\n\n" + (prompt[ai: "harnessSession"][ai: "system"].aiString ?? "")
         pendingHeading = prompt[ai: "harnessSession"][ai: "pending"].aiString ?? "Pending turn (data)"
         let wire = prompt[ai: "output"][ai: "schema"]
@@ -37,7 +48,7 @@ struct AgentChatPrompt {
         schema["properties"] = .object(properties)
         schema["required"] = .array((schema["required"]?.aiArray ?? []).filter { $0 != .string("calls") })
         harnessSchema = CanonicalResponseParser.strictSchema(.object(schema))
-        tools = Self.text(.array(try HarnessTool.agentDefinitions(shared: shared)))
+        tools = Self.text(.array(try HarnessTool.agentDefinitions(shared: shared, scenes: scenes)))
     }
 
     func harnessInstruction(turn: AgentTurn, thread: [JSONValue], aim: JSONValue, steering: [JSONValue],

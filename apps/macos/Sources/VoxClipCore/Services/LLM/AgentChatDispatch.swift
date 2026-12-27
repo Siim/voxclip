@@ -24,6 +24,8 @@ extension AgentChatSession {
             == current.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor }) else { return false }
         guard snapshot.music.filter({ $0.clipId == clipID || $0.clipId == nil })
             == current.music.filter({ $0.clipId == clipID || $0.clipId == nil }) else { return false }
+        // A clip's graphics are drawn into its picture, so a page alone is a change of the clip.
+        guard snapshot.scenes.filter({ $0.clipId == clipID }) == current.scenes.filter({ $0.clipId == clipID }) else { return false }
         let snapshotClip = snapshot.edits.clips.first { $0.id == clipID }
         let currentClip = current.edits.clips.first { $0.id == clipID }
         guard snapshotClip == currentClip else { return false }
@@ -52,7 +54,7 @@ extension AgentChatSession {
             && snapshotEdits == currentEdits && snapshot.media == current.media
             && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle && snapshot.styleKit == current.styleKit
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
-            && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
+            && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music && snapshot.scenes == current.scenes
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
@@ -220,6 +222,18 @@ extension AgentChatSession {
                             throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
                         }
                     }
+                case .key("scenes"):
+                    // A clip's graphics are its own (scene plan package 5).
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.scenes.first(where: { $0.id == id })?.clipId
+                            ?? live.scenes.first(where: { $0.id == id })?.clipId
+                            ?? patch.after[ai: "clipId"].aiString ?? patch.before[ai: "clipId"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    } else {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                    }
                 case .key("voiceLab"):
                     if tokens == [.key("voiceLab"), .key("cleanAudio")], patch.before == .null, patch.after[ai: "mode"].aiString == "off" {
                         break
@@ -330,7 +344,61 @@ extension AgentChatSession {
         var ok = false
         var scopedClipForStale: String? = nil
         var handedOut: [LookHandle] = []
-        do {
+        answer: do {
+            // A directing run past its 45 minutes answers with what it has (scene plan package 5, step 4).
+            if run.lastStep != nil { throw HarnessError.invalid(AgentScenes.outOfTime) }
+            // Scene plan package 5: the scene and music tools answer only while the session's scene switch is on; off,
+            // their names are unknown tools, as before.
+            if scenes, let sceneTool = SceneTool(rawValue: call.tool) {
+                // A page is made on the snapshot (its check takes minutes) and placed on the live project afterwards. The
+                // check's time doesn't count against a directing run's 45 minutes.
+                let page = sceneTool == .writeScene || sceneTool == .editScene
+                // Review 5, cause 1: a write goes only to the clip the request aims at, resolved once here, and only onto
+                // the clip as the model last read or wrote it. Both are checked before anything is made or measured.
+                let aimedClip = AgentChatScope.resolve(request: bounded.turn.request, in: snapshot).clipID
+                if page || sceneTool == .placeMusicMoment, let clipID = call.args[ai: "clipId"].aiString {
+                    try requireAimedClip(clipID, aimed: aimedClip, in: snapshot)
+                    guard SceneTools.Stamp(expectedProposalInputs, clipID: clipID) == SceneTools.Stamp(snapshot, clipID: clipID) else {
+                        throw HarnessError.invalid(SceneTools.changedSinceRead)
+                    }
+                }
+                if page { run.pageAttempts += 1; run.sceneClock.beginCheck(at: now()) }
+                let answer: SceneTools.Answer
+                do { answer = try await sceneAnswer(sceneTool, call.args, on: snapshot) } catch {
+                    if page { run.sceneClock.endCheck(at: now()) }
+                    throw error
+                }
+                if page { run.sceneClock.endCheck(at: now()) }
+                guard !isStopped(run), !Task.isCancelled else { return nil }
+                // After the wait the live project is the base: a read writes back nothing but its own step.
+                candidate = project
+                if sceneTool == .sceneGuide {
+                    run.directing = true
+                    run.sceneClock.direct()
+                }
+                var fields = answer.result.aiObject ?? [:]
+                if sceneTool == .placeMusicMoment, let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
+                   let entry = MusicProject.entry(for: clipID, in: made) {
+                    let label = "Music: on \(SceneTools.quoted(answer.result[ai: "word"].aiString ?? ""))"
+                    let placed = try placeMusic(entry, clipID: clipID, label: label, check: answer.result[ai: "needsYou"].aiString,
+                                                from: snapshot, aimedClip: aimedClip, run: run, turn: &turn, bounded: bounded)
+                    candidate = placed.project
+                    fields["changeId"] = .string(placed.change.id)
+                    appliedProposal = candidate != project
+                } else if page, let made = answer.project, let clipID = call.args[ai: "clipId"].aiString,
+                   let scene = ProjectScenes.scene(of: clipID, in: made) {
+                    let placed = try placeScene(scene, from: snapshot, aimedClip: aimedClip, run: &run, turn: &turn, bounded: bounded)
+                    candidate = placed.project
+                    fields["changeId"] = .string(placed.change.id)
+                    handedOut.append(LookHandle(id: placed.change.id, clipID: clipID, turnID: placed.turnID, patch: placed.change.patch,
+                                                version: placed.change.version))
+                    appliedProposal = candidate != project
+                }
+                output = .object(fields)
+                if run.refusedTool == call.tool { run.refusal = nil; run.refusedTool = nil }
+                ok = true
+                break answer
+            }
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
@@ -426,7 +494,10 @@ extension AgentChatSession {
                     }
                 }
                 let clipID = arguments[ai: "clipId"].aiString
-                if let clipID, run.finishedLooks[clipID, default: 0] >= Self.looksPerClip { throw HarnessError.invalid(Self.finishNow) }
+                // A directing run may look eight times a clip (scene plan package 5, decision 5), any other twice.
+                if let clipID, run.finishedLooks[clipID, default: 0] >= (run.directing ? AgentScenes.directingLooks : Self.looksPerClip) {
+                    throw HarnessError.invalid(run.directing ? AgentScenes.outOfLooks : Self.finishNow)
+                }
                 unbought = turn.offers.filter { offer in
                     offer.state != .bought && (offer.target == nil || offer.target == clipID)
                         && [.generateMusic, .revoice, .illustration, .lipSync].contains(offer.kind)
@@ -590,7 +661,8 @@ extension AgentChatSession {
             turn = run.turn
             let refusal = (error as? AgentTurns.Refusal) == .outsideAim ? AgentAimBounds.changeRefusal
                 : ((error as? LocalizedError)?.errorDescription ?? "The change was refused.")
-            run.refusal = refusal
+            // A page the checker refused is noted in the turn by its verdict and first fix, not the whole report.
+            run.refusal = scenes && SceneTool(rawValue: call.tool) != nil ? SceneTools.shortRefusal(refusal) : refusal
             run.refusedTool = call.tool
             output = .object(["refusal": .string(refusal)])
         }
@@ -626,6 +698,89 @@ extension AgentChatSession {
             return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
+    }
+
+    /// A scene or music tool's answer on `snapshot` (scene plan package 5). The arguments are checked first, by the rules
+    /// Windows shares; a page that passes comes back as the project it makes, not saved.
+    private func sceneAnswer(_ tool: SceneTool, _ arguments: JSONValue, on snapshot: Project) async throws -> SceneTools.Answer {
+        guard sceneTools else { throw HarnessError.invalid(AgentScenes.notListedRefusal) }
+        try SceneToolArguments.check(tool, arguments)
+        switch tool {
+        case .sceneGuide: return .init(result: try SceneTools.guide(arguments: arguments, shared: shared), project: nil)
+        case .writeScene, .editScene, .readScene, .musicFacts, .placeMusicMoment:
+            return try await SceneTools.call(tool, arguments: arguments, project: snapshot, shared: shared, host: sceneHost, music: music)
+        }
+    }
+
+    /// A made scene as a change row on the live project (step 3): one row a call, "Graphics: 4 moments", with Keep and Undo
+    /// like any proposal. Aimed at a graphics row, it revises that row instead, by the same rules as a timeline's revision;
+    /// aimed at any other row it is outside the aim. The scene is placed on the live project, never the snapshot.
+    private func placeScene(_ scene: ProjectScene, from snapshot: Project, aimedClip: String?, run: inout Run, turn: inout AgentTurn, bounded: Run)
+        throws -> (project: Project, change: AgentChange, turnID: String) {
+        let live = project
+        try requireAimedClip(scene.clipId, aimed: aimedClip, in: live)
+        let placed = try SceneTools.rebase(scene, from: snapshot, onto: live)
+        let label = SceneTools.label(scene)
+        if let aim = bounded.turn.request.aim, aim.kind == .change, let revision = aim.turnId, let changeID = aim.changeId {
+            guard let aimed = bounded.aimedChange, Self.isSceneRow(aimed, sceneID: scene.id) else {
+                throw HarnessError.invalid(AgentAimBounds.changeRefusal)
+            }
+            try Self.requireAimedChange(aimed, aim: aim, in: live)
+            if let owner = scheduler.running.first(where: { $0.turnID == revision && $0.id != run.requestID }) {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: owner.scope.clipID, excluding: run.requestID, in: live))
+            }
+            let basis = try AgentTurns.undo(live, plan: AgentTurns.planUndo(live, turnId: revision, changeId: changeID), pinned: pinnedTurnIDs)
+            let revised = try AgentTurns.revise(live, proposed: SceneTools.placing(scene, in: basis), turnId: revision, revisionId: turn.id,
+                                                changeId: "\(revision)-\(turn.id)", label: label, undoName: "Revise agent edit",
+                                                replacingChangeID: changeID, pinned: pinnedTurnIDs)
+            guard let row = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes.first(where: { $0.id == changeID }) else {
+                throw HarnessError.invalid(AgentTurns.staleRevision)
+            }
+            try requireClipIsolation(run: run, changes: [row], in: live, candidate: revised)
+            let kept = mode == .claude ? try AgentTurns.keepChange(revised, turnId: revision, changeId: changeID, at: nil, pinned: pinnedTurnIDs) : revised
+            // The run revised the row itself: its later steps revise the row as it is now, not as the turn took aim.
+            run.aimedChange = kept.agentThread?.turns.first { $0.id == revision }?.changes.first { $0.id == changeID }
+            return (kept, row, revision)
+        }
+        let count = turn.changes.count
+        try appendReviewChange(from: live, to: placed, label: label, check: nil, turn: &turn)
+        guard turn.changes.count > count else { throw HarnessError.invalid("The page is as it was: nothing changed.") }
+        turn.changes[turn.changes.count - 1].clipId = scene.clipId
+        try requireClipIsolation(run: run, changes: [turn.changes[turn.changes.count - 1]], in: live, candidate: placed)
+        if mode == .claude { turn.wasKept = true }
+        return (placed, turn.changes[turn.changes.count - 1], turn.id)
+    }
+
+    /// A placed music moment as a change row on the live project (step 5), as a page is: one row a call, "Music: on “two”",
+    /// with Keep and Undo. When the placer says it replaces more than where the music starts, the row waits for the creator
+    /// with `check`. Aimed at a row, a moment is outside the aim.
+    private func placeMusic(_ entry: ProjectMusic, clipID: String, label: String, check: String?, from snapshot: Project, aimedClip: String?,
+                            run: Run, turn: inout AgentTurn, bounded: Run) throws -> (project: Project, change: AgentChange) {
+        if let aim = bounded.turn.request.aim, aim.kind == .change { throw HarnessError.invalid(AgentAimBounds.changeRefusal) }
+        let live = project
+        try requireAimedClip(clipID, aimed: aimedClip, in: live)
+        let placed = try SceneTools.rebaseMusic(entry, clipID: clipID, from: snapshot, onto: live)
+        let count = turn.changes.count
+        try appendReviewChange(from: live, to: placed, label: label, check: check, turn: &turn)
+        guard turn.changes.count > count else { throw HarnessError.invalid("The music is as it was: nothing changed.") }
+        turn.changes[turn.changes.count - 1].clipId = clipID
+        try requireClipIsolation(run: run, changes: [turn.changes[turn.changes.count - 1]], in: live, candidate: placed)
+        if mode == .claude { turn.wasKept = true }
+        return (placed, turn.changes[turn.changes.count - 1])
+    }
+
+    /// A request aimed at one clip writes graphics and music only on it (review 5, cause 1); one aimed at no clip, or at the
+    /// whole recording, chooses its clip.
+    private func requireAimedClip(_ clipID: String, aimed: String?, in project: Project) throws {
+        guard let aimed, aimed != clipID else { return }
+        throw HarnessError.invalid(AgentAimBounds.clipRefusal(clipLabel(aimed, in: project)))
+    }
+
+    /// Whether `change` is a graphics row of scene `sceneID`: every path it wrote is inside that scene.
+    nonisolated static func isSceneRow(_ change: AgentChange, sceneID: String) -> Bool {
+        !change.patch.isEmpty && change.patch.allSatisfy { patch in
+            AgentPatchPath.tokens(patch.path).map { $0.starts(with: [.key("scenes"), .member(sceneID)]) } ?? false
+        }
     }
 
     /// A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept, chosen or

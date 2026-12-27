@@ -68,7 +68,12 @@ internal sealed class HarnessRpc(IReadOnlyDictionary<string, HarnessTool> tools,
                 if (result.Frames is not null)
                     foreach (var frame in result.Frames)
                         content.Add((JsonNode)new JsonObject { ["type"] = "image", ["mimeType"] = "image/jpeg", ["data"] = frame.Jpeg });
-                return Reply(id, new JsonObject { ["content"] = content, ["structuredContent"] = result.Fields });
+                // An answer with pictures carries its fields only in its JSON text, before the pictures: Claude Code and
+                // Codex give the model only structuredContent when an answer has it, and Codex drops the pictures with the
+                // text (doc/harness.md).
+                var reply = new JsonObject { ["content"] = content };
+                if (result.Frames is not { Count: > 0 }) reply["structuredContent"] = result.Fields;
+                return Reply(id, reply);
             }
             catch (HarnessException error) { return Refusal(id, error.Message); }
             catch (Exception) when (!ct.IsCancellationRequested)

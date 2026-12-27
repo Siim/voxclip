@@ -498,6 +498,9 @@ class HarnessContract(unittest.TestCase):
         result, = self.replay(self.call("read_frames", times=[0, 0.5]))
         self.assertNotIn("isError", result)
         self.assertEqual([item["type"] for item in result["content"]], ["text", "image", "image"])
+        # An answer with pictures carries its fields only in the JSON text: Claude Code and Codex give the model only
+        # structuredContent when an answer has it, and Codex drops the pictures with the text (doc/harness.md).
+        self.assertNotIn("structuredContent", result)
         for image in result["content"][1:]:
             self.assertEqual(image["mimeType"], "image/jpeg")
             self.assertTrue(base64.b64decode(image["data"], validate=True).startswith(b"\xff\xd8"))
@@ -529,7 +532,8 @@ class HarnessContract(unittest.TestCase):
         result, gap = self.replay(self.call("read_frames", times=[offset, 0, offset]),
                                   self.call("read_frames", times=[offset - 0.5]))
         self.assertNotIn("isError", result)
-        self.assertEqual([frame["actual"] for frame in result["structuredContent"]["frames"]], [offset, 0, offset])
+        self.assertNotIn("structuredContent", result)
+        self.assertEqual([frame["actual"] for frame in json.loads(result["content"][0]["text"])["frames"]], [offset, 0, offset])
         first, second, repeated = [item["data"] for item in result["content"][1:]]
         self.assertTrue(first == repeated and first != second, "Expected distinct thumbnails for distinct recordings")
         self.assertTrue(gap["isError"])

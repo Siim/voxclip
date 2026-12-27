@@ -20,7 +20,7 @@ internal static class HarnessChatTools
 {
     internal static string? Text(JsonElement fields, string key, int max) => fields.TryGetProperty(key, out var value) ? Text(value, max) : null;
 
-    private static string Text(JsonElement value, int max)
+    internal static string Text(JsonElement value, int max)
     {
         if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } text || text != text.Trim() ||
             text.EnumerateRunes().Count() > max || text.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) is

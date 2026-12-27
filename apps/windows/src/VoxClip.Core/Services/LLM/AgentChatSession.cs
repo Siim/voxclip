@@ -329,6 +329,8 @@ public sealed partial class AgentChatSession : IDisposable
     private string model;
     private Effort effort;
     private readonly int stepBudget;
+    /// <summary>The scene switch as it was when the session was made (scene plan package 5).</summary>
+    private readonly bool scenes = AgentScenes.Enabled;
     private AgentMode defaultMode;
     private readonly string? projectPath;
     private readonly string? cache;

@@ -669,16 +669,47 @@ public enum AgentTurns {
         }
         let words = before.transcript?.words ?? []
         let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
-        let patch = try diff(before, after).compactMap { item in
+        let all = try diff(before, after)
+        let patch = withClipsAndScenes(all.compactMap { item in
             if openClip.map({ isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) }) == true { return item }
             return AgentPatchPath.handFields(item, watched: watched)
-        }
+        }, from: all, scenes: before.scenes + after.scenes)
         guard !patch.isEmpty else { return after }
         let orderedAt = UTCTimestamp.milliseconds(from: at).map { milliseconds in
             UTCTimestamp.date(milliseconds: max(milliseconds, latestHandOrder(thread.turns[last]).map { $0 + 1 } ?? milliseconds))
         } ?? at
         thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: orderedAt, patch: patch))
         return try finish(after, thread, pinned: pinned)
+    }
+
+    /// A clip and everything of its own go and come back together: removing a clip removes its graphics, music, effects,
+    /// controls, motion, caption translations and whole-clip voice in the same step, so a hand edit that logs a whole clip,
+    /// or a whole scene, logs every whole entry of that clip the same edit added or removed, and the chat's Undo beside it
+    /// brings them all back (lead, review of the scene engine; review 5, cause 4). `kept` are the patches the event keeps,
+    /// `all` the edit's.
+    static func withClipsAndScenes(_ kept: [AgentPatch], from all: [AgentPatch], scenes: [ProjectScene]) -> [AgentPatch] {
+        func clipID(_ item: AgentPatch) -> String? {
+            guard let tokens = AgentPatchPath.tokens(item.path) else { return nil }
+            if tokens.count == 3, tokens[0] == .key("edits"), tokens[1] == .key("clips"), case .member(let id) = tokens[2] { return id }
+            if tokens.count == 2, tokens[0] == .key("scenes"), case .member(let id) = tokens[1] { return scenes.first { $0.id == id }?.clipId }
+            return nil
+        }
+        func ownerClipID(_ item: AgentPatch) -> String? {
+            if let id = clipID(item) { return id }
+            guard let tokens = AgentPatchPath.tokens(item.path), case .member(let id)? = tokens.last else { return nil }
+            let entry = item.beforeMissing == true ? item.after : item.before
+            switch Array(tokens.dropLast()) {
+            case [.key("clipControls")]: return id
+            case [.key("music")], [.key("clipEffects")], [.key("captionTranslations")], [.key("voiceLab"), .key("wholeClipRevoices")]:
+                return entry[ai: "clipId"].aiString
+            case [.key("motionCues")]: return entry[ai: "clipID"].aiString
+            default: return nil
+            }
+        }
+        let clips = Set(kept.compactMap(clipID))
+        guard !clips.isEmpty else { return kept }
+        let paths = Set(kept.map(\.path))
+        return kept + all.filter { item in !paths.contains(item.path) && ownerClipID(item).map(clips.contains) == true }
     }
 
     private static func isOpenClipPatch(_ patch: AgentPatch, clipID: String, wordIDs: Set<String>) -> Bool {
@@ -755,6 +786,18 @@ public enum AgentTurns {
         let change = thread.turns[turnIndex].changes[changeIndex]
         guard !change.patch.isEmpty else { throw Refusal.unavailable(prunedReason) }
         guard change.state == .undone else { throw Refusal.unknownChange }
+        // A page's data comes back only with the files and layers it was written on (review 5, cause 4): an earlier change
+        // of the same page undone with this one, or after it, is redone first, as a dependent row's base is.
+        let earlier = thread.turns[...turnIndex].enumerated().flatMap { offset, turn -> [AgentChange] in
+            let rows = editOrder(turn).filter(\.change).map { turn.changes[$0.index] }
+            return offset == turnIndex ? Array(rows.prefix { $0.id != changeId }) : rows
+        }
+        if let base = earlier.last(where: { row in
+            row.state == .undone && (row.decidedAt.flatMap { undone in change.decidedAt.map { undone >= $0 } } ?? true)
+                && row.patch.contains { patch in change.patch.contains { AgentPatchPath.samePage(patch, $0) } }
+        }) {
+            throw Refusal.unavailable("Redo \u{201C}\(base.label)\u{201D} first: this change was made on it.")
+        }
         var wire = try document(project)
         for patch in change.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
         thread.turns[turnIndex].changes[changeIndex].state = .applied

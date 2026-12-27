@@ -5,6 +5,8 @@ sections for an in-process turn. The reply carries up to six calls; each call's
 arguments are validated against the named harness tool before it runs. A paid
 action is only an offer, never an instruction to a provider.
 
+`agent-chat.json`'s `scenes` part (`promptVersion` 15) holds the two sentences that say when to ask for `scene_guide`. They are sent, and the prompt is version 15, only while the apps' scene switch is on, which it isn't in any build (scene plan package 5, doc/spec/scenes.md section 19); with the switch off the prompt is version 14, byte for byte. `scene-guide.md` is what `scene_guide` returns: the director's rules, then sections 1 to 10 of doc/spec/scenes.md word for word, written in by `tools/scenes/update_scene_guide.py`.
+
 `voice-rewrite-fit.json` (`schemaVersion: 1`, `promptVersion: 1`) is the bounded,
 review-only wording-fit prompt. It contains longer/shorter and measured feedback
 templates and a strict `{phrases: [{ordinal, action, text}]}` schema. Only

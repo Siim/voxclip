@@ -61,10 +61,15 @@ class ClipControlsSchemaTests(unittest.TestCase):
             self.assertTrue(list(self.validator.iter_errors(document)), version)
 
     def test_looks_match_the_planner(self):
+        """The saved look keeps its four ids; the planner picks from the library's visible looks, and each of them is
+        saved as one of the four with its grade (looks spec 2026-11-28, sections 8.1 and 9.2)."""
         looks = self.schema["$defs"]["clipControls"]["properties"]["look"]["enum"]
         prompt = json.loads((ROOT / "shared/prompts/clip-autopilot.json").read_text())
+        library = json.loads((ROOT / "shared/looks/clip-looks.json").read_text())["looks"]
         self.assertEqual(["original", "muted", "warm", "bw"], looks)
-        self.assertEqual(looks, [look["id"] for look in prompt["looks"]])
+        self.assertEqual([look["id"] for look in library if not look.get("hidden")], [look["id"] for look in prompt["looks"]])
+        self.assertEqual(set(looks), {look["base"] for look in library})
+        self.assertTrue(set(looks) <= {look["id"] for look in prompt["looks"]})
 
     def test_export_aspect_is_unchanged(self):
         self.assertEqual(["source", "16:9", "9:16", "1:1"], self.schema["$defs"]["export"]["properties"]["aspect"]["enum"])

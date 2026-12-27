@@ -890,6 +890,24 @@ struct CLIConnectorTests {
         #expect(!message.contains("private-model-marker") && !message.contains("DO_NOT_LOG") && !message.contains("structured_output") && !message.contains("\n"))
     }
 
+    /// Review 5, cause 7 (finding 8): a request with the scene tools goes out only when the sign-in found at send time is a
+    /// plan. An OK for ordinary chat on a key doesn't cover it: nothing runs, and the same request without the tools does.
+    @Test func sceneToolsGoOutOnlyOnAPlanFoundAtSendTime() async throws {
+        let catalog = try cliTestCatalog()
+        let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog)
+        let directory = try CLITestDirectory()
+        let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog, directory: directory.url)
+        var request = cliTestRequest()
+        request.feature = .agentChat
+        request.agentChatKeyApproved = true
+        request.harnessConnection = HarnessConnection(url: URL(string: "http://127.0.0.1:9/mcp")!, secret: "secret", scenes: true)
+        await #expect(throws: AgentScenes.NeedsPlan.self) { _ = try await connector.send(request, model: "haiku") }
+        #expect(await runner.generationCount == 0)
+        request.harnessConnection?.scenes = false
+        _ = try? await connector.send(request, model: "haiku")
+        #expect(await runner.generationCount == 1)
+    }
+
     @Test func claudeExactArgumentsAndPrivateWorkspace() async throws {
         let catalog = try cliTestCatalog()
         let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog)

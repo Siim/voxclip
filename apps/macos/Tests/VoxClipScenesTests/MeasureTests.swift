@@ -164,10 +164,10 @@ struct ScenePlaybackMeasureTests {
         let started = Date(), graphicsDone = Mutex<Date?>(nil), helperPeak = Mutex(0.0)
         // The helpers' numbers are known in test builds only (DEBUG); a release build reports 0 for them.
         #if DEBUG
-        let before = SceneDrawQueue.everyStarted.withLock { $0.count }
+        let cache = data.appendingPathComponent("Cache", isDirectory: true)
         let helperSampler = Task.detached {
             while !Task.isCancelled {
-                let pids = SceneDrawQueue.everyStarted.withLock { Array($0.dropFirst(before)) }
+                let pids = SceneDrawQueue.started(drawingInto: cache)
                 let sum = pids.compactMap { ProcStats.footprint($0) }.reduce(0, +)
                 helperPeak.withLock { $0 = max($0, Double(sum) / 1_048_576) }
                 try? await Task.sleep(for: .milliseconds(200))

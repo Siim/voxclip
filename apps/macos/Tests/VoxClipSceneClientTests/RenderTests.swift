@@ -60,9 +60,10 @@ import Testing
         await s.close()
     }
 
-    /// The check catches broken pages: drawing 50 ms after seek resolves gives stale frames; drawing in
-    /// requestAnimationFrame never draws offscreen.
-    @Test(arguments: ["50", "raf"]) func latePagesAreCaught(late: String) async throws {
+    /// The check catches broken pages: drawing a second after seek resolves gives stale frames; drawing in
+    /// requestAnimationFrame never draws offscreen. A second, not 50 ms: a hosted runner once took longer than that to take
+    /// its picture, and the page had caught up.
+    @Test(arguments: ["1000", "raf"]) func latePagesAreCaught(late: String) async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("stamp"), width: 1080, height: 1920, frameCount: 4096,
                                                       sceneJSON: Fixture.json(["late": late]), layers: [.front]), helper: Fixture.helper)
         var stale = 0

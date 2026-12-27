@@ -91,6 +91,28 @@ struct CLIProcessRunnerTests {
         #expect(result.stdout == Data("done".utf8))
     }
 
+    /// The lead's step 4: a run that writes graphics gets 45 minutes plus the time the app spends checking, so the CLI's
+    /// deadline moves with the run's clock. The clock reads a minute past a ten-second deadline after the start; without the
+    /// run's extra time that is a time-out, with it the CLI finishes.
+    @Test(arguments: [false, true])
+    func theRunClockMovesTheDeadline(extended: Bool) async throws {
+        let directory = try CLITestDirectory()
+        let script = try cliNativeScript("/bin/sleep 1\nprintf done", in: directory.url)
+        let reads = Mutex(0)
+        let runner = FoundationProcessRunner(now: {
+            reads.withLock { $0 += 1; return $0 } > 1 ? .now + .seconds(60) : .now
+        })
+        var request = ProcessRequest(executable: script, arguments: [], workingDirectory: directory.url, environment: [:],
+                                     timeout: .seconds(10))
+        if extended { request.runClock = LLMRunClock { .seconds(3600) } }
+        if extended {
+            let result = try await runner.run(request)
+            #expect(result.stdout == Data("done".utf8))
+        } else {
+            await #expect(throws: LLMError.timeout) { try await runner.run(request) }
+        }
+    }
+
     @Test func termRespectingChildStopsPromptly() async throws {
         let directory = try CLITestDirectory()
         let script = try cliNativeScript("echo ready > ready\nexec /bin/sleep 30", in: directory.url)

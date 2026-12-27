@@ -9,6 +9,8 @@ public struct SceneCheckFinding: Sendable, Codable, Equatable {
     public var code: String
     public var message: String
     public var frame: Int?
+    /// The scene.json value an `unusedValue` finding is about, as its path ("colors.accent", "beats[0].text").
+    public var path: String? = nil
 }
 
 public struct SceneCheckReport: Sendable, Codable {
@@ -17,6 +19,9 @@ public struct SceneCheckReport: Sendable, Codable {
     public var framesChecked: [Int] = []
     public var valuesChecked = 0
     public var valuesTotal = 0
+    /// The biggest text shown at each checked frame, in pixels high (its font size times its scale), for the note on small
+    /// type; text drawn on a canvas or in SVG isn't in it.
+    public var biggestText: [Int: Double]?
     /// False when the check was stopped, or the scene failed before every planned step ran.
     public var complete = false
     public var stoppedBecause: String?
@@ -56,6 +61,10 @@ public struct SceneCheckOptions: Sendable {
     public var minTextFraction = 0.025
     /// Pause before the second capture of a frame (0 to 2000 ms); a page that draws later than `seek` shows up as a difference.
     public var settleMs = 300
+    /// The frames to check in place of the spread ones (an edit that changed only some beats); nil: spread them. At most
+    /// `maxFrames` are checked.
+    public var frames: [Int]?
+    public static let maxFrames = 48
     public init() {}
 
     var valid: SceneCheckOptions {
@@ -64,6 +73,7 @@ public struct SceneCheckOptions: Sendable {
         o.maxValues = max(0, min(40, maxValues))
         o.minTextFraction = minTextFraction.isFinite ? max(0, min(0.2, minTextFraction)) : 0.025
         o.settleMs = max(0, min(2000, settleMs))
+        o.frames = frames.map { Array($0.prefix(Self.maxFrames)) }
         return o
     }
 }
@@ -72,6 +82,16 @@ public struct SceneCheckOptions: Sendable {
 public enum SceneChecker {
     static let magenta = "#ff00ff"
     static func q(_ s: String) -> String { PageText.quote(s) }
+
+    /// A file the page asked for as its path in the scene's folder: `scene://<random host>/logo.png` is "logo.png", since the
+    /// host is new each time and means nothing to the page's author. Any other address stays as it was.
+    static func folderPath(_ address: String) -> String {
+        guard address.hasPrefix("scene://") else { return address }
+        let rest = address.dropFirst("scene://".count)
+        guard let slash = rest.firstIndex(of: "/") else { return "" }
+        let path = String(rest[rest.index(after: slash)...])
+        return path.removingPercentEncoding ?? path
+    }
 
     public static func check(_ spec: SceneSpec, helper: URL, options: SceneCheckOptions = SceneCheckOptions(),
                              limits: SceneLimits = .standard) async -> SceneCheckReport {
@@ -84,8 +104,10 @@ public enum SceneChecker {
     }
 
     private static func run(_ spec: SceneSpec, helper: URL, options: SceneCheckOptions, limits: SceneLimits, into r: inout SceneCheckReport) async {
-        func add(_ s: SceneCheckFinding.Severity, _ code: String, _ msg: String, frame: Int? = nil) {
-            if !r.findings.contains(where: { $0.code == code && $0.message == msg }) { r.findings.append(SceneCheckFinding(severity: s, code: code, message: msg, frame: frame)) }
+        func add(_ s: SceneCheckFinding.Severity, _ code: String, _ msg: String, frame: Int? = nil, path: String? = nil) {
+            if !r.findings.contains(where: { $0.code == code && $0.message == msg }) {
+                r.findings.append(SceneCheckFinding(severity: s, code: code, message: msg, frame: frame, path: path))
+            }
         }
         func stop(_ why: String) { r.stoppedBecause = r.stoppedBecause ?? why }
 
@@ -116,7 +138,8 @@ public enum SceneChecker {
         }
 
         let W = spec.width, H = spec.height, layers = spec.layers
-        let frames = sampleFrames(spec: spec, data: data, count: options.sampleFrames)
+        let given = options.frames.map { Array(Set($0.filter { (0..<spec.frameCount).contains($0) })).sorted() }
+        let frames = given.flatMap { $0.isEmpty ? nil : $0 } ?? sampleFrames(spec: spec, data: data, count: options.sampleFrames)
         var base: [Int: [UInt64]] = [:]     // per-layer fingerprints of view 0
         var seekMs: [Double] = []
         var drawn = Set<SceneLayer>(), opaque = Set<SceneLayer>()
@@ -166,6 +189,7 @@ public enum SceneChecker {
                 if probe.truncated { add(.warning, "probeIncomplete", "At frame \(n) the page has too many elements to measure; its text and layers were not checked there.", frame: n) }
                 for (f, subject) in measured(probe.dom, frame: n, width: W, height: H, minPx: options.minTextFraction * Double(min(W, H)))
                 where named.insert(subject).inserted { add(f.severity, f.code, f.message, frame: f.frame) }
+                if let biggest = Self.biggestText(probe.dom, width: W, height: H) { r.biggestText = (r.biggestText ?? [:]).merging([n: biggest]) { $1 } }
                 let stats = try await session.render(frame: n, capture: .layers(layers), view: 0, preview: false) { p in
                     p.map { (alphaStats($0, count: W * H), PixelOps.fingerprint($0, count: W * H * 4)) }
                 }.0
@@ -181,8 +205,8 @@ public enum SceneChecker {
                 if (probe.dom["running"] as? Int ?? 0) > 0 {
                     add(.error, "forbidden.cssAnimation", "At frame \(n), CSS animations or transitions are running. They follow the clock, not the frame number; compute every value from the frame in seek(frame).", frame: n)
                 }
-                if let c = probe.counters { mergeCounters(c, add: add) }
-                for u in probe.refused { add(.error, "missingFile", "The page asked for \(q(u.replacingOccurrences(of: "scene://", with: ""))), which is not a file in the scene folder.") }
+                if let c = probe.counters { mergeCounters(c) { add($0, $1, $2, frame: $3) } }
+                for u in probe.refused { add(.error, "missingFile", "The page asked for \(q(Self.folderPath(u))), which is not a file in the scene folder.") }
                 for d in probe.denied { add(.error, "navigation", "The page tried to leave or open something: \(q(d)).") }
                 for v in (probe.dom["violations"] as? [String] ?? []) { add(.error, "blocked", "The page tried to load something that isn't allowed (\(q(v))). A scene can only use files in its own folder.") }
                 r.framesChecked.append(n)
@@ -227,7 +251,7 @@ public enum SceneChecker {
                     r.valuesChecked += 1
                     trying = nil
                     if !differs {
-                        add(.error, "unusedValue", "Changing \(q(leaf.path)) in scene.json (\(leaf.display)) made no difference in frames \(candidates.map(String.init).joined(separator: ", ")). If the page should use it, read it from init(data).")
+                        add(.error, "unusedValue", "Changing \(q(leaf.path)) in scene.json (\(leaf.display)) made no difference in frames \(candidates.map(String.init).joined(separator: ", ")). If the page should use it, read it from init(data).", path: leaf.path)
                     }
                 }
             }
@@ -343,6 +367,15 @@ public enum SceneChecker {
     }
 
     /// Findings from one probe: text size and edges, media, blend modes, fonts. No page text in a format string.
+    /// The biggest text a frame shows inside the frame: its font size times its scale; nil when it shows none.
+    static func biggestText(_ dom: [String: Any], width W: Int, height H: Int) -> Double? {
+        (dom["texts"] as? [[String: Any]] ?? []).compactMap { t -> Double? in
+            let x0 = t["x0"] as? Double ?? 0, y0 = t["y0"] as? Double ?? 0, x1 = t["x1"] as? Double ?? 0, y1 = t["y1"] as? Double ?? 0
+            guard x1 > 0, y1 > 0, x0 < Double(W), y0 < Double(H), let px = t["px"] as? Double, px > 0 else { return nil }
+            return px
+        }.max()
+    }
+
     static func geometry(_ dom: [String: Any], frame n: Int, width W: Int, height H: Int, minPx: Double) -> [SceneCheckFinding] {
         measured(dom, frame: n, width: W, height: H, minPx: minPx).map(\.finding)
     }
@@ -398,13 +431,16 @@ public enum SceneChecker {
         return f <= 0 ? 0 : Int(f)
     }
 
-    /// The frames a beat is visible in (n / fps in start ..< end): its first, middle and last; nil if none.
+    /// The frames a beat is visible in (n / fps in start ..< end): its first, about 0.1 s in, middle, about 0.1 s before its
+    /// end, and last; nil if none.
     static func beatFrames(start s: Double, end e: Double, fps: Double, last: Int) -> [Int]? {
         guard s.isFinite, e.isFinite, e > s, let a = frameAt(s, fps: fps, last: last) else { return nil }
         let endFrame = (e * fps - 1e-6).rounded(.up) - 1     // the last frame whose time is before e
         guard !endFrame.isNaN, endFrame >= Double(a) else { return nil }
         let b = endFrame >= Double(last) ? last : Int(endFrame)
-        return Array(Set([a, a + (b - a) / 2, b])).sorted()
+        // Also about 0.1 s inside each end, where a short movement (a landing, a leaving) still runs: its length counts.
+        let inset = Int((0.1 * fps).rounded())
+        return Array(Set([a, min(b, a + inset), a + (b - a) / 2, max(a, b - inset), b])).sorted()
     }
 
     /// Frames spread over the scene, plus up to 8 frames from the beats (their middles).

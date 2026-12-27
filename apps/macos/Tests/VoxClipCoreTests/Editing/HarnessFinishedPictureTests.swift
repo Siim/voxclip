@@ -21,7 +21,10 @@ import Testing
         let calls = Mutex<[(clip: String, times: [Double])]>([])
         let contextDemo: Set<Int>
         let failure: (any Error & Sendable)?
-        init(contextDemo: Set<Int> = [], failure: (any Error & Sendable)? = nil) { self.contextDemo = contextDemo; self.failure = failure }
+        let greyCards: Set<Int>
+        init(contextDemo: Set<Int> = [], failure: (any Error & Sendable)? = nil, greyCards: Set<Int> = []) {
+            self.contextDemo = contextDemo; self.failure = failure; self.greyCards = greyCards
+        }
         /// The projects it was given to draw.
         let projects = Mutex<[Project]>([])
         var draw: HarnessFinishedDraw {
@@ -30,7 +33,8 @@ import Testing
                 projects.withLock { $0.append(project) }
                 if let failure { throw failure }
                 return times.enumerated().map { index, time in
-                    .init(renderedSeconds: time.seconds, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsPrivatePicture: contextDemo.contains(index))
+                    .init(renderedSeconds: time.seconds, jpeg: Data("frame \(index)".utf8).base64EncodedString(), showsPrivatePicture: contextDemo.contains(index),
+                          greyCards: greyCards.contains(index))
                 }
             }
         }
@@ -160,6 +164,18 @@ import Testing
         #expect(result.images.map(\.requested) == [9])
         #expect(result.fields["frames"]?.aiArray.map { $0[ai: "shown"] } == [.bool(false), .null])
         #expect(result.fields["notShown"] == .string("The creator's own picture, or a recording the chat can't read, is on screen at 8, so that frame isn't shown."))
+    }
+
+    /// The lead's step 4: a look at graphics that show the creator's own pictures shows them as grey cards of the same
+    /// size, and the answer says so once, so the model judges the layout and doesn't call the card a missing picture.
+    @Test func greyCardsAreSaidOnce() async throws {
+        let (project, vector) = try Self.speedProject()
+        let arguments: [String: JSONValue] = ["times": .array([.number(8), .number(9)]), "picture": .string("finished"), "clipId": .string(vector.clipId)]
+        let carded = try await Self.call(arguments, project: project, host: Host(greyCards: [1]))
+        #expect(carded.images.map(\.requested) == [8, 9])
+        #expect(carded.fields["greyCards"] == .string("The creator's own pictures in the graphics show as plain grey cards of the same size: judge the layout, not the picture."))
+        let plain = try await Self.call(arguments, project: project, host: Host())
+        #expect(plain.fields["greyCards"] == nil)
     }
 
     // MARK: The command line's staged proposal

@@ -368,6 +368,13 @@ public sealed partial class AgentChatSession
         var proposalHandled = false;
         try
         {
+            // Scene plan package 5: Windows lists no scene or music tool. While the switch is on, a call to one is checked as on
+            // the Mac and hears that graphics need the Mac app; off, it is an unknown tool, as before.
+            if (scenes && SceneToolArguments.Names.Contains(call.Tool))
+            {
+                SceneToolArguments.Check(call.Tool, JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject));
+                throw new HarnessException(SceneToolArguments.NeedsMacText);
+            }
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
