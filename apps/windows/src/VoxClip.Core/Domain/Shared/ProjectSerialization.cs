@@ -41,7 +41,8 @@ public static class ProjectSerialization
                     { Transcript = Normalize(source.Transcript) }).ToArray() },
                 Edits = project.Edits with {
                     Corrections = project.Edits.Corrections.ToDictionary(pair => pair.Key, pair => EditingAlgorithms.Nfc(pair.Value), StringComparer.Ordinal)
-                }
+                },
+                ClipEffects = VoxClip.Core.Domain.Effects.ClipEffects.ShortenedTitles(project.ClipEffects)
             };
             Validate(project);
             return project;

@@ -94,6 +94,21 @@ class V11FieldsSchemaTests(unittest.TestCase):
                     parent[key] = copy.deepcopy(value)
                 self.assertFalse(list(self.validator.iter_errors(project)))
 
+    def test_shortened_legacy_titles_are_inside_the_schema(self):
+        # What both readers save after shortening an older file's long bundled title (review of 6c, finding 2).
+        for case in CASES["legacyTitles"]["cases"]:
+            with self.subTest(case=case["name"]):
+                project = golden()
+                for pointer in case["remove"]:
+                    parent, key = locate(project, pointer)
+                    del parent[key]
+                for pointer, value in case["set"].items():
+                    parent, key = locate(project, pointer)
+                    parent[key] = copy.deepcopy(value)
+                parent, key = locate(project, "/clipEffects/0/sound/title")
+                parent[key] = case["title"]
+                self.assertFalse(list(self.validator.iter_errors(project)))
+
     def test_the_heaviest_variant_is_inside_the_schema(self):
         heaviest = CASES["heaviestVariant"]
         project = golden()

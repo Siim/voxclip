@@ -118,7 +118,9 @@ enum EffectAudio {
         // A sound VoxClip makes (package 6c) is made in memory from its settings, once per setting and off the caller's
         // actor, and from then on is a file's samples: placed, cut, faded and at its gain the same way. Its default peak
         // sits under a voice at −20 dBFS; a voice the music bed measured moves it by the difference (no other measuring).
-        let made = try await make(Set(input.audio.compactMap { $0.kind == .sound ? $0.sound?.builtIn : nil }))
+        // Only sounds that start inside the output are made (review of 6c): one past the end costs nothing.
+        let playing = input.audio.filter { $0.kind == .sound && Int((mapTime($0.start) * rate).rounded()) < outputFrames }
+        let made = try await make(Set(playing.compactMap { $0.sound?.builtIn }))
         let follow = speechDb.flatMap { SoundBed.speechRange.contains($0) ? $0 - SoundBed.referenceSpeechDb : nil } ?? 0
         var sounds: [(start: Int, samples: [Float], gain: Float, shape: ItemShape?, length: Double)] = []
         for effect in input.audio where effect.kind == .sound {

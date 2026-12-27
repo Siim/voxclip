@@ -167,6 +167,41 @@ import VoxClipCore
         #expect(plain.effectsTrack == nil && plain.effectsLease == nil)
     }
 
+    /// A real file (review of 6c): the six with the voice muted, in an MP4 exported with loudness off and decoded. AAC is
+    /// lossy, so over each sound's own span the decoded samples must correlate with the preview's mix at zero lag, 0.9 or
+    /// more (the review measured 0.912 for the 10 ms tick and 0.993 to 1.000 for the rest), and better than at any shift
+    /// within ±2 ms.
+    @Test func theSixInADecodedMP4MatchThePreview() async throws {
+        let directory = try Self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await NativeMediaFixtures.shared.file()
+        var request = EffectRenderTests.request(source, effects: Self.six)
+        request.clipControls = ProjectClipControls(clipId: "c", muteSource: true)
+        let graph = try await CompositionBuilder(scratchRoot: directory).build(request)
+        let preview = try await EffectRenderTests.interleavedMix(graph.composition, tracks: graph.mixedAudioTracks, mix: graph.audioMix)
+        let movie = directory.appendingPathComponent("six.mp4")
+        _ = try await AVExporter(cleanupRegistry: directory.appendingPathComponent("Scratch"))
+            .export(ExportJob(render: request, outputURL: movie, loudness: .off)) { _ in }
+        let decoded = try await MusicBedTests.decodedAudio(movie)
+        for effect in Self.six {
+            let first = Int((effect.start * Self.rate).rounded()), count = Int(((effect.sound?.durationSeconds ?? 0) * Self.rate).rounded())
+            func correlation(_ lag: Int) -> Double {
+                var both = 0.0, previewEnergy = 0.0, decodedEnergy = 0.0
+                for frame in first..<(first + count) {
+                    for channel in 0..<2 {
+                        let index = 2 * (frame + lag) + channel
+                        let p = Double(preview[2 * frame + channel]), d = index >= 0 && index < decoded.count ? Double(decoded[index]) : 0
+                        both += p * d; previewEnergy += p * p; decodedEnergy += d * d
+                    }
+                }
+                return both / max(1e-12, (previewEnergy * decodedEnergy).squareRoot())
+            }
+            let atZero = correlation(0)
+            let best = (-96...96).max { correlation($0) < correlation($1) } ?? 0
+            #expect(atZero >= 0.9 && best == 0, "\(effect.id): \(atZero) at zero lag, best lag \(best)")
+        }
+    }
+
     // MARK: Cost
 
     /// What making a sound costs a preview (decision 4), measured: a 30 s riser made alone (the recipe's longest; a
@@ -223,6 +258,24 @@ extension GeneratedSoundTests {
         let log = made.withLock { $0 }
         #expect(log.map(\.kind).sorted() == ["chime", "pop"], "\(log)")
         #expect(!log.contains { $0.onMain }, "made on the main actor: \(log)")
+    }
+
+    /// What the hook below saw (a class: a closure kept past the test never holds a local Mutex).
+    final class Made: Sendable { let kinds = Mutex<[String]>([]) }
+
+    /// Sounds past the end cost nothing (review of 6c): a sound that starts after the output is left out before any is
+    /// made; the one inside is made and mixed as before.
+    @Test func aSoundAfterTheEndIsNeverMade() async throws {
+        let root = try Self.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try await NativeMediaFixtures.shared.file()
+        let effects = [Self.generated("fx-in", .pop, at: 0.5, seconds: 0.1), Self.generated("fx-after", .chime, at: 2.5, seconds: 1)]
+        let made = Made()
+        EffectAudio.making.withLock { $0 = { settings in made.kinds.withLock { $0.append(settings.kind.rawValue) } } }
+        defer { EffectAudio.making.withLock { $0 = nil } }
+        let graph = try await CompositionBuilder(scratchRoot: root).build(EffectRenderTests.request(source, effects: effects))
+        #expect(made.kinds.withLock { $0 } == ["pop"])
+        #expect(graph.effectsLease != nil)
     }
 
     /// Stop while the sounds are made: the build ends with `CancellationError` and leaves no effects track behind.

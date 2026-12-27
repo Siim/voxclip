@@ -159,11 +159,30 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
                                  pitchSemitones: settings.pitchSemitones, pan: settings.pan, peakDb: settings.peakDb, variation: settings.variation)
         }
         private enum CodingKeys: String, CodingKey { case source, id, file, sha256, durationSeconds, title, creator, license, attribution, sourceUrl, kind, settings }
+        /// The most Unicode scalars a sound's title has.
+        public static let maximumTitleScalars = 200
+
+        /// `title` cut after its last whole character within `maximumTitleScalars` scalars (at a scalar only when its first
+        /// character alone is longer), as Windows cuts it.
+        static func shortenedTitle(_ title: String) -> String {
+            guard title.unicodeScalars.count > maximumTitleScalars else { return title }
+            var kept = "", scalars = 0
+            for character in title {
+                scalars += character.unicodeScalars.count
+                guard scalars <= maximumTitleScalars else { break }
+                kept.append(character)
+            }
+            return kept.isEmpty ? String(String.UnicodeScalarView(title.unicodeScalars.prefix(maximumTitleScalars))) : kept
+        }
+
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             source = try values.decode(Source.self, forKey: .source)
             durationSeconds = try values.decode(Double.self, forKey: .durationSeconds)
             title = try values.decode(String.self, forKey: .title)
+            // An older file's bundled or library title over the limit is shortened while reading, so the project still opens
+            // (review of 6c, finding 2); a sound VoxClip makes keeps the strict rule.
+            if source != .generated { title = Self.shortenedTitle(title) }
             license = try values.decode(String.self, forKey: .license)
             switch source {
             case .bundled: id = try values.decode(String.self, forKey: .id)
@@ -505,7 +524,7 @@ public enum ClipEffects {
             }
             try require(effect.gainPoints.map(ItemShape.validGainPoints) ?? true, "gain points")
             // Unicode scalars, as Windows counts its runes and the schema its characters: letters and UTF-16 units differ.
-            try require(!sound.title.isEmpty && sound.title.unicodeScalars.count <= 200, "sound title")
+            try require(!sound.title.isEmpty && sound.title.unicodeScalars.count <= ClipEffect.Sound.maximumTitleScalars, "sound title")
             switch sound.source {
             case .bundled:
                 try require(sound.id.map(ClipEffect.bundledSoundIDs.contains) == true && sound.license == "cc0", "bundled sound")

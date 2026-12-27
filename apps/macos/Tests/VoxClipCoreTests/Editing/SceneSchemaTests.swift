@@ -107,6 +107,26 @@ import Testing
         }
     }
 
+    /// An old project never fails to open over a title (review of 6c, finding 2): a bundled sound's title over 200 Unicode
+    /// scalars is shortened while reading, at a whole character, saved so and read back the same. Scalars are compared,
+    /// not Strings (Swift's == takes a decomposed é for a composed one).
+    @Test func aLongLegacySoundTitleIsShortenedWhileReading() throws {
+        let all = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/scenes/v11-cases.json")) as? [String: Any])
+        let cases = try #require((all["legacyTitles"] as? [String: Any])?["cases"] as? [[String: Any]])
+        #expect(cases.count == 2)
+        for vector in cases {
+            let name = "\(vector["name"] ?? "")", title = try #require(vector["title"] as? String)
+            var document: Any = try Self.golden()
+            for path in vector["remove"] as? [String] ?? [] { document = Self.editing(document, Self.pointer(path), nil) }
+            for (path, value) in vector["set"] as? [String: Any] ?? [:] { document = Self.editing(document, Self.pointer(path), value) }
+            let read = try JSONProjectStore.decode(JSONSerialization.data(withJSONObject: document))
+            #expect(read.schemaVersion == 10, "\(name)")
+            #expect(Array(read.clipEffects.first?.sound?.title.unicodeScalars ?? .init()) == Array(title.unicodeScalars), "\(name)")
+            let again = try JSONProjectStore.decode(JSONProjectStore.encode(read))
+            #expect(Array(again.clipEffects.first?.sound?.title.unicodeScalars ?? .init()) == Array(title.unicodeScalars), "\(name)")
+        }
+    }
+
     /// One integer rule on both platforms: a whole variation is read however it is written. The replay above writes its
     /// edits through JSONSerialization, which writes 1.0 as 1, so this one edits the file's text.
     @Test func aWholeVariationIsReadHoweverItIsWritten() throws {

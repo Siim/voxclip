@@ -11255,8 +11255,11 @@ member VoxClip.Core.Domain.Effects.ClipEffects :: field private Identifier
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Positions
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private SoundFile
 member VoxClip.Core.Domain.Effects.ClipEffects :: field public MacOnlySoundsMessage
+member VoxClip.Core.Domain.Effects.ClipEffects :: field public MaximumSoundTitleScalars
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RectIsValid(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RegionIsValid(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ShortenedTitle(string)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ShortenedTitles(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal UsesTimelineEditFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ValidateWire(System.Text.Json.JsonElement,bool,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private .cctor()

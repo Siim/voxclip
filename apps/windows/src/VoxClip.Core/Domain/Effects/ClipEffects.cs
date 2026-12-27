@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
@@ -41,6 +42,52 @@ public static class ClipEffects
     {
         var withSounds = clipIds.Count(id => MacOnlySoundsNotice(project, id) is not null);
         return withSounds == 0 ? null : clipIds.Count == 1 ? MacOnlySoundsMessage : "Some of these clips have sounds that only the Mac app can make yet";
+    }
+
+    /// <summary>The most Unicode scalars a sound's title has.</summary>
+    public const int MaximumSoundTitleScalars = 200;
+
+    /// <summary><paramref name="effects"/> with each bundled or library sound's title over <see cref="MaximumSoundTitleScalars"/>
+    /// shortened (<see cref="ShortenedTitle"/>), as the Mac reads it (review of 6c, finding 2): an older project never fails to
+    /// open over a title. A sound VoxClip makes keeps the strict rule; every other entry stays the JSON it was.</summary>
+    internal static IReadOnlyList<JsonElement> ShortenedTitles(IReadOnlyList<JsonElement> effects)
+    {
+        JsonElement[]? result = null;
+        for (var index = 0; index < effects.Count; index++)
+        {
+            var effect = effects[index];
+            if (effect.ValueKind != JsonValueKind.Object || !effect.TryGetProperty("sound", out var sound) || sound.ValueKind != JsonValueKind.Object ||
+                !sound.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.String || source.GetString() == "generated" ||
+                !sound.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String) continue;
+            var text = title.GetString()!;
+            var shortened = ShortenedTitle(text);
+            if (string.Equals(shortened, text, StringComparison.Ordinal)) continue;
+            var node = JsonNode.Parse(effect.GetRawText())!;
+            node["sound"]!["title"] = shortened;
+            result ??= effects.ToArray();
+            using var document = JsonDocument.Parse(node.ToJsonString());
+            result[index] = document.RootElement.Clone();
+        }
+        return result ?? effects;
+    }
+
+    /// <summary><paramref name="title"/> cut after its last whole character (text element) within
+    /// <see cref="MaximumSoundTitleScalars"/> scalars, at a scalar only when its first character alone is longer.</summary>
+    internal static string ShortenedTitle(string title)
+    {
+        if (title.EnumerateRunes().Count() <= MaximumSoundTitleScalars) return title;
+        var kept = new StringBuilder();
+        var scalars = 0;
+        var elements = StringInfo.GetTextElementEnumerator(title);
+        while (elements.MoveNext())
+        {
+            var element = (string)elements.Current;
+            scalars += element.EnumerateRunes().Count();
+            if (scalars > MaximumSoundTitleScalars) break;
+            kept.Append(element);
+        }
+        if (kept.Length == 0) foreach (var rune in title.EnumerateRunes().Take(MaximumSoundTitleScalars)) kept.Append(rune.ToString());
+        return kept.ToString();
     }
 
     /// <summary>The sounds the Mac makes from their settings (schema v11), with the lengths each kind can have. Windows keeps
@@ -265,7 +312,7 @@ public static class ClipEffects
             var title = sound.GetProperty("title").GetString()!;
             var license = sound.GetProperty("license").GetString();
             // Unicode scalars, as the Mac counts them: a letter outside the BMP is one, not two UTF-16 units.
-            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.EnumerateRunes().Count() is >= 1 and <= 200);
+            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.EnumerateRunes().Count() is >= 1 and <= MaximumSoundTitleScalars);
             var length = end - start;
             if (timelineEdits)
             {

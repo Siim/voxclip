@@ -62,7 +62,7 @@ struct SoundRemove: AsyncParsableCommand {
 enum CLISound {
     static func add(_ options: SoundAdd) async throws -> (JSONValue, String) {
         let url = URL(fileURLWithPath: options.project).standardizedFileURL
-        let project = try await JSONProjectStore().load(from: url)
+        let (project, loaded) = try await CLIProjectFile.load(url)
         let clip = try CLIScene.clip(options.clip, in: project)
         guard let kind = ClipEffect.Sound.Kind(rawValue: options.kind), let recipe = BuiltInSound(rawValue: options.kind) else {
             throw ValidationError("--kind is hit, riser, whoosh, tick, pop or chime.")
@@ -98,7 +98,7 @@ enum CLISound {
         let changed: Project
         do { changed = try ClipEffects.adding([effect], to: project) }
         catch let error as ClipEffectError { throw ValidationError(error.localizedDescription) }
-        try await JSONProjectStore().save(changed, to: url)
+        try await CLIProjectFile.save(changed, to: url, loaded: loaded)
         let line = "Added \(id) to clip \(clip.id): a \(seconds(length)) s \(kind.rawValue) that \(options.align == "start" ? "starts" : "ends") where "
             + "\(word.id) starts, \(seconds(at)) s into the clip."
         return (CLIWorkflow.success("sound add", fields: ["clipId": .string(clip.id), "effectId": .string(id), "kind": .string(kind.rawValue),
@@ -108,7 +108,7 @@ enum CLISound {
 
     static func remove(_ options: SoundRemove) async throws -> (JSONValue, String) {
         let url = URL(fileURLWithPath: options.project).standardizedFileURL
-        let project = try await JSONProjectStore().load(from: url)
+        let (project, loaded) = try await CLIProjectFile.load(url)
         let clip = try CLIScene.clip(options.clip, in: project)
         guard project.clipEffects.contains(where: { $0.id == options.id && $0.kind == .sound && $0.clipId == clip.id }) else {
             throw ValidationError("Clip \(clip.id) has no sound \(options.id).")
@@ -116,7 +116,7 @@ enum CLISound {
         let changed: Project
         do { changed = try ClipEffects.removing([options.id], from: project) }
         catch let error as ClipEffectError { throw ValidationError(error.localizedDescription) }
-        try await JSONProjectStore().save(changed, to: url)
+        try await CLIProjectFile.save(changed, to: url, loaded: loaded)
         return (CLIWorkflow.success("sound remove", fields: ["clipId": .string(clip.id), "effectId": .string(options.id)]),
                 "Removed \(options.id) from clip \(clip.id).")
     }
