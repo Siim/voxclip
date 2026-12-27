@@ -41,7 +41,8 @@ extension HeavyMediaTests {
 
         @Test func masksMatchTheKnownAnswer() async throws {
             let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-            let masks = try await open(video)
+            // The masks made once per process (the same code and method): this checks them, not the making.
+            let masks = try await open(video, folder: try await PersonMaskFixtures.shared.copiedMasks(of: video))
             let summary = try await masks.prepare([range(0, 4)])
             #expect(summary.isComplete)
             #expect(masks.facts.maskSize == portrait && masks.facts.pictures == 120)

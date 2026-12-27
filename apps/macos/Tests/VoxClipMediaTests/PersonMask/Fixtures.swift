@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import PersonMaskTestSupport
 import VoxClipCore
+@testable import VoxClipMedia
 
 /// Test videos made from two approved generated photos (never the owner's footage), each made once per test run.
 actor PersonMaskFixtures {
@@ -62,6 +63,40 @@ actor PersonMaskFixtures {
         let url = folder.appendingPathComponent("masks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    // Masks made once per process, by video and key. Never handed out: tests get copies.
+    private var made: [String: Task<URL, any Error>] = [:]
+
+    /// All of `video`'s masks, made once per test process with the standard method under `key`, in a folder no test
+    /// opens. A mask depends only on its picture (`theSameFrameGivesTheSameMask`), so a copy holds the bytes a test
+    /// would make itself.
+    private func madeMasks(_ video: Video, key: String) async throws -> URL {
+        let name = video.url.deletingPathExtension().lastPathComponent + "-" + MaskStore.folderName(key)
+        if let task = made[name] { return try await task.value }
+        let target = folder.appendingPathComponent("made-\(name)", isDirectory: true)
+        let task = Task {
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            let masks = try await PersonMasks.open(recording: video.url, contentKey: key, folder: target, visionLanes: 2, shared: false)
+            guard try await masks.prepare([masks.facts.timeRange]).isComplete else { throw TestSceneError("\(name): shared masks incomplete") }
+            return target
+        }
+        made[name] = task
+        return try await task.value
+    }
+
+    /// A folder of the test's own holding a copy of `video`'s masks under `key`: every file, or only file numbers in
+    /// `files` (file n holds pictures 30n…30n+29). Whatever the test does to it, no other test sees.
+    func copiedMasks(of video: Video, key: String = "recording-1", files: Set<Int>? = nil) async throws -> URL {
+        let own = folder.appendingPathComponent("masks-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: try await madeMasks(video, key: key), to: own)
+        if let files {
+            let all = FileManager.default.enumerator(at: own, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+            for file in all where file.pathExtension == "vxpm" && !files.contains(Int(file.deletingPathExtension().lastPathComponent) ?? -1) {
+                try FileManager.default.removeItem(at: file)
+            }
+        }
+        return own
     }
 }
 
