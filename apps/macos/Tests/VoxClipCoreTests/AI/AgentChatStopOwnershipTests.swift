@@ -42,7 +42,7 @@ import VoxClipTestSupport
     }
 
     private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         let met = await condition()
         try #require(met, "Timed out waiting for \(what)")

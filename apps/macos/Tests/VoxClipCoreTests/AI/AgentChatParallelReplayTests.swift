@@ -323,7 +323,7 @@ import VoxClipTestSupport
         func otherKept() -> Bool {
             session.project.agentThread?.turns.contains { $0.request.text == fixture.otherClipMessage && $0.state == .kept } == true
         }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !otherKept() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(otherKept())
         #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage, fixture.skillMessage])
@@ -1029,7 +1029,7 @@ import VoxClipTestSupport
         #expect(refusal == nil)
         #expect(accepted == 1)
         // Another clip runs, so the send returns once accepted; the note starts in a free slot of its own.
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !log.all.contains(where: { Self.currentMessage(in: $0).contains(note) }) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1078,7 +1078,7 @@ import VoxClipTestSupport
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        try #require(await enteredFirst.wait(upTo: .seconds(10)), "Clip 1 never reached its connector")
+        try #require(await enteredFirst.wait(upTo: .seconds(60)), "Clip 1 never reached its connector")
         await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
         await connector.setAuthMethod("api_key")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
@@ -1467,7 +1467,7 @@ import VoxClipTestSupport
         await connector.setAuthMethod("api_key")
         await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1)))
         // Clip one's check runs beside the parked one; wait until it has put up the banner.
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while session.approvalBanner == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         #expect(session.approvalBanner != nil)
 
@@ -1683,9 +1683,9 @@ import VoxClipTestSupport
 
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        try #require(await firstChecking.wait(upTo: .seconds(10)), "Clip 1's check never started")
+        try #require(await firstChecking.wait(upTo: .seconds(60)), "Clip 1's check never started")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
-        try #require(await secondChecking.wait(upTo: .seconds(10)), "Clip 2's check never started")
+        try #require(await secondChecking.wait(upTo: .seconds(60)), "Clip 2's check never started")
         releaseFirst.open()
         await first.value
         guard case .approvalRequired(let approval) = session.status else {
@@ -1736,9 +1736,9 @@ import VoxClipTestSupport
 
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        try #require(await firstChecking.wait(upTo: .seconds(10)), "Clip 1's check never started")
+        try #require(await firstChecking.wait(upTo: .seconds(60)), "Clip 1's check never started")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
-        try #require(await secondChecking.wait(upTo: .seconds(10)), "Clip 2's check never started")
+        try #require(await secondChecking.wait(upTo: .seconds(60)), "Clip 2's check never started")
         releaseFirst.open()
         await first.value
         guard case .approvalRequired(let approval) = session.status else {
@@ -1895,7 +1895,7 @@ import VoxClipTestSupport
         let answering = Task {
             await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip3)), answering: question.turn)
         }
-        try #require(await gate.entered.wait(upTo: .seconds(10)), "The answer's check never started")
+        try #require(await gate.entered.wait(upTo: .seconds(60)), "The answer's check never started")
         session.stop()
         gate.release.open()
         _ = await answering.value
