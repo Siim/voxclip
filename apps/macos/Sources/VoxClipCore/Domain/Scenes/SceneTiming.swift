@@ -47,10 +47,7 @@ public enum SceneTiming {
         var placed: [Int: (start: Double, end: Double)?] = [:]
         func rendered(_ i: Int) -> (start: Double, end: Double)? {
             if let known = placed[i] { return known }
-            let word = words[i]
-            guard word.end > word.start, !cut.contains(word.id), plays(word, in: kept) else { return nil }
-            let start = timeline.mapTime(word.start), end = timeline.mapEndTime(word.end)
-            let result: (start: Double, end: Double)? = start != end ? (speed.rendered(start), speed.rendered(end)) : nil
+            let result = place(words[i], cut: cut, kept: kept, timeline: timeline, speed: speed)
             placed[i] = result
             return result
         }
@@ -74,6 +71,19 @@ public enum SceneTiming {
         let beats = beats(scene, words: words(of: project), cut: Set(project.edits.cutWordIds), timeline: timeline, speed: speed,
                           duration: speed.rendered(timeline.duration), fps: fps)
         return (beats, speed)
+    }
+
+    /// Where `word` plays on the clip's rendered time, or nil when it doesn't: the rule a beat's words follow. A sound placed
+    /// at a word (`voxclip-cli sound add`) follows it too.
+    public static func place(_ word: Word, cut: Set<String>, timeline: RenderTimeline, speed: ClipSpeedTiming) -> (start: Double, end: Double)? {
+        place(word, cut: cut, kept: merged(TimelinePieces(timeline).pieces.map(\.source)), timeline: timeline, speed: speed)
+    }
+
+    static func place(_ word: Word, cut: Set<String>, kept: [Range<Double>], timeline: RenderTimeline,
+                      speed: ClipSpeedTiming) -> (start: Double, end: Double)? {
+        guard word.end > word.start, !cut.contains(word.id), plays(word, in: kept) else { return nil }
+        let start = timeline.mapTime(word.start), end = timeline.mapEndTime(word.end)
+        return start != end ? (speed.rendered(start), speed.rendered(end)) : nil
     }
 
     /// Source ranges sorted and merged where they overlap or touch.

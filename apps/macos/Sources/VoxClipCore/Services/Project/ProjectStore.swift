@@ -33,8 +33,15 @@ public actor JSONProjectStore: ProjectStore {
     }
 
     public func loadReportingWarnings(from url: URL) async throws -> (Project, [String]) {
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch { throw VoxClipError.projectUnreadable("/: the project file could not be opened") }
+        return try await loadReportingWarnings(data)
+    }
+
+    /// `load(from:)` for bytes already read: the command line keeps them, to save only over the same bytes
+    /// (`saveSnapshot(_:to:overwrite:replacing:)`).
+    package func loadReportingWarnings(_ data: Data) async throws -> (Project, [String]) {
         do {
-            let data = try Data(contentsOf: url)
             let (project, warnings) = try Self.decodeReportingWarnings(data)
             loadWarnings = warnings
             for warning in warnings { await logger.write(LogEntry(level: .warn, category: "import", message: warning)) }
@@ -52,13 +59,21 @@ public actor JSONProjectStore: ProjectStore {
         try await saveSnapshot(project, to: url, overwrite: true)
     }
 
-    package func saveSnapshot(_ project: Project, to url: URL, overwrite: Bool) async throws -> Data {
+    /// What `saveSnapshot(_:to:overwrite:replacing:)` throws when the file no longer holds the bytes it was loaded from.
+    package struct ChangedMeanwhile: Error {}
+
+    /// `replacing`: the bytes the project was loaded from. The file is replaced only while it still holds them, compared
+    /// after the encoding and directly before the write, so a project saved elsewhere meanwhile, or removed, is never
+    /// overwritten. Two writers within those same few milliseconds are not told apart: there is no lock between
+    /// processes, and that is left.
+    package func saveSnapshot(_ project: Project, to url: URL, overwrite: Bool, replacing loaded: Data? = nil) async throws -> Data {
         var snapshot = Self.cleanReferences(project).project
         if let resolved = try? await resolveSource(for: snapshot, projectURL: url) { snapshot.media.source.absolutePath = resolved.path }
         snapshot.modifiedAt = Date()
         snapshot.savedBy = ProjectWriter(version: appVersion)
         snapshot.media.source.relativePath = Self.relativePath(source: URL(fileURLWithPath: snapshot.media.source.absolutePath, isDirectory: false), projectURL: url)
         let data = try Self.encodeForSave(snapshot)
+        if let loaded, (try? Data(contentsOf: url)) != loaded { throw ChangedMeanwhile() }
         do { try AtomicJSON.write(data, to: url, overwrite: overwrite) }
         catch let error as CocoaError where !overwrite && error.code == .fileWriteFileExists { throw error }
         catch { throw VoxClipError.projectUnreadable("Could not save project; existing edits are safe") }

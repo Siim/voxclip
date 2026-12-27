@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
@@ -27,14 +28,82 @@ public static class ClipEffects
     private static readonly string[] BundledSounds = ["whoosh", "pop", "ding"];
     private static readonly string[] GeneratedSettings = ["lengthSeconds", "brightness", "pitchSemitones", "pan", "peakDb", "variation"];
 
+    /// <summary>What Windows says about a clip whose render holds sounds the Mac makes from their settings (schema v11).</summary>
+    public const string MacOnlySoundsMessage = "This clip has sounds that only the Mac app can make yet";
+
+    /// <summary>What to say before exporting <paramref name="clipId"/> (null: the full video): <see cref="MacOnlySoundsMessage"/>
+    /// when its render holds a sound the Mac makes, otherwise null. The export goes on with them silent.</summary>
+    public static string? MacOnlySoundsNotice(Project project, string? clipId) =>
+        Rendered(project, clipId).Any(effect => effect.Kind == "sound" && effect.Sound?.Source == "generated") ? MacOnlySoundsMessage : null;
+
+    /// <summary>What to say before exporting <paramref name="clipIds"/>: <see cref="MacOnlySoundsMessage"/> for one target with
+    /// such sounds, a plural line when several targets include one, otherwise null.</summary>
+    public static string? MacOnlySoundsNoticeForTargets(Project project, IReadOnlyList<string?> clipIds)
+    {
+        var withSounds = clipIds.Count(id => MacOnlySoundsNotice(project, id) is not null);
+        return withSounds == 0 ? null : clipIds.Count == 1 ? MacOnlySoundsMessage : "Some of these clips have sounds that only the Mac app can make yet";
+    }
+
+    /// <summary>The most Unicode scalars a sound's title has.</summary>
+    public const int MaximumSoundTitleScalars = 200;
+
+    /// <summary><paramref name="effects"/> with each bundled or library sound's title over <see cref="MaximumSoundTitleScalars"/>
+    /// shortened (<see cref="ShortenedTitle"/>), as the Mac reads it (review of 6c, finding 2): an older project never fails to
+    /// open over a title. A sound VoxClip makes keeps the strict rule; every other entry stays the JSON it was.</summary>
+    internal static IReadOnlyList<JsonElement> ShortenedTitles(IReadOnlyList<JsonElement> effects)
+    {
+        JsonElement[]? result = null;
+        for (var index = 0; index < effects.Count; index++)
+        {
+            var effect = effects[index];
+            if (effect.ValueKind != JsonValueKind.Object || !effect.TryGetProperty("sound", out var sound) || sound.ValueKind != JsonValueKind.Object ||
+                !sound.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.String || source.GetString() == "generated" ||
+                !sound.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String) continue;
+            var text = title.GetString()!;
+            var shortened = ShortenedTitle(text);
+            if (string.Equals(shortened, text, StringComparison.Ordinal)) continue;
+            var node = JsonNode.Parse(effect.GetRawText())!;
+            node["sound"]!["title"] = shortened;
+            result ??= effects.ToArray();
+            using var document = JsonDocument.Parse(node.ToJsonString());
+            result[index] = document.RootElement.Clone();
+        }
+        return result ?? effects;
+    }
+
+    /// <summary><paramref name="title"/> cut after its last whole character (text element) within
+    /// <see cref="MaximumSoundTitleScalars"/> scalars, at a scalar only when its first character alone is longer.</summary>
+    internal static string ShortenedTitle(string title)
+    {
+        if (title.EnumerateRunes().Count() <= MaximumSoundTitleScalars) return title;
+        var kept = new StringBuilder();
+        var scalars = 0;
+        var elements = StringInfo.GetTextElementEnumerator(title);
+        while (elements.MoveNext())
+        {
+            var element = (string)elements.Current;
+            scalars += element.EnumerateRunes().Count();
+            if (scalars > MaximumSoundTitleScalars) break;
+            kept.Append(element);
+        }
+        if (kept.Length == 0) foreach (var rune in title.EnumerateRunes().Take(MaximumSoundTitleScalars)) kept.Append(rune.ToString());
+        return kept.ToString();
+    }
+
     /// <summary>The sounds the Mac makes from their settings (schema v11), with the lengths each kind can have. Windows keeps
-    /// them and renders them silent, as the Mac does until package 6c plays them.</summary>
+    /// them and renders them silent; the Mac makes them in every preview and export.</summary>
     public static (double Min, double Max)? GeneratedLengthRange(string? kind) => kind switch
     {
         "hit" => (0.3, 4), "riser" => (0.25, 30), "whoosh" => (0.15, 3), "tick" => (0.01, 0.15), "pop" => (0.05, 0.5), "chime" => (0.5, 6),
         _ => null
     };
     private static readonly string[] Positions = ["top", "center", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"];
+
+    /// <summary>A whole number however it is written (1, 1.0 or 1e0), as the Mac reads one; null for a fraction or a number past
+    /// the integers a double keeps.</summary>
+    private static long? WholeNumber(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) && Math.Floor(number) == number
+            && Math.Abs(number) <= 9_007_199_254_740_991 ? (long)number : null;
 
     /// <summary>The keys a kind writes besides id, clipId, kind, start and end; null for an unknown kind.</summary>
     public static string[]? KindKeys(string kind) => kind switch
@@ -156,7 +225,7 @@ public static class ClipEffects
                     var settings = sound.GetProperty("settings");
                     Object(settings, GeneratedSettings);
                     foreach (var key in GeneratedSettings) Number(settings.GetProperty(key));
-                    Require(settings.GetProperty("variation").TryGetInt64(out _));
+                    Require(WholeNumber(settings.GetProperty("variation")) is not null);
                 }
                 else if (!bundled)
                     foreach (var key in new[] { "creator", "attribution", "sourceUrl" })
@@ -242,13 +311,16 @@ public static class ClipEffects
             var duration = sound.GetProperty("durationSeconds").GetDouble();
             var title = sound.GetProperty("title").GetString()!;
             var license = sound.GetProperty("license").GetString();
-            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.Length is >= 1 and <= 200);
+            // Unicode scalars, as the Mac counts them: a letter outside the BMP is one, not two UTF-16 units.
+            Require(gain is >= -30 and <= 6 && duration is > 0 and <= 10 && title.EnumerateRunes().Count() is >= 1 and <= MaximumSoundTitleScalars);
             var length = end - start;
             if (timelineEdits)
             {
                 var offset = effect.TryGetProperty("mediaOffsetSeconds", out var mediaOffset) ? mediaOffset.GetDouble() : 0;
                 var tolerance = Math.Min(1e-9, Math.BitIncrement(end) - end);
-                Require(offset >= 0 && offset < duration && length >= 0.05 - tolerance && length <= duration - offset + tolerance);
+                // A sound VoxClip makes may be shorter than the shortest item: it lies in a 0.05 s item (package 6c).
+                var item = sound.GetProperty("source").GetString() == "generated" ? Math.Max(duration, 0.05) : duration;
+                Require(offset >= 0 && offset < duration && length >= 0.05 - tolerance && length <= item - offset + tolerance);
             }
             else Require(Math.Abs(length - duration) < 1e-6);
             if (sound.GetProperty("source").GetString() == "bundled")
@@ -261,7 +333,7 @@ public static class ClipEffects
                 Require(range is { } kindRange && seconds >= kindRange.Min && seconds <= kindRange.Max && duration == seconds && license == "cc0");
                 Require(settings.GetProperty("brightness").GetDouble() is >= 0 and <= 1 && settings.GetProperty("pitchSemitones").GetDouble() is >= -12 and <= 12 &&
                     settings.GetProperty("pan").GetDouble() is >= -1 and <= 1 && settings.GetProperty("peakDb").GetDouble() is >= -60 and <= -1 &&
-                    settings.GetProperty("variation").GetInt64() is >= 0 and <= int.MaxValue);
+                    WholeNumber(settings.GetProperty("variation")) is >= 0 and <= int.MaxValue);
             }
             else
             {

@@ -90,6 +90,59 @@ import Testing
         }
     }
 
+    /// Both readers read each accepted edit (a tick in the shortest timeline item, package 6c), and save it unchanged.
+    @Test func acceptedScenesAndSoundsAreRead() throws {
+        let all = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/scenes/v11-cases.json")) as? [String: Any])
+        let cases = try #require((all["accepted"] as? [String: Any])?["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for vector in cases {
+            var document: Any = try Self.golden()
+            for path in vector["remove"] as? [String] ?? [] { document = Self.editing(document, Self.pointer(path), nil) }
+            for (path, value) in vector["set"] as? [String: Any] ?? [:] { document = Self.editing(document, Self.pointer(path), value) }
+            let data = try JSONSerialization.data(withJSONObject: document)
+            #expect(throws: Never.self, "\(vector["name"] ?? "")") {
+                let read = try ProjectJSON.decode(data)
+                #expect(try ProjectJSON.decode(ProjectJSON.encode(read)) == read)
+            }
+        }
+    }
+
+    /// An old project never fails to open over a title (review of 6c, finding 2): a bundled sound's title over 200 Unicode
+    /// scalars is shortened while reading, at a whole character, saved so and read back the same. Scalars are compared,
+    /// not Strings (Swift's == takes a decomposed é for a composed one).
+    @Test func aLongLegacySoundTitleIsShortenedWhileReading() throws {
+        let all = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/scenes/v11-cases.json")) as? [String: Any])
+        let cases = try #require((all["legacyTitles"] as? [String: Any])?["cases"] as? [[String: Any]])
+        #expect(cases.count == 2)
+        for vector in cases {
+            let name = "\(vector["name"] ?? "")", title = try #require(vector["title"] as? String)
+            var document: Any = try Self.golden()
+            for path in vector["remove"] as? [String] ?? [] { document = Self.editing(document, Self.pointer(path), nil) }
+            for (path, value) in vector["set"] as? [String: Any] ?? [:] { document = Self.editing(document, Self.pointer(path), value) }
+            let read = try JSONProjectStore.decode(JSONSerialization.data(withJSONObject: document))
+            #expect(read.schemaVersion == 10, "\(name)")
+            #expect(Array(read.clipEffects.first?.sound?.title.unicodeScalars ?? .init()) == Array(title.unicodeScalars), "\(name)")
+            let again = try JSONProjectStore.decode(JSONProjectStore.encode(read))
+            #expect(Array(again.clipEffects.first?.sound?.title.unicodeScalars ?? .init()) == Array(title.unicodeScalars), "\(name)")
+        }
+    }
+
+    /// One integer rule on both platforms: a whole variation is read however it is written. The replay above writes its
+    /// edits through JSONSerialization, which writes 1.0 as 1, so this one edits the file's text.
+    @Test func aWholeVariationIsReadHoweverItIsWritten() throws {
+        let text = try #require(String(data: FixtureLoader.data("fixtures/scenes/v11-project.voxclip"), encoding: .utf8))
+        for (written, variation) in [("1.0", 1 as Int?), ("1e0", 1), ("1.5", nil)] {
+            let edited = text.replacingOccurrences(of: "\"variation\": 0", with: "\"variation\": \(written)")
+            #expect(edited != text)
+            if let variation {
+                let project = try ProjectJSON.decode(Data(edited.utf8))
+                #expect(project.clipEffects.first?.sound?.settings?.variation == variation, "\(written)")
+            } else {
+                #expect(throws: (any Error).self, "\(written)") { try ProjectJSON.decode(Data(edited.utf8)) }
+            }
+        }
+    }
+
     /// A variant weighs at most 262,144 (`ProjectScenes.weight`, UTF-8 bytes): the limit is read and saved, one more
     /// two-byte character is refused.
     @Test func theHeaviestVariantIsReadAndOneMoreCharacterIsNot() throws {
@@ -137,18 +190,18 @@ import Testing
         #expect(try ProjectJSON.decode(ProjectJSON.encode(project)).scenes.isEmpty)
     }
 
-    /// Until package 6c plays them, a generated sound has no file, renders silent and is listed as silent.
+    /// A generated sound has no file: the render makes it from its settings (package 6c).
     /// The project's sound kinds are the built-in sounds (music spec), with their lengths.
     @Test func generatedSoundKindsAreTheBuiltInSounds() {
         #expect(ClipEffect.Sound.Kind.allCases.map(\.rawValue) == BuiltInSound.allCases.map(\.rawValue))
         for kind in ClipEffect.Sound.Kind.allCases { #expect(kind.lengthRange == BuiltInSound(rawValue: kind.rawValue)?.lengthRange) }
     }
 
-    @Test func generatedSoundsRenderSilentAndSaySo() throws {
+    @Test func generatedSoundsNeedNoFile() throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/scenes/v11-project.voxclip"))
         let input = try #require(ClipEffectsRenderInput.resolve(project: project, clipID: "clip-main", dataRoot: FileManager.default.temporaryDirectory,
                                                                 shared: nil))
         #expect(input.soundURLs.isEmpty)
-        #expect(input.silentSounds.map(\.id) == ["fx-riser-1"])
+        #expect(input.audio.filter { $0.sound?.builtIn != nil }.map(\.id) == ["fx-riser-1"])
     }
 }

@@ -92,10 +92,11 @@ internal static class CliOperations
     {
         var timer = Stopwatch.StartNew();
         var prepared = await PrepareExportAsync(arguments, ct, openExport).ConfigureAwait(false);
-        // Said before the file is written, as the export window says it: the file has no graphics (scenes.md).
-        if (VoxClip.Core.Domain.Scenes.ProjectScenes.MacOnlyNotice(prepared.Project, (prepared.Target as ExportTarget.Clip)?.Id) is { } scenes
-            && !arguments.GetValue<bool>("--quiet"))
-            Console.Error.WriteLine(scenes + ".");
+        // Said before the file is written, as the export window says it: the file has no graphics (scenes.md) and the sounds
+        // the Mac makes are silent in it (editing §10.9).
+        if (!arguments.GetValue<bool>("--quiet"))
+            foreach (var note in VoxClip.Core.Domain.Scenes.ProjectScenes.MacOnlyNotes(prepared.Project, [(prepared.Target as ExportTarget.Clip)?.Id]))
+                Console.Error.WriteLine(note);
         var result = await WriteExportAsync(prepared, arguments, ct, prepareExport).ConfigureAwait(false);
         var fields = Node(result, CliDataJson.Default.ExportResult)!.AsObject();
         fields["captionStyle"] = prepared.Style; fields["aspect"] = prepared.AspectName; fields["elapsedSeconds"] = timer.Elapsed.TotalSeconds;

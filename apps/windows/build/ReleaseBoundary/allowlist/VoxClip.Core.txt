@@ -11216,6 +11216,7 @@ member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Creator(
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_DurationSeconds()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_File()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Id()
+member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_ItemSeconds()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Kind()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_License()
 member VoxClip.Core.Domain.Effects.ClipEffectSound :: method public get_Source()
@@ -11253,8 +11254,12 @@ member VoxClip.Core.Domain.Effects.ClipEffects :: field private GeneratedSetting
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Identifier
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Positions
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private SoundFile
+member VoxClip.Core.Domain.Effects.ClipEffects :: field public MacOnlySoundsMessage
+member VoxClip.Core.Domain.Effects.ClipEffects :: field public MaximumSoundTitleScalars
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RectIsValid(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RegionIsValid(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ShortenedTitle(string)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ShortenedTitles(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal UsesTimelineEditFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ValidateWire(System.Text.Json.JsonElement,bool,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private .cctor()
@@ -11265,11 +11270,14 @@ member VoxClip.Core.Domain.Effects.ClipEffects :: method private Rect(System.Tex
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Require(bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private Validate(System.Text.Json.JsonElement,string,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private ValidateWireEntry(System.Text.Json.JsonElement,bool,bool)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method private WholeNumber(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public Adding(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public GeneratedLengthRange(string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public IsCensor(string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public IsValidEntry(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public KindKeys(string)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method public MacOnlySoundsNotice(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method public MacOnlySoundsNoticeForTargets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public NextId(string,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public Pruned(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,System.Collections.Generic.IEnumerable`1<string>,System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method public Rendered(VoxClip.Core.Domain.Shared.Project,string)
@@ -11296,6 +11304,7 @@ member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_F
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_Images()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_Picture()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_SilentSounds()
+member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_SilentSoundsNotice()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_SoundPaths()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public get_WithoutSounds()
 member VoxClip.Core.Domain.Effects.ClipEffectsRenderInput :: method public op_Equality(VoxClip.Core.Domain.Effects.ClipEffectsRenderInput,VoxClip.Core.Domain.Effects.ClipEffectsRenderInput)
@@ -13210,6 +13219,7 @@ member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Require(bool,s
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Text(System.Text.Json.JsonElement,string,string,int)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method private Wire(VoxClip.Core.Domain.Scenes.ProjectScenes+SceneKey)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public DataProblem(System.Text.Json.JsonElement,int)
+member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNotes(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNotice(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public MacOnlyNoticeForTargets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Scenes.ProjectScenes :: method public Pruned(System.Collections.Generic.IReadOnlyList`1<System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlySet`1<string>)

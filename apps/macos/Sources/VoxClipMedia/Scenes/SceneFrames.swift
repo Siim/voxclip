@@ -313,6 +313,8 @@ public final class SceneFrames: @unchecked Sendable {
             let share = 1 / Double(all.count), base = share * Double(i)
             do { _ = try await entry.recording.masks.prepare(entry.ranges) { p in progress?(base + share * p.fraction) } }
             catch let error as CancellationError { throw error }
+            // A full disk names the cache's folder, as a chunk of graphics does (package 6c).
+            catch VoxClipError.diskFull(_, _) { throw VoxClipError.diskFull(input.cache.path) }
             catch { throw VoxClipError.exportFailed("The person masks could not be made (\(error)).") }
         }
     }

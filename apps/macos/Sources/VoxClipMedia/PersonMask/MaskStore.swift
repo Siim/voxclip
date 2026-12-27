@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Synchronization
+import VoxClipCore
 
 /// One mask file: the masks of 30 pictures in a row by number (fewer in the last file), made whole, written once
 /// under a temporary name and renamed. Never merged, never extended. It holds no times: the header has a digest of
@@ -309,6 +310,8 @@ final class MaskStore: @unchecked Sendable {
         } catch {
             try? FileManager.default.removeItem(at: temporary)
             if let error = error as? PersonMaskError { throw error }
+            // A full disk says so and names this folder (package 6c), never a storage fault in other words.
+            if ExportSafety.isOutOfSpace(error) { throw VoxClipError.diskFull(directory.path) }
             throw PersonMaskError.storage("cannot write \(url(k).lastPathComponent): \(error.localizedDescription)")
         }
         guard let (file, generation) = read(k), let file else {

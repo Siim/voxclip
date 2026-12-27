@@ -16,6 +16,24 @@ import Testing
         #expect(restoredItem.editedIntervals == [TimeRange(start: 1, end: 1.5)])
     }
 
+    /// A generated 0.01 s tick lies in a 0.05 s item (package 6c): it moves as one item and can't grow past 0.05 s.
+    @Test func aTickMovesInItsShortestItem() throws {
+        var project = try JSONProjectStore.decode(FixtureLoader.data("fixtures/scenes/v11-project.voxclip"))
+        project.scenes = []
+        let tick = ClipEffect.Sound.generated(.tick, settings: .init(lengthSeconds: 0.01, peakDb: -24), title: "Tick")
+        project.clipEffects = [ClipEffect(id: "fx-tick", clipId: "clip-main", kind: .sound, start: 1, end: 1.05, sound: tick, gainDb: 0)]
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 384_000, kept: [.init(startSample: 0, endSample: 384_000)])
+        let moved = try TimelineEdits.apply(.move(items: [.effect("fx-tick")], toAnchor: 2), project: project, plan: plan, scope: "clip-main").get()
+        #expect(moved.project.clipEffects.map { [$0.start, $0.end] } == [[2, 2.05]])
+        for (edge, source) in [(TimelineEdge.end, 1.06), (.start, 0.99)] {
+            guard case .failure(let refusal) = TimelineEdits.apply(.trim(item: .effect("fx-tick"), edge: edge, toSource: source),
+                                                                   project: project, plan: plan, scope: "clip-main") else {
+                Issue.record("The tick's item was trimmed to \(source)"); continue
+            }
+            #expect(refusal.copy == "Keep it inside the sound.")
+        }
+    }
+
     @Test func harnessVolumeEditsKeepTheLastWordInsideTheDip() throws {
         let fixture = try load("edit-cases")
         let project = try decode(fixture["bases"]["music"].value)

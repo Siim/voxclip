@@ -4,7 +4,8 @@
 Each case keeps some scene, generated-sound and v10 fields of the golden project and removes the rest. The schema admits the
 result at each version from the one the writer picks for it (`writes`) on, as both Cores' readers do: at v10 only when no v11
 field is left. The malformed scenes and sounds the schema can describe are outside it; the rest (one scene per clip, unique
-ids, the clip exists, the variant's weight, its numbers and depth) are runtime rules the Cores' tests replay."""
+ids, the clip exists, an item's length beside its sound's, the variant's weight, its numbers and depth) are runtime rules
+the Cores' tests replay. The accepted ones are inside it."""
 import copy
 import json
 import pathlib
@@ -21,7 +22,7 @@ CASES = json.loads((ROOT / "shared/fixtures/scenes/v11-cases.json").read_text())
 # Rules only the apps check: they need more than one field at a time.
 RUNTIME_ONLY = {
     "a second scene for one clip", "two scenes with one id", "a scene of a clip that does not exist", "a duplicate beat id",
-    "a generated length other than the sound's",
+    "a generated length other than the sound's", "a tick in an item longer than 0.05 s",
     # Every number and level of a variant's free-form data (review 4b, 17): the Cores walk it.
     "a whole number past the integers a double keeps", "minus 2^53 in a variant", "2^53 inside a variant's beat",
     "a variant nested 33 levels", "a huge whole number in a variant",
@@ -80,6 +81,33 @@ class V11FieldsSchemaTests(unittest.TestCase):
                     else:
                         parent[key] = copy.deepcopy(value)
                 self.assertTrue(list(self.validator.iter_errors(project)))
+
+    def test_accepted_scenes_and_sounds_are_inside_the_schema(self):
+        for case in CASES["accepted"]["cases"]:
+            with self.subTest(case=case["name"]):
+                project = golden()
+                for pointer in case["remove"]:
+                    parent, key = locate(project, pointer)
+                    del parent[key]
+                for pointer, value in case["set"].items():
+                    parent, key = locate(project, pointer)
+                    parent[key] = copy.deepcopy(value)
+                self.assertFalse(list(self.validator.iter_errors(project)))
+
+    def test_shortened_legacy_titles_are_inside_the_schema(self):
+        # What both readers save after shortening an older file's long bundled title (review of 6c, finding 2).
+        for case in CASES["legacyTitles"]["cases"]:
+            with self.subTest(case=case["name"]):
+                project = golden()
+                for pointer in case["remove"]:
+                    parent, key = locate(project, pointer)
+                    del parent[key]
+                for pointer, value in case["set"].items():
+                    parent, key = locate(project, pointer)
+                    parent[key] = copy.deepcopy(value)
+                parent, key = locate(project, "/clipEffects/0/sound/title")
+                parent[key] = case["title"]
+                self.assertFalse(list(self.validator.iter_errors(project)))
 
     def test_the_heaviest_variant_is_inside_the_schema(self):
         heaviest = CASES["heaviestVariant"]

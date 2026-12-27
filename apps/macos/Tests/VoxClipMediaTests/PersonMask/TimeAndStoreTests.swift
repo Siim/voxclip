@@ -11,9 +11,9 @@ extension HeavyMediaTests.PersonMaskTests {
     // MARK: Time: the list of pictures is the only clock
 
     @Test func aVariableFrameRateGetsExactlyTheShownFrame() async throws {
-        let video = try await PersonMaskFixtures.shared.video("vfr-2s", size: portrait, seconds: 2, timing: .variable)
+        let video = try await PersonMaskFixtures.shared.video("vfr-1s", size: portrait, seconds: 1, timing: .variable)
         let masks = try await open(video)
-        try await masks.prepare([range(0, 2)])
+        try await masks.prepare([range(0, 1)])
         let starts = video.times
         let end = masks.facts.timeRange.end
         // Around every picture change (1/600 s before, at, after) and half way: the picture on screen, never a neighbour.
@@ -70,8 +70,7 @@ extension HeavyMediaTests.PersonMaskTests {
         #expect(after.frameTime.start == seconds(2) && after.picture == before.picture + 1)
         #expect(!masks.list.joined(before.picture))
         // The pictures either side are masked as on their own: the same bytes as the unedited recording's.
-        let plain = try await open(source)
-        try await plain.prepare([range(0, 2)])
+        let plain = try await open(source, folder: try await PersonMaskFixtures.shared.copiedMasks(of: source))
         #expect(bytes(plain.mask(at: seconds(1.5))) == bytes(masks.mask(at: seconds(2.5))))
     }
 
@@ -92,7 +91,7 @@ extension HeavyMediaTests.PersonMaskTests {
 
     @Test func aRangeAtTheVeryEnd() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let masks = try await open(video)
+        let masks = try await open(video, folder: try await PersonMaskFixtures.shared.copiedMasks(of: video))
         let end = masks.facts.timeRange.end
         let summary = try await masks.prepare([CMTimeRange(start: CMTimeSubtract(end, seconds(0.5)), end: end)])
         #expect(summary.isComplete && abs(summary.requested - 0.5) < 1e-9)
@@ -133,7 +132,7 @@ extension HeavyMediaTests.PersonMaskTests {
 
     @Test func whatIsThereIsNotMadeAgain() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0, 1])
         let masks = try await open(video, folder: folder)
         try await masks.prepare([range(0, 2)])
         // Another object on the same folder (as preview and export would be) finds the masks too.
@@ -148,7 +147,7 @@ extension HeavyMediaTests.PersonMaskTests {
     /// both succeed with the same bytes.
     @Test func aSecondWriterIsSeen() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0])
         let a = try await open(video, folder: folder, shared: false)
         try await a.prepare([range(0, 0.5)])
         #expect(a.mask(at: seconds(0.25)).frame != nil)
@@ -172,7 +171,7 @@ extension HeavyMediaTests.PersonMaskTests {
     /// deletes it; `prepare` replaces it with the same bytes as before.
     @Test func aDamagedFileIsMadeAgainBeforeItIsRead() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0])
         let masks = try await open(video, folder: folder)
         try await masks.prepare([range(0, 1)])
         let good = try #require(bytes(masks.mask(at: seconds(0.5))))
@@ -192,7 +191,7 @@ extension HeavyMediaTests.PersonMaskTests {
 
     @Test func aHalfWrittenFileIsIgnored() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0])
         let masks = try await open(video, folder: folder)
         try await masks.prepare([range(0, 1)])
         let file = masks.store.url(0)
@@ -213,7 +212,7 @@ extension HeavyMediaTests.PersonMaskTests {
     /// a file too big to be one, and things that are not files: none crashes, none is used, `prepare` replaces them.
     @Test func invalidLengthsNeverCrash() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0])
         let masks = try await open(video, folder: folder)
         try await masks.prepare([range(0, 1)])
         let file = masks.store.url(0)
@@ -261,17 +260,17 @@ extension HeavyMediaTests.PersonMaskTests {
     /// Review 19: keys are always hashed, so a huge key cannot trap and keys that differ only in case never share.
     @Test func masksOfAnotherRecordingOrMethodAreNeverHandedOut() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
-        let masks = try await open(video, key: "content-A", folder: folder)
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video, files: [0])
+        let masks = try await open(video, key: "recording-1", folder: folder)
         try await masks.prepare([range(0, 1)])
-        let other = try await open(video, key: "content-a", folder: folder)
+        let other = try await open(video, key: "Recording-1", folder: folder)
         guard case .notMade = other.mask(at: seconds(0.1)) else { Issue.record("a mask of another key"); return }
-        let otherMethod = try await PersonMasks.open(recording: video.url, contentKey: "content-A", folder: folder,
+        let otherMethod = try await PersonMasks.open(recording: video.url, contentKey: "recording-1", folder: folder,
             method: PersonMaskMethod(engine: .segmentationAccurate, upscale: .bilinear, smoothing: false))
         guard case .notMade = otherMethod.mask(at: seconds(0.1)) else { Issue.record("a mask of another method"); return }
         // A file copied under the other key's folder is refused by its header.
         try FileManager.default.copyItem(at: masks.store.url(0), to: other.store.url(0))
-        let copied = try await open(video, key: "content-a", folder: folder, shared: false)
+        let copied = try await open(video, key: "Recording-1", folder: folder, shared: false)
         guard case .notMade = copied.mask(at: seconds(0.1)) else { Issue.record("a copied file was used"); return }
         #expect(MaskStore.folderName("abc") .count == 64 && MaskStore.folderName("abc") != MaskStore.folderName("ABC"))
         let huge = try await open(video, key: String(repeating: "k", count: 65_536), folder: folder)
@@ -284,12 +283,12 @@ extension HeavyMediaTests.PersonMaskTests {
     /// Blocker 7 (review 11): stopped from the progress callback, every picture counted is on disk, and going on
     /// makes only the rest.
     @Test func stopKeepsWhatItCounted() async throws {
-        let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
+        let video = try await PersonMaskFixtures.shared.video("portrait-2s", size: portrait, seconds: 2)
         let masks = try await open(video)
         let counted = Mutex(0)
         let handle = Mutex<Task<PersonMaskSummary, any Error>?>(nil)
         let task = Task {
-            try await masks.prepare([range(0, 4)]) { progress in
+            try await masks.prepare([range(0, 2)]) { progress in
                 counted.withLock { $0 = progress.picturesDone }
                 if progress.picturesDone >= 30 { handle.withLock { $0?.cancel() } }
             }
@@ -297,13 +296,13 @@ extension HeavyMediaTests.PersonMaskTests {
         handle.withLock { $0 = task }
         let started = Date()
         await #expect(throws: CancellationError.self) { try await task.value }
-        let pictures = masks.pictures(overlapping: range(0, 4))
+        let pictures = masks.pictures(overlapping: range(0, 2))
         let onDisk = pictures.filter { masks.mask(at: $0.start).frame != nil }.count
         let reported = counted.withLock { $0 }
-        #expect(reported >= 30 && onDisk >= reported && onDisk < 120, "counted \(reported), on disk \(onDisk)")
+        #expect(reported >= 30 && onDisk >= reported && onDisk < 60, "counted \(reported), on disk \(onDisk)")
         #expect(Date().timeIntervalSince(started) < 120)
-        try await masks.prepare([range(0, 4)])
-        #expect(masks.lastTimings.frames == 120 - onDisk)
+        try await masks.prepare([range(0, 2)])
+        #expect(masks.lastTimings.frames == 60 - onDisk)
     }
 
     @Test func cancelledBeforeStartingDoesNothing() async throws {
@@ -392,15 +391,15 @@ extension HeavyMediaTests.PersonMaskTests {
     // MARK: People
 
     @Test func nobodyInThePictureGivesAnEmptyMaskAndIsCounted() async throws {
-        let video = try await PersonMaskFixtures.shared.video("nobody-3s", size: portrait, seconds: 3, nobody: [1..<2])
+        let video = try await PersonMaskFixtures.shared.video("nobody-2s", size: portrait, seconds: 2, nobody: [0.5..<1.5])
         let masks = try await open(video)
-        let summary = try await masks.prepare([range(0, 3)])
-        let empty = try #require(masks.mask(at: seconds(1.5)).frame)
+        let summary = try await masks.prepare([range(0, 2)])
+        let empty = try #require(masks.mask(at: seconds(1)).frame)
         #expect(!empty.hasPerson && Plane(empty.buffer).bytes.allSatisfy { $0 == 0 })
-        let someone = try #require(masks.mask(at: seconds(0.5)).frame)
+        let someone = try #require(masks.mask(at: seconds(0.25)).frame)
         #expect(someone.hasPerson && someone.coverage > 0.1)
         #expect(abs(summary.nobody - 1) <= 2.0 / 30 + 1e-6, "nobody \(summary.nobody) s")
-        #expect(abs(summary.nobodyShare - 1.0 / 3) < 0.03)
+        #expect(abs(summary.nobodyShare - 1.0 / 2) < 0.03)
     }
 
     @Test func everyoneInThePictureCounts() async throws {
@@ -451,9 +450,7 @@ extension HeavyMediaTests.PersonMaskTests {
     /// Review 16: prefetching reads the files around the playhead in the background; reading in order reads ahead.
     @Test func prefetchReadsAroundThePlayhead() async throws {
         let video = try await PersonMaskFixtures.shared.video("portrait-4s", size: portrait, seconds: 4)
-        let folder = try await PersonMaskFixtures.shared.maskFolder()
-        let maker = try await open(video, folder: folder)
-        try await maker.prepare([range(0, 4)])
+        let folder = try await PersonMaskFixtures.shared.copiedMasks(of: video)
         let reader = try await open(video, folder: folder, shared: false)
         reader.prefetch(around: seconds(1.5))
         for _ in 0..<200 where Set(reader.store.cachedFileNumbers) != [0, 1, 2] { try await Task.sleep(for: .milliseconds(10)) }

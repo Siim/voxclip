@@ -98,11 +98,11 @@ struct SceneRemove: AsyncParsableCommand {
         let options = self
         try await CLIExecution.run(command: "scene remove", json: json) {
             let url = URL(fileURLWithPath: options.project).standardizedFileURL
-            let original = try? Data(contentsOf: url)
-            var project = try await JSONProjectStore().load(from: url)
+            let file = try await CLIProjectFile.load(url)
+            var project = file.project
             let clip = try CLIScene.clip(options.clip, in: project)
             project = try CLIScene.applying(.remove(clipId: clip.id), to: project)
-            try await CLIScene.save(project, to: url, loaded: original)
+            try await CLIProjectFile.save(project, to: url, loaded: file.loaded)
             if !options.json { print("Removed the graphics of clip \(clip.id).") }
             return CLIWorkflow.success("scene remove", fields: ["clipId": .string(clip.id)])
         }
@@ -121,15 +121,6 @@ enum CLIScene {
     static func applying(_ edit: SceneEdit, to project: Project) throws -> Project {
         do { return try ProjectScenes.apply(edit, to: project).project }
         catch let refusal as SceneEditRefusal { throw ValidationError(refusal.copy) }
-    }
-
-    static let changedMeanwhile = "The project file changed meanwhile. Nothing was saved; run the command again."
-
-    /// Saves `project` over `url` only while the file still holds the bytes it was loaded from, as the harness saves a page
-    /// (`HarnessProject.scene`, review 5, cause 8): a project saved elsewhere meanwhile is never overwritten.
-    static func save(_ project: Project, to url: URL, loaded original: Data?) async throws {
-        guard let original, (try? Data(contentsOf: url)) == original else { throw ValidationError(changedMeanwhile) }
-        try await JSONProjectStore().save(project, to: url)
     }
 
     static func assets() -> SceneAssets { SceneAssets(root: DataLocations().root.appendingPathComponent("Scenes", isDirectory: true)) }
@@ -151,8 +142,8 @@ enum CLIScene {
 
     static func add(_ options: SceneAdd) async throws -> (JSONValue, String) {
         let url = URL(fileURLWithPath: options.project).standardizedFileURL
-        let original = try? Data(contentsOf: url)
-        var project = try await JSONProjectStore().load(from: url)
+        let file = try await CLIProjectFile.load(url)
+        var project = file.project
         let clip = try clip(options.clip, in: project)
         let folder = URL(fileURLWithPath: options.folder, isDirectory: true).standardizedFileURL
         let anchors: SceneAnchors
@@ -190,7 +181,7 @@ enum CLIScene {
         case .refused(let words): throw ValidationError(words)
         case .admitted(let made, let lines, let placed): digest = made; report = lines; project = placed
         }
-        try await save(project, to: url, loaded: original)
+        try await CLIProjectFile.save(project, to: url, loaded: file.loaded)
         let shapes = scene.shapes.map(\.rawValue)
         let line = "\(existing == nil ? "Added" : "Replaced") the graphics of clip \(clip.id): \(beats.count) beat\(beats.count == 1 ? "" : "s"), "
             + "made for \(shapes.joined(separator: " and ")), page \(digest.prefix(12))."

@@ -96,6 +96,56 @@ public sealed class SceneSchemaTests
         }
     }
 
+    /// <summary>Both readers read each accepted edit (a tick in the shortest timeline item, package 6c).</summary>
+    [Fact]
+    public void AcceptedScenesAndSoundsAreRead()
+    {
+        var cases = Vectors()["accepted"]!["cases"]!.AsArray();
+        Assert.NotEmpty(cases);
+        foreach (var vector in cases)
+        {
+            var document = JsonNode.Parse(Golden())!;
+            foreach (var pointer in vector!["remove"]!.AsArray().Select(item => item!.GetValue<string>())) Edit(document, pointer, null);
+            foreach (var (pointer, value) in vector["set"]!.AsObject()) Edit(document, pointer, value!.DeepClone());
+            var name = vector["name"]!.GetValue<string>();
+            Project? read = null;
+            var exception = Record.Exception(() => read = ProjectSerialization.Deserialize(document.ToJsonString()));
+            Assert.True(exception is null, $"{name}: {exception?.Message}");
+            // Saved and read again by Core (review of 6c): each sound's settings come back as they were written.
+            var again = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(read!));
+            Assert.Equal(Settings(read!), Settings(again));
+            Assert.Equal(document["clipEffects"]!.AsArray().Select(effect => effect!["sound"]?["settings"]?.ToJsonString()), Settings(again));
+        }
+        static IEnumerable<string?> Settings(Project project) => project.ClipEffects.Select(effect =>
+            effect.TryGetProperty("sound", out var sound) && sound.TryGetProperty("settings", out var settings)
+                ? JsonNode.Parse(settings.GetRawText())!.ToJsonString() : null).ToArray();
+    }
+
+    /// <summary>An old project never fails to open over a title (review of 6c, finding 2): a bundled sound's title over 200
+    /// Unicode scalars is shortened while reading, at a whole character, saved so and read back the same.</summary>
+    [Fact]
+    public void ALongLegacySoundTitleIsShortenedWhileReading()
+    {
+        var cases = Vectors()["legacyTitles"]!["cases"]!.AsArray();
+        Assert.Equal(2, cases.Count);
+        foreach (var vector in cases)
+        {
+            var name = vector!["name"]!.GetValue<string>();
+            var title = vector["title"]!.GetValue<string>();
+            var document = JsonNode.Parse(Golden())!;
+            foreach (var pointer in vector["remove"]!.AsArray().Select(item => item!.GetValue<string>())) Edit(document, pointer, null);
+            foreach (var (pointer, value) in vector["set"]!.AsObject()) Edit(document, pointer, value!.DeepClone());
+            Project? read = null;
+            var exception = Record.Exception(() => read = ProjectSerialization.Deserialize(document.ToJsonString()));
+            Assert.True(exception is null, $"{name}: {exception?.Message}");
+            Assert.Equal(10, read!.SchemaVersion);
+            Assert.True(string.Equals(title, Title(read), StringComparison.Ordinal), name);
+            var again = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(read));
+            Assert.True(string.Equals(title, Title(again), StringComparison.Ordinal), name);
+        }
+        static string Title(Project project) => project.ClipEffects[0].GetProperty("sound").GetProperty("title").GetString()!;
+    }
+
     [Fact]
     public void TheHeaviestVariantIsReadAndOneMoreCharacterIsNot()
     {
@@ -182,7 +232,8 @@ public sealed class SceneSchemaTests
         Assert.Null(ProjectScenes.MacOnlyNotice(ProjectSerialization.Deserialize(off.ToJsonString()), "clip-main"));
     }
 
-    /// <summary>A generated sound has no file on Windows: it renders silent and is listed as silent.</summary>
+    /// <summary>A generated sound has no file on Windows: it renders silent, and the list of silent sounds, the export window
+    /// and the command line say only the Mac makes it (package 6c, decision 6), beside the graphics' line.</summary>
     [Fact]
     public void GeneratedSoundsRenderSilentAndSaySo()
     {
@@ -191,5 +242,22 @@ public sealed class SceneSchemaTests
         Assert.NotNull(input);
         Assert.Empty(input!.SoundPaths);
         Assert.Equal(["fx-riser-1"], input.SilentSounds.Select(effect => effect.Id));
+        Assert.Equal("This clip has sounds that only the Mac app can make yet", input.SilentSoundsNotice);
+        Assert.Equal(ClipEffects.MacOnlySoundsMessage, ClipEffects.MacOnlySoundsNotice(project, "clip-main"));
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(project, "clip-two"));
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(project, null));
+        Assert.Equal(ClipEffects.MacOnlySoundsMessage, ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-main"]));
+        Assert.Equal("Some of these clips have sounds that only the Mac app can make yet",
+            ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-main", "clip-two"]));
+        Assert.Null(ClipEffects.MacOnlySoundsNoticeForTargets(project, ["clip-two", null]));
+        Assert.Equal(["This clip has graphics that only the Mac app can draw yet.", "This clip has sounds that only the Mac app can make yet."],
+            ProjectScenes.MacOnlyNotes(project, ["clip-main"]));
+        Assert.Empty(ProjectScenes.MacOnlyNotes(project, ["clip-two"]));
+        // A bundled sound plays here: nothing to say.
+        var bundled = JsonNode.Parse(Golden())!;
+        bundled["clipEffects"]![0]!["sound"] = JsonNode.Parse("""{"source": "bundled", "id": "whoosh", "durationSeconds": 1, "title": "Whoosh", "license": "cc0"}""");
+        var plain = ProjectSerialization.Deserialize(bundled.ToJsonString());
+        Assert.Null(ClipEffects.MacOnlySoundsNotice(plain, "clip-main"));
+        Assert.Null(ClipEffectsRenderInput.Resolve(plain, "clip-main", Path.GetTempPath(), FixtureLoader.SharedRoot)?.SilentSoundsNotice);
     }
 }

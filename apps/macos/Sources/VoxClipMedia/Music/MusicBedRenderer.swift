@@ -7,8 +7,10 @@ public final class MusicBedLease: Sendable {
     public let url: URL
     public let frames: Int
     public let duckingGainsDb: [Double]
-    init(url: URL, frames: Int, duckingGainsDb: [Double] = []) {
-        self.url = url; self.frames = frames; self.duckingGainsDb = duckingGainsDb
+    /// The voice's speech level the bed measured (dBFS RMS, `MusicMix.speechLevelDb`); nil when it heard no speech.
+    public let speechDb: Double?
+    init(url: URL, frames: Int, duckingGainsDb: [Double] = [], speechDb: Double? = nil) {
+        self.url = url; self.frames = frames; self.duckingGainsDb = duckingGainsDb; self.speechDb = speechDb
     }
     deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
@@ -69,7 +71,7 @@ enum MusicBedRenderer {
         let directory = scratchRoot.appendingPathComponent("voxclip-music-" + UUID().uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("bed.caf")
-        let lease = MusicBedLease(url: url, frames: outputFrames, duckingGainsDb: plan.ducking)
+        let lease = MusicBedLease(url: url, frames: outputFrames, duckingGainsDb: plan.ducking, speechDb: plan.speechDb)
         let file = try MusicCAFWriter(url: url, channels: 2)
         try write(track: track, plan: plan, to: file)
         file.close()

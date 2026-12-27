@@ -167,7 +167,7 @@ struct TimelineEntries {
             return .init(id: .effect(effect.id), kind: effect.kind.rawValue, lane: lane,
                          span: .init(start: effect.start, end: effect.end), ownLength: effect.kind == .sound,
                          scoped: effect.clipId == scope && !effect.kind.usesWords,
-                         offset: effect.mediaOffsetSeconds, available: effect.sound?.durationSeconds,
+                         offset: effect.mediaOffsetSeconds, available: effect.sound?.itemSeconds,
                          points: effect.gainPoints)
         }
         let durations = project.media.footageDurations

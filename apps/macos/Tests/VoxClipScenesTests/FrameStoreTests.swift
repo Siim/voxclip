@@ -151,6 +151,20 @@ import VoxClipSceneClient
         #expect(left.isEmpty, "\(left)")
     }
 
+    /// A full disk names the cache's folder (package 6c), however the system says it, so the export can say which disk to
+    /// free; any other failure stays as it is (above).
+    @Test func aFullDiskNamesTheCacheFolder() throws {
+        let cache = ScenesFixture.temporary()
+        let full = [NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError), NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)),
+                    NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))])]
+        for error in full {
+            let store = SceneFrameStore(cache: cache, codec: .lzfse) { _, _ in throw error }
+            let key = Self.typed(String(repeating: "ab", count: 32), frames: 1)
+            #expect(throws: VoxClipError.diskFull(cache.path)) { try store.write(key, .front, chunk: 0, encoded: [.empty]) }
+        }
+    }
+
     @Test func evictionTakesTheLeastRecentlyUsedAndNeverOneInUse() async throws {
         let cache = ScenesFixture.temporary()
         let store = SceneFrameStore(cache: cache)

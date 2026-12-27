@@ -105,21 +105,33 @@ package enum ExportSafety {
         }
     }
 
-    package static func failure(_ error: any Error, destination: URL) -> VoxClipError {
+    /// `error` and the errors under it, at most 12.
+    private static func chain(_ error: any Error) -> [NSError] {
         var chain: [NSError] = []
         var current: NSError? = error as NSError
         while let native = current, chain.count < 12 {
             chain.append(native)
             current = native.userInfo[NSUnderlyingErrorKey] as? NSError
         }
-        let details = chain.map { "\($0.domain)(\($0.code)): \($0.localizedDescription)" }.joined(separator: " <- ")
-        let redacted = Redactor(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path).redact(details)
-        os.Logger(subsystem: "com.voxconvo.voxclip", category: "export").debug("\(redacted, privacy: .private)")
-        if chain.contains(where: {
+        return chain
+    }
+
+    /// Whether `error`, or an error under it, says the disk is full. The stores of drawn graphics and person masks ask it
+    /// too, so a full disk under the cache names the cache's folder and one under the export names the export's.
+    package static func isOutOfSpace(_ error: any Error) -> Bool {
+        chain(error).contains {
             ($0.domain == AVFoundationErrorDomain && $0.code == AVError.diskFull.rawValue) ||
             ($0.domain == NSCocoaErrorDomain && $0.code == NSFileWriteOutOfSpaceError) ||
             ($0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOSPC))
-        }) { return .diskFull(destination.deletingLastPathComponent().path) }
+        }
+    }
+
+    package static func failure(_ error: any Error, destination: URL) -> VoxClipError {
+        let chain = chain(error)
+        let details = chain.map { "\($0.domain)(\($0.code)): \($0.localizedDescription)" }.joined(separator: " <- ")
+        let redacted = Redactor(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path).redact(details)
+        os.Logger(subsystem: "com.voxconvo.voxclip", category: "export").debug("\(redacted, privacy: .private)")
+        if isOutOfSpace(error) { return .diskFull(destination.deletingLastPathComponent().path) }
         if chain.contains(where: { $0.domain == NSOSStatusErrorDomain &&
             [Int(kVTVideoEncoderNotAvailableNowErr), Int(kVTCouldNotFindVideoEncoderErr)].contains($0.code) }) {
             return .encoderUnavailable

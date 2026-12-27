@@ -4,7 +4,7 @@ Accepted 2026-12-25 · lead decision, package 4b of the scene plan
 
 ## Decision
 
-A clip's scene (`scenes`, editing.md §10.9) and a sound effect made on the Mac (`sound.source: "generated"`) are one schema step, v11. The writer picks 11 while either is present and lowers a v11 file whose fields are gone by ADR-R61's rule: 10 with a v10 field, 9 with recording notes, otherwise the v8 frame. Readers accept both only at v11. Both apps read and write v11; only the Mac draws scenes, and no app plays generated sounds before package 6c.
+A clip's scene (`scenes`, editing.md §10.9) and a sound effect made on the Mac (`sound.source: "generated"`) are one schema step, v11. The writer picks 11 while either is present and lowers a v11 file whose fields are gone by ADR-R61's rule: 10 with a v10 field, 9 with recording notes, otherwise the v8 frame. Readers accept both only at v11. Both apps read and write v11; only the Mac draws scenes and plays generated sounds (from package 6c).
 
 The file holds what a person can change and nothing that could run by itself: the beats' words and offsets and the page's data per shape. The page's folder lives in the app's own data under its digest (`asset`), and whether this Mac allows a page to run lives in the app's data too, never in the file, because a file could claim its own permission.
 

@@ -154,13 +154,18 @@ public final class SceneFrameStore: Sendable {
         let url = file(key.value, layer, chunk: chunk)
         let manager = FileManager.default
         if manager.fileExists(atPath: url.path) { return }
-        try manager.createDirectory(at: folder(key.value), withIntermediateDirectories: true)
-        let data = SceneFrameChunk.file(expected, codec: codec, frames: encoded)
-        let temporary = folder(key.value).appendingPathComponent(".\(UUID().uuidString).partial")
-        defer { try? manager.removeItem(at: temporary) }
-        try writeFile(data, temporary)
-        // link(2) fails when the name exists, so a chunk is never changed once it is there.
-        if link(temporary.path, url.path) != 0 && errno != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        do {
+            try manager.createDirectory(at: folder(key.value), withIntermediateDirectories: true)
+            let data = SceneFrameChunk.file(expected, codec: codec, frames: encoded)
+            let temporary = folder(key.value).appendingPathComponent(".\(UUID().uuidString).partial")
+            defer { try? manager.removeItem(at: temporary) }
+            try writeFile(data, temporary)
+            // link(2) fails when the name exists, so a chunk is never changed once it is there.
+            if link(temporary.path, url.path) != 0 && errno != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch let error where ExportSafety.isOutOfSpace(error) {
+            // A full disk names the cache's folder, so the export says which disk to free, not the export's (package 6c).
+            throw VoxClipError.diskFull(root.deletingLastPathComponent().path)
+        }
     }
 
     /// Encodes one layer of one drawn frame.

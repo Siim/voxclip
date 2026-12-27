@@ -84,7 +84,7 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
 
     /// A sound effect: one of the bundled synthesized sounds (CC0, `shared/sfx/`), a free library clip stored under
     /// `<data folder>/SFX/<projectId>/` with its licence (cc0, by or pdm only, as library music), or (schema v11) one of
-    /// the six sounds the Mac makes from its kind and settings (`generated`; played from package 6c on, silent until then).
+    /// the six sounds the Mac makes from its kind and settings (`generated`; Windows plays it silent and says so).
     public struct Sound: Codable, Sendable, Equatable {
         public enum Source: String, Codable, Sendable { case bundled, library, generated }
         /// The sounds the Mac makes itself.
@@ -146,12 +146,43 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
             sound.kind = kind; sound.settings = settings
             return sound
         }
+
+        /// The longest a timeline item of this sound may be from where the sound starts: its own length, and for a sound
+        /// VoxClip makes at least the shortest item (package 6c: a 0.01 s tick lies in a 0.05 s item and plays its own
+        /// length from the start).
+        public var itemSeconds: Double { source == .generated ? max(durationSeconds, ClipEffect.shortestSoundItemSeconds) : durationSeconds }
+
+        /// The values a generated sound is made from (`BuiltInSounds.make`); nil for a file.
+        package var builtIn: SoundSettings? {
+            guard source == .generated, let kind, let settings, let sound = BuiltInSound(rawValue: kind.rawValue) else { return nil }
+            return SoundSettings(sound, lengthSeconds: settings.lengthSeconds, brightness: settings.brightness,
+                                 pitchSemitones: settings.pitchSemitones, pan: settings.pan, peakDb: settings.peakDb, variation: settings.variation)
+        }
         private enum CodingKeys: String, CodingKey { case source, id, file, sha256, durationSeconds, title, creator, license, attribution, sourceUrl, kind, settings }
+        /// The most Unicode scalars a sound's title has.
+        public static let maximumTitleScalars = 200
+
+        /// `title` cut after its last whole character within `maximumTitleScalars` scalars (at a scalar only when its first
+        /// character alone is longer), as Windows cuts it.
+        static func shortenedTitle(_ title: String) -> String {
+            guard title.unicodeScalars.count > maximumTitleScalars else { return title }
+            var kept = "", scalars = 0
+            for character in title {
+                scalars += character.unicodeScalars.count
+                guard scalars <= maximumTitleScalars else { break }
+                kept.append(character)
+            }
+            return kept.isEmpty ? String(String.UnicodeScalarView(title.unicodeScalars.prefix(maximumTitleScalars))) : kept
+        }
+
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             source = try values.decode(Source.self, forKey: .source)
             durationSeconds = try values.decode(Double.self, forKey: .durationSeconds)
             title = try values.decode(String.self, forKey: .title)
+            // An older file's bundled or library title over the limit is shortened while reading, so the project still opens
+            // (review of 6c, finding 2); a sound VoxClip makes keeps the strict rule.
+            if source != .generated { title = Self.shortenedTitle(title) }
             license = try values.decode(String.self, forKey: .license)
             switch source {
             case .bundled: id = try values.decode(String.self, forKey: .id)
@@ -238,6 +269,8 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
     public static let maximumSeconds = 600.0
     public static let maximumFreezeSeconds = 5.0
     public static let maximumSoundSeconds = 10.0
+    /// The shortest a sound's timeline item may be.
+    public static let shortestSoundItemSeconds = 0.05
     public static let maximumWords = 200
     public static let maximumTitleScalars = 80
     public static let maximumStickerScalars = 16
@@ -484,13 +517,14 @@ public enum ClipEffects {
             if timelineEdits {
                 let offset = effect.mediaOffsetSeconds ?? 0
                 let tolerance = min(1e-9, effect.end.ulp)
-                try require(offset >= 0 && offset < sound.durationSeconds && length >= 0.05 - tolerance
-                            && length <= sound.durationSeconds - offset + tolerance, "sound range")
+                try require(offset >= 0 && offset < sound.durationSeconds && length >= ClipEffect.shortestSoundItemSeconds - tolerance
+                            && length <= sound.itemSeconds - offset + tolerance, "sound range")
             } else {
                 try require(abs(length - sound.durationSeconds) < 1e-6, "sound range")
             }
             try require(effect.gainPoints.map(ItemShape.validGainPoints) ?? true, "gain points")
-            try require(!sound.title.isEmpty && sound.title.count <= 200, "sound title")
+            // Unicode scalars, as Windows counts its runes and the schema its characters: letters and UTF-16 units differ.
+            try require(!sound.title.isEmpty && sound.title.unicodeScalars.count <= ClipEffect.Sound.maximumTitleScalars, "sound title")
             switch sound.source {
             case .bundled:
                 try require(sound.id.map(ClipEffect.bundledSoundIDs.contains) == true && sound.license == "cc0", "bundled sound")

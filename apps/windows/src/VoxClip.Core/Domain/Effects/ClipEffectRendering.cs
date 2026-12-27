@@ -22,6 +22,10 @@ public readonly record struct ClipEffectTrackSample(double T, ClipEffectRect Rec
 /// v11) a sound the Mac makes from its kind and settings, which renders silent here.</summary>
 public sealed record ClipEffectSound(string Source, string? Id, string? File, double DurationSeconds)
 {
+    /// <summary>The longest a timeline item of this sound may be from where the sound starts: its own length, and for a sound
+    /// the Mac makes at least the shortest item, 0.05 s (a 0.01 s tick lies in a 0.05 s item).</summary>
+    public double ItemSeconds => Source == "generated" ? Math.Max(DurationSeconds, 0.05) : DurationSeconds;
+
     /// <summary>A generated sound's kind (hit, riser, whoosh, tick, pop, chime); null otherwise.</summary>
     public string? Kind { get; init; }
     /// <summary>Display title for the sound.</summary>
@@ -189,8 +193,10 @@ public sealed record ClipEffectsRenderInput(IReadOnlyList<ClipEffect> Effects, I
     public (string ContentKey, string DataRoot)? FrameCacheSource { get; init; }
     /// <summary>Resolved generated illustration files, by effect ID.</summary>
     public IReadOnlyDictionary<string, string> Images { get; init; } = new Dictionary<string, string>();
-    /// <summary>Sound effects that render silent: sounds the Mac makes from their settings, which no render plays yet.</summary>
+    /// <summary>Sound effects that render silent here: sounds the Mac makes from their settings.</summary>
     public IReadOnlyList<ClipEffect> SilentSounds => Effects.Where(effect => effect.Kind == "sound" && effect.Sound?.Source == "generated").ToArray();
+    /// <summary>What to say beside <see cref="SilentSounds"/>: <see cref="ClipEffects.MacOnlySoundsMessage"/> when it isn't empty.</summary>
+    public string? SilentSoundsNotice => SilentSounds.Count == 0 ? null : ClipEffects.MacOnlySoundsMessage;
     /// <summary>Library sound credits for the export's metadata.</summary>
     public IReadOnlyList<string> Credits => Effects.Where(effect => SoundPaths.ContainsKey(effect.Id) && effect.Sound is { Source: "library", SourceUrl: not null })
         .Select(effect => effect.Sound!).DistinctBy(sound => sound.SourceUrl).Select(sound =>

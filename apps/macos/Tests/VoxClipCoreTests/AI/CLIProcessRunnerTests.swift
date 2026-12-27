@@ -28,9 +28,11 @@ struct CLIProcessRunnerTests {
         trap '' TERM
         wait
         """, in: directory.url)
+        let escapedFile = directory.url.appendingPathComponent("escaped.pid")
+        let runner = cancel ? FoundationProcessRunner() : cliRunner(pastDeadlineOnceWritten: escapedFile)
         let task = Task {
-            try await FoundationProcessRunner().run(ProcessRequest(executable: script, arguments: [],
-                workingDirectory: directory.url, environment: [:], timeout: cancel ? .seconds(60) : .milliseconds(250)))
+            try await runner.run(ProcessRequest(executable: script, arguments: [],
+                workingDirectory: directory.url, environment: [:], timeout: .seconds(60)))
         }
         defer {
             task.cancel()
@@ -116,17 +118,15 @@ struct CLIProcessRunnerTests {
     @Test func termRespectingChildStopsPromptly() async throws {
         let directory = try CLITestDirectory()
         let script = try cliNativeScript("echo ready > ready\nexec /bin/sleep 30", in: directory.url)
-        let start = ContinuousClock.now
+        let runner = cliRunner(pastDeadlineOnceWritten: directory.url.appendingPathComponent("ready"))
         let task = Task {
-            try await FoundationProcessRunner().run(ProcessRequest(executable: script, arguments: [],
-                workingDirectory: directory.url, environment: [:], timeout: .milliseconds(200)))
+            try await runner.run(ProcessRequest(executable: script, arguments: [],
+                workingDirectory: directory.url, environment: [:], timeout: .seconds(60)))
         }
         try await cliWaitForFile(directory.url.appendingPathComponent("ready"))
         let ready = ContinuousClock.now
         await #expect(throws: LLMError.timeout) { try await task.value }
-        let finished = ContinuousClock.now
-        #expect(finished - start >= .milliseconds(200))
-        #expect(finished - ready < .seconds(2))
+        #expect(ContinuousClock.now - ready < .seconds(2))
     }
 
     /// The timeout only ends a hung interpreter. /usr/bin/python3 is an xcrun shim that takes
@@ -193,10 +193,11 @@ struct CLIProcessRunnerTests {
     @Test func timeoutEscalatesAndKillsEntireProcessGroup() async throws {
         let directory = try CLITestDirectory()
         let script = try cliNativeTree(in: directory.url)
+        let runner = cliRunner(pastDeadlineOnceWritten: directory.url.appendingPathComponent("child.pid"))
         let start = ContinuousClock.now
         await #expect(throws: LLMError.timeout) {
-            try await FoundationProcessRunner().run(ProcessRequest(executable: script, arguments: [],
-                workingDirectory: directory.url, environment: [:], timeout: .milliseconds(400)))
+            try await runner.run(ProcessRequest(executable: script, arguments: [],
+                workingDirectory: directory.url, environment: [:], timeout: .seconds(60)))
         }
         #expect(ContinuousClock.now - start >= .seconds(3))
         try await cliAssertTreeTerminated(in: directory.url)
@@ -342,6 +343,14 @@ private func cliNativeTree(in directory: URL) throws -> URL {
 /// a slow start on a loaded runner is not a failure.
 private func cliWaitForFile(_ url: URL) async throws {
     await TestDeadline.until { !((try? Data(contentsOf: url))?.isEmpty ?? true) }
+}
+
+/// A runner whose clock passes the request's deadline as soon as a child has written `url`. A short real time-out ends a
+/// script that a loaded runner has not started yet, so what the test looks at would never exist.
+private func cliRunner(pastDeadlineOnceWritten url: URL) -> FoundationProcessRunner {
+    FoundationProcessRunner(now: {
+        ((try? Data(contentsOf: url))?.isEmpty ?? true) ? .now : .now + .seconds(3600)
+    })
 }
 
 private func cliReadPID(_ url: URL) throws -> Int32 {
