@@ -348,18 +348,20 @@ import VoxClipSceneClient
         plainRequest.scene = nil
         let plain = try await Self.paused(plainRequest, at: 45)
         plain.controller.close()
-        let (controller, output, _) = try await Self.paused(request, at: 45, quiet: .milliseconds(100))
+        let (controller, _, _) = try await Self.paused(request, at: 45, quiet: .milliseconds(100))
         defer { controller.close() }
         #expect(try await Self.until(600) { controller.sceneState == .ready }, "\(controller.sceneState) \(controller.sceneDrawer.log)")
         try FileManager.default.removeItem(at: SceneAssets(root: data.root.appendingPathComponent("Scenes")).folder(data.digest))
         // An edit that builds the composition again (a cut, say) checks the folder.
         try await controller.load(request)
-        let item = try #require(controller.player.currentItem)
-        item.add(output)
         let words = "The scene's files are not on this Mac."
         #expect(try await Self.until(10) { controller.sceneState == .unavailable(words) }, "\(controller.sceneState)")
+        #expect(try await Self.until(30) { controller.player.currentItem?.status == .readyToPlay })
         try await controller.seek(to: 45.0 / 30, exact: true)
-        #expect(try await Self.pausedPicture(output, controller) == plain.picture, "the frame as without the scene")
+        // Through a new output, on an item that is ready: moving the old item's output over before that failed once on a
+        // hosted runner (2026-12-27), most likely without any picture.
+        let shown = try #require(try await Self.freshPicture(controller), "the paused frame is composed")
+        #expect(shown == plain.picture, "the frame as without the scene: \(Self.differing(shown, plain.picture, rows: 0..<960)) pixels differ")
         try await Task.sleep(for: .milliseconds(500))
         #expect(controller.sceneDrawer.helperPIDs.count <= 1, "no helper for a scene that can't be shown: \(controller.sceneDrawer.log)")
     }
