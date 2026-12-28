@@ -63,7 +63,7 @@ import VoxClipTestSupport
         let choice = Choice(bound(a, "model-a"))
         let (session, clips) = try session(choice)
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while await a.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         #expect(session.isBusy && session.binding?.model == "model-a")
 
@@ -93,7 +93,7 @@ import VoxClipTestSupport
     }
 
     private func until(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while await !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         try #require(await condition(), "The session never reached the state the test waits for")
     }

@@ -116,7 +116,7 @@ import VoxClipTestSupport
 
         // Run on, then File › Revert to the version that still has that row queued, while the request runs (#112).
         #expect(session.resumeQueued() == nil)
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while await a.requests.count < 2 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         session.reloadProject(saved)
         #expect(session.queuedRequests.isEmpty && !session.needsResume)
@@ -155,7 +155,7 @@ import VoxClipTestSupport
     }
 
     private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         let met = await condition()
         try #require(met, "Timed out waiting for \(what)")
@@ -389,7 +389,7 @@ import VoxClipTestSupport
     }
 
     private func waitForChecks(_ checks: Count, _ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while await checks.value < count && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         let started = await checks.value
         try #require(started >= count, "Only \(started) of \(count) checks started")

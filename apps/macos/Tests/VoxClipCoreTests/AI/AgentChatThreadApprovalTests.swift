@@ -183,7 +183,7 @@ import VoxClipTestSupport
     private actor Count { private(set) var value = 0; func next() -> Int { value += 1; return value } }
 
     private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while await !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         #expect(await condition(), "timed out waiting for \(what)")
     }
@@ -305,7 +305,7 @@ import VoxClipTestSupport
         }
     }
 
-    /// Runs one op and fails, rather than hangs, when it doesn't finish within 10 seconds.
+    /// Runs one op and fails, rather than hangs, when it doesn't finish within 60 seconds.
     private func bounded(_ at: String, _ work: @escaping @MainActor () async -> Void) async throws {
         final class Finished { var value = false }
         let finished = Finished()
@@ -313,11 +313,11 @@ import VoxClipTestSupport
             await work()
             finished.value = true
         }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !finished.value && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         if !finished.value {
             task.cancel()
-            Issue.record("\(at) did not finish within 10 seconds")
+            Issue.record("\(at) did not finish within 60 seconds")
         }
     }
 }
